@@ -12,6 +12,9 @@ internal static class HubDataServiceCollectionExtensions
     public static IServiceCollection AddHubData(this IServiceCollection services)
     {
         services.AddSingleton<HubWriteLock>();
+        // 開太久的連線與 WAL 的大小（只記警告，HubDbConnectionWatch.cs）
+        services.AddSingleton<HubDbConnectionWatch>();
+        services.AddHostedService<HubDbConnectionWatchService>();
         services.AddSingleton<SqlitePragmaInterceptor>();
         services.AddSingleton<SingleWriterInterceptor>();
         services.AddDbContext<HubDbContext>((sp, o) => o

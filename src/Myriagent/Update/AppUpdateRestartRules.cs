@@ -212,6 +212,15 @@ internal static class AppUpdateRestartRules
 
     public static bool DrainExpired(DateTime startedAt, DateTime now) => now - startedAt >= DrainLimit;
 
+    /// <summary>
+    /// 這個程序的 .NET 被移除之後，新的 .NET 要連續看到裝好了多久才重新啟動 app（RuntimeRules.ReplacementReady）：安裝程式一個元件接一個元件裝
+    /// （2026-11-28 實例從核心、Desktop Runtime 到 hostfxr 前後 15 秒，整個 Visual Studio 更新還在跑），剛出現就重新啟動可能還在寫檔
+    /// </summary>
+    public static readonly TimeSpan RuntimeSettle = TimeSpan.FromMinutes(3);
+
+    /// <summary>新的 .NET 從 <paramref name="readySince"/> 起一直是裝好的，已經滿 <paramref name="settle"/>；還沒看到裝好（null）不算</summary>
+    public static bool RuntimeSettled(DateTime? readySince, DateTime now, TimeSpan settle) => readySince is { } since && now - since >= settle;
+
     public static AppExitAction OnExit(bool staged, bool windowsShuttingDown)
         => staged && !windowsShuttingDown ? AppExitAction.ApplyOnExit : AppExitAction.Plain;
 

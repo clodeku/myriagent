@@ -59,6 +59,20 @@ internal sealed class MaintenanceService(
             await SafeAsync("隔離自檢", () => selfTest.RunAsync(stoppingToken));
 
         var at = BackupRules.ParseDailyAt(options.Value.Backup.DailyAt);
+        // 今天的維護被打斷或錯過（服務在那段時間停止、重啟）：啟動後補做一次，不等到明天
+        if (options.Value.Backup.Enabled && BackupRules.ShouldCatchUp(time.GetLocalNow(), at, backup.HasScheduledBackup(time.GetLocalNow())))
+        {
+            log.LogWarning("今天的每日維護沒有做完（服務在排程的時間停止或重啟過）：{Minutes} 分鐘後補做", (int)BackupRules.CatchUpDelay.TotalMinutes);
+            try
+            {
+                await Task.Delay(BackupRules.CatchUpDelay, time, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            await RunDailyAsync(stoppingToken);
+        }
         while (!stoppingToken.IsCancellationRequested)
         {
             var next = BackupRules.NextRun(time.GetLocalNow(), at);

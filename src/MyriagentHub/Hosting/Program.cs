@@ -13,8 +13,20 @@ internal static class Program
         if (args.Length > 0 && string.Equals(args[0], "admin", StringComparison.OrdinalIgnoreCase))
             return await AdminCommandLine.RunAsync(args[1..], Console.Out);
 
-        await using var app = HubApplication.Build(args);
-        await app.RunAsync();
+        var app = HubApplication.Build(args);
+        try
+        {
+            await app.RunAsync();
+        }
+        catch (OperationCanceledException) when (app.Lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            // 停止時有元件在 HostingRules.ShutdownTimeout 內沒停完，主機丟 OperationCanceledException（2026-11-27：部署停止服務時每日備份的
+            // VACUUM INTO 還在跑）。以前沒接、變成未處理的例外（事件記錄 .NET Runtime 1026＋Application Error）；服務這時已經回報停止，
+            // 部署接著就複製資料庫，所以照舊馬上結束、不等釋放（還在跑的那個元件可能卡著資料庫），只是不再當掉
+            app.Logger.LogWarning("停止時有元件在 {Seconds} 秒內沒有停完（例如每日備份進行中）：直接結束", (int)HostingRules.ShutdownTimeout.TotalSeconds);
+            Environment.Exit(Environment.ExitCode);
+        }
+        await app.DisposeAsync();
         return Environment.ExitCode;
     }
 }

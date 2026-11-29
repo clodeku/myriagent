@@ -39,6 +39,33 @@ internal static class RuntimeRules
         return null;
     }
 
+    /// <summary>
+    /// 現在重新啟動，新的程序起得來嗎：共用架構的兩個資料夾（Microsoft.NETCore.App、Microsoft.WindowsDesktop.App）各有一個裝好的、
+    /// 和執行中的同主次版本而且不比它舊的版本，host\fxr 也有 hostfxr.dll。.NET 更新不是一步完成的——2026-11-28 實例：Visual Studio 更新
+    /// 02:53:01 移除 Desktop Runtime 10.0.14、02:54:12 才裝好 10.0.15，app 在 02:53:05 看到舊的被移除就馬上重新啟動，新的程序起不來，
+    /// app 停了 21 小時到有人手動開。預覽版（10.0.0-rc.2…）與版本讀不懂的不算；寧可不重新啟動（照舊執行），不要結束了卻起不來
+    /// </summary>
+    /// <param name="running">執行中的程序的 .NET 版本（Environment.Version）</param>
+    /// <param name="coreVersions">Microsoft.NETCore.App 底下裝好的版本（資料夾名稱）</param>
+    /// <param name="desktopVersions">Microsoft.WindowsDesktop.App 底下裝好的版本</param>
+    /// <param name="hostResolver">host\fxr 底下有 hostfxr.dll</param>
+    public static bool ReplacementReady(Version running, IEnumerable<string> coreVersions, IEnumerable<string> desktopVersions, bool hostResolver)
+    {
+        ArgumentNullException.ThrowIfNull(running);
+        return hostResolver && HasUsable(coreVersions, running) && HasUsable(desktopVersions, running);
+    }
+
+    private static bool HasUsable(IEnumerable<string> versions, Version running)
+    {
+        foreach (var name in versions)
+        {
+            if (Version.TryParse(name, out var version) && version.Major == running.Major && version.Minor == running.Minor
+                && version.Build >= Math.Max(0, running.Build))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>有新版要裝、執行中的程序的 .NET 卻已被移除時的說明（更新橫幅「新版 X 無法安裝：…」、設定頁）</summary>
     public static string RemovedDetail(string removed)
         => $"這台的 .NET 已更新，app 啟動時用的 {removed} 已被移除，要重新啟動 app 才能安裝（閒置時會自動重新啟動）";

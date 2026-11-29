@@ -101,7 +101,8 @@ public sealed class AppUpdateCoordinatorTests
 
     private sealed class Fixture : IDisposable
     {
-        private Fixture(HubHarness h, IAppReleaseSource? source, bool managed, bool usesDefaultData, TimeSpan armedTimeout, UpdateBlockReason block)
+        private Fixture(HubHarness h, IAppReleaseSource? source, bool managed, bool usesDefaultData, TimeSpan armedTimeout, UpdateBlockReason block,
+            TimeSpan runtimeSettle)
         {
             H = h;
             Block = block;
@@ -121,21 +122,22 @@ public sealed class AppUpdateCoordinatorTests
             ReleaseIdentity.TryParseRelease(Current, out var id);
             Manager = new AppUpdateManager(Layout, id!, source, () => Block, Array.Empty<ReleaseKey>(), Runtime);
             Coordinator = H.OnUi(() => new AppUpdateCoordinator(H.Hub, Manager, Shell, Layout, H.Temp.Root, managed ? Current : null, usesDefaultData,
-                AppUpdateTimings.Normal with { ArmedTimeout = armedTimeout }, () => Now));
+                AppUpdateTimings.Normal with { ArmedTimeout = armedTimeout, RuntimeSettle = runtimeSettle }, () => Now));
         }
 
         /// <param name="managed">從受管理的安裝執行（current 指向 versions\Current、updater-state 記著已備妥的 Staged）；false＝還沒安裝的開發版</param>
         /// <param name="armedTimeout">等幫手寫 .armed 的時限（預設 300 毫秒，測試不必等 10 秒）</param>
         /// <param name="block">manager 的啟用條件（之後可改 Block）</param>
+        /// <param name="runtimeSettle">.NET 被移除之後，新的要連續裝好多久才重新啟動（預設不等；正式是 AppUpdateRestartRules.RuntimeSettle）</param>
         public static async Task<Fixture> CreateAsync(IAppReleaseSource? source = null, bool managed = true, bool usesDefaultData = true, TimeSpan? armedTimeout = null,
-            UpdateBlockReason block = UpdateBlockReason.None)
+            UpdateBlockReason block = UpdateBlockReason.None, TimeSpan? runtimeSettle = null)
         {
             var h = new HubHarness();
             try
             {
                 await h.SwitchCliAsync(AgentProvider.Claude, null, ClaudeOld);
                 await h.SwitchCliAsync(AgentProvider.Codex, null, CodexOld);
-                return new Fixture(h, source, managed, usesDefaultData, armedTimeout ?? TimeSpan.FromMilliseconds(300), block);
+                return new Fixture(h, source, managed, usesDefaultData, armedTimeout ?? TimeSpan.FromMilliseconds(300), block, runtimeSettle ?? TimeSpan.Zero);
             }
             catch
             {
@@ -190,7 +192,61 @@ public sealed class AppUpdateCoordinatorTests
             public bool HasAtLeast(string name, ReleaseVersion version) => true;
 
             public string? RemovedRuntime => Removed;
+
+            /// <summary>新的 .NET 裝好了沒（預設裝好了）</summary>
+            public bool Ready { get; set; } = true;
+
+            public bool ReplacementReady => Ready;
         }
+    }
+
+    /// <summary>
+    /// 2026-11-28：Visual Studio 更新先移除 .NET 10.0.14、71 秒後才裝好 10.0.15，app 在中間看到舊的被移除就馬上重新啟動，
+    /// 新的程序起不來、app 停了 21 小時。新的 .NET 要連續裝好滿一段時間才重新啟動；中途又不見就重新算
+    /// </summary>
+    [Fact]
+    public async Task 這個程序的NET已被移除_新的還沒裝好不重新啟動_裝好穩定之後才交棒()
+    {
+        using var f = await Fixture.CreateAsync(runtimeSettle: AppUpdateRestartRules.RuntimeSettle);
+        UpdaterStateStore.Update(f.Layout, s =>
+        {
+            s.Staged = null;
+            return s;
+        });
+        f.H.Ui.Invoke(() => f.Manager.RefreshFromState());
+
+        // 舊的被移除、新的還沒裝好：等再久都不重新啟動
+        f.Runtime.Removed = "10.0.14";
+        f.Runtime.Ready = false;
+        f.Tick();
+        f.Now += TimeSpan.FromHours(1);
+        f.Tick();
+        await f.H.Ui.DrainAsync();
+        f.Shell.HandedOver.Should().BeEmpty("沒有可用的 .NET：結束了新的程序起不來");
+        f.LastState()?.Value<string>("phase").Should().NotBe("draining");
+
+        // 剛裝好：還沒穩定
+        f.Runtime.Ready = true;
+        f.Tick();
+        f.Now += AppUpdateRestartRules.RuntimeSettle - TimeSpan.FromSeconds(30);
+        f.Tick();
+        await f.H.Ui.DrainAsync();
+        f.Shell.HandedOver.Should().BeEmpty("安裝程式可能還在寫檔");
+
+        // 中途又不見（安裝程式還在換檔）：重新算
+        f.Runtime.Ready = false;
+        f.Tick();
+        f.Runtime.Ready = true;
+        f.Tick();
+        f.Now += TimeSpan.FromMinutes(1);
+        f.Tick();
+        await f.H.Ui.DrainAsync();
+        f.Shell.HandedOver.Should().BeEmpty("從重新裝好的那一刻起算");
+
+        f.Now += AppUpdateRestartRules.RuntimeSettle;
+        await TickAndAnswerSnapshotAsync(f);
+        await f.H.WaitUntilAsync(() => f.Shell.HandedOver.Count > 0, "穩定之後交棒給同一版自己");
+        f.Shell.HandedOver.Should().ContainSingle().Which.Exe.Should().Be(f.Layout.Executable(Current));
     }
 
     /// <summary>

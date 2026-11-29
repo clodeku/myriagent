@@ -901,7 +901,15 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
         Process host;
         try
         {
-            var psi = new ProcessStartInfo { FileName = executable, UseShellExecute = false, CreateNoWindow = true };
+            // 工作目錄設成主機自己的資料夾：不設就繼承 app 的（versions\<這一版>），主機活得比 app 久，那一版的資料夾之後一直刪不掉
+            // （2026-11-27 實機：每次啟動都記「刪不掉舊版 0.2.1030」，資料夾裡的檔都刪了、只剩空的資料夾被主機佔著）
+            var psi = new ProcessStartInfo
+            {
+                FileName = executable,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(executable) ?? string.Empty,
+            };
             psi.ArgumentList.Add("--pipe");
             psi.ArgumentList.Add(pipeName);
             psi.ArgumentList.Add("--job");

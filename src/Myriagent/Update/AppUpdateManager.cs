@@ -79,6 +79,9 @@ internal sealed class AppUpdateManager : IDisposable
     /// <summary>這個程序的 .NET 已被移除時是哪一版（IRuntimeProbe.RemovedRuntime）；協調器據此在閒置時重新啟動 app</summary>
     public string? RuntimeRemoved => runtime.RemovedRuntime;
 
+    /// <summary>.NET 被移除之後，新的已經裝好、重新啟動起得來（IRuntimeProbe.ReplacementReady）</summary>
+    public bool RuntimeReplacementReady => runtime.ReplacementReady;
+
     public AppUpdateStatus Status
     {
         get

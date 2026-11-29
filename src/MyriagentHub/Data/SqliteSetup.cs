@@ -80,15 +80,29 @@ internal static class SqliteSetup
     }
 }
 
-/// <summary>EF 的每條連線開啟後套用 PRAGMA</summary>
-internal sealed class SqlitePragmaInterceptor : DbConnectionInterceptor
+/// <summary>
+/// EF 的每條連線開啟後套用 PRAGMA；開、關時另外通知 <see cref="HubDbConnectionWatch"/>（服務執行時才有；admin 工具與設計階段沒有）
+/// </summary>
+internal sealed class SqlitePragmaInterceptor(HubDbConnectionWatch? watch = null) : DbConnectionInterceptor
 {
-    public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData) =>
+    public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
+    {
         SqliteSetup.ApplyPragmas(connection);
+        watch?.Opened(connection);
+    }
 
     public override Task ConnectionOpenedAsync(DbConnection connection, ConnectionEndEventData eventData, CancellationToken cancellationToken = default)
     {
         SqliteSetup.ApplyPragmas(connection);
+        watch?.Opened(connection);
+        return Task.CompletedTask;
+    }
+
+    public override void ConnectionClosed(DbConnection connection, ConnectionEndEventData eventData) => watch?.Closed(connection);
+
+    public override Task ConnectionClosedAsync(DbConnection connection, ConnectionEndEventData eventData)
+    {
+        watch?.Closed(connection);
         return Task.CompletedTask;
     }
 }

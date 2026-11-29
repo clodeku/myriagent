@@ -113,6 +113,10 @@ internal sealed class BackupService(HubPaths paths, KvStore kv, AuditLog audit, 
         }
     }
 
+    /// <summary>這一天排程的備份做完了沒（資料夾裡有 manifest 才算）</summary>
+    public bool HasScheduledBackup(DateTimeOffset nowLocal)
+        => File.Exists(Path.Combine(paths.DailyBackupsDir, BackupRules.FolderName(nowLocal, scheduled: true), ManifestFile));
+
     /// <summary>要備份的資料庫（hub.db、sync.db）</summary>
     public static IReadOnlyList<string> DatabaseFiles(HubPaths paths) =>
         new[] { paths.HubDb, paths.SyncDb }.Where(File.Exists).ToList();

@@ -56,12 +56,18 @@ internal sealed record AppUpdateTimings(TimeSpan FirstCheck, TimeSpan CheckInter
     /// <summary>開著 Remote Control 的對話在等回應或有工具在執行時，多久沒有動靜就不再算在用（AppUpdateRestartRules.RemoteWaitThreshold）</summary>
     public TimeSpan RemoteWaitThreshold { get; init; } = AppUpdateRestartRules.RemoteWaitThreshold;
 
+    /// <summary>.NET 被移除之後，新的要連續裝好多久才重新啟動（AppUpdateRestartRules.RuntimeSettle）</summary>
+    public TimeSpan RuntimeSettle { get; init; } = AppUpdateRestartRules.RuntimeSettle;
+
     public static AppUpdateTimings Normal { get; } = new(TimeSpan.FromMinutes(1), AppUpdateRestartRules.CheckInterval, TimeSpan.FromSeconds(15),
         AppUpdateRestartRules.IdleThreshold, AppUpdateRestartRules.ArmedTimeout);
 
     /// <summary>端到端測試（MYRIAGENT_UPDATE_E2E_FAST=1）：3 秒檢查一次、不等使用者閒置（Remote Control 的對話也不等沒有動靜；端到端不開對話）</summary>
     public static AppUpdateTimings E2E { get; } = new(TimeSpan.FromSeconds(1), AppUpdateRestartRules.E2ECheckInterval, TimeSpan.FromSeconds(1),
-        TimeSpan.Zero, AppUpdateRestartRules.ArmedTimeout) { RemoteIdleThreshold = TimeSpan.Zero, RemoteWaitThreshold = TimeSpan.Zero };
+        TimeSpan.Zero, AppUpdateRestartRules.ArmedTimeout)
+    {
+        RemoteIdleThreshold = TimeSpan.Zero, RemoteWaitThreshold = TimeSpan.Zero, RuntimeSettle = TimeSpan.Zero,
+    };
 }
 
 /// <summary>
@@ -813,11 +819,39 @@ internal sealed class AppUpdateCoordinator : IAppUpdateCommands, IDisposable
 
     /// <summary>
     /// 這個程序的 .NET 已被移除（.NET 更新刪掉了啟動時用的修補版，2026-10-27）：之後第一次用到還沒載入的組件就失敗，新版也解壓不了。
-    /// 受管理的安裝、開著自動更新、沒有已備妥的版本（有的話照常換版：換版幫手是新的程序）時，閒置時重新啟動 app（交棒給同一版自己）
+    /// 受管理的安裝、開著自動更新、沒有已備妥的版本（有的話照常換版：換版幫手是新的程序）時，閒置時重新啟動 app（交棒給同一版自己）。
+    /// 要等新的 .NET 裝好、穩定了才算（RuntimeReplacementSettled）：這條路結束舊的程序之後沒有人看著新的有沒有起來
     /// </summary>
     private bool RuntimeRestartWanted(AppUpdateStatus status)
         => managedRelease != null && manager.IsEnabled && status.StagedRelease == null && status.Phase != AppUpdatePhase.Disabled
-           && manager.RuntimeRemoved != null;
+           && manager.RuntimeRemoved != null && RuntimeReplacementSettled();
+
+    /// <summary>新的 .NET 從什麼時候起一直是裝好的（null＝還沒裝好，或這個程序的 .NET 沒被移除）</summary>
+    private DateTime? runtimeReadySince;
+
+    /// <summary>已經記過「等新的 .NET 裝好」（一次更新只記一行）</summary>
+    private bool runtimeWaitLogged;
+
+    /// <summary>
+    /// .NET 更新先移除舊的、過一陣子才裝好新的（2026-11-28：中間 71 秒完全沒有 .NET，app 剛好在這段重新啟動、新的程序起不來）：
+    /// 新的要連續裝好滿 RuntimeSettle 才重新啟動；中途又不見了就重新算。只在這個程序的 .NET 已被移除時呼叫（每次 Tick 問幾次，只看資料夾）
+    /// </summary>
+    private bool RuntimeReplacementSettled()
+    {
+        var now = clock();
+        if (!manager.RuntimeReplacementReady)
+        {
+            runtimeReadySince = null;
+            if (!runtimeWaitLogged)
+            {
+                runtimeWaitLogged = true;
+                Log.Info($"這台的 .NET 正在更新（啟動時用的 {manager.RuntimeRemoved} 已被移除，新的還沒裝好）：等裝好再重新啟動 app");
+            }
+            return false;
+        }
+        runtimeReadySince ??= now;
+        return AppUpdateRestartRules.RuntimeSettled(runtimeReadySince, now, timings.RuntimeSettle);
+    }
 
     /// <summary>
     /// 重新啟動成同一版（RuntimeRestartWanted）：照交棒的流程排空對話、寫 resume.json，以 --handed-over 啟動目前這一版的執行檔後結束；

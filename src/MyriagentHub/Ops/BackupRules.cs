@@ -24,6 +24,25 @@ internal static class BackupRules
         return today > nowLocal ? today : today.AddDays(1);
     }
 
+    /// <summary>啟動後多久補做今天沒做完的每日維護（讓啟動與部署的健康閘門先過）</summary>
+    public static readonly TimeSpan CatchUpDelay = TimeSpan.FromMinutes(2);
+
+    /// <summary>排程時刻之後多久之內才補做（預設 03:30 排程 → 06:30 之前）：再晚就是白天的作業時段，等明天</summary>
+    public static readonly TimeSpan CatchUpWindow = TimeSpan.FromHours(3);
+
+    /// <summary>
+    /// 服務啟動時要不要補做今天的每日維護：今天的排程時刻已經過了、還在 <see cref="CatchUpWindow"/> 之內，而今天的備份沒有做完
+    /// （沒有 manifest）。2026-11-27 實例：03:30 開始的備份做到一半，03:32 部署重啟了服務——那天沒有備份，資料夾裡留著 2.3 GB 的暫存檔，
+    /// 下一次要等到隔天 03:30
+    /// </summary>
+    public static bool ShouldCatchUp(DateTimeOffset nowLocal, TimeOnly at, bool todayComplete)
+    {
+        if (todayComplete)
+            return false;
+        var today = new DateTimeOffset(nowLocal.Year, nowLocal.Month, nowLocal.Day, at.Hour, at.Minute, 0, nowLocal.Offset);
+        return nowLocal >= today && nowLocal - today <= CatchUpWindow;
+    }
+
     /// <summary>備份資料夾名稱：排程的用日期，手動（backup-now）的加時分秒</summary>
     public static string FolderName(DateTimeOffset nowLocal, bool scheduled) =>
         nowLocal.ToString(scheduled ? DayFormat : ManualFormat, CultureInfo.InvariantCulture);

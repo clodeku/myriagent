@@ -21,6 +21,21 @@ public sealed class OpsRulesTests
     }
 
     [Fact]
+    public void 今天的每日維護沒做完_排程時刻之後三小時內啟動就補做()
+    {
+        // 2026-11-27：03:30 開始的備份做到一半，03:32 部署重啟了服務，那天就沒有備份
+        var at = BackupRules.ParseDailyAt("03:30");
+        var tz = TimeSpan.FromHours(8);
+        BackupRules.ShouldCatchUp(new DateTimeOffset(2026, 11, 27, 3, 32, 44, tz), at, todayComplete: false).Should().BeTrue();
+        BackupRules.ShouldCatchUp(new DateTimeOffset(2026, 11, 27, 3, 30, 0, tz), at, false).Should().BeTrue("剛到排程時刻");
+        BackupRules.ShouldCatchUp(new DateTimeOffset(2026, 11, 27, 6, 30, 0, tz), at, false).Should().BeTrue();
+        BackupRules.ShouldCatchUp(new DateTimeOffset(2026, 11, 27, 6, 30, 1, tz), at, false).Should().BeFalse("再晚就是白天的作業時段：等明天");
+        BackupRules.ShouldCatchUp(new DateTimeOffset(2026, 11, 27, 14, 0, 0, tz), at, false).Should().BeFalse("白天部署重啟不補做");
+        BackupRules.ShouldCatchUp(new DateTimeOffset(2026, 11, 27, 3, 29, 59, tz), at, false).Should().BeFalse("還沒到今天的排程時刻：照常等");
+        BackupRules.ShouldCatchUp(new DateTimeOffset(2026, 11, 27, 3, 32, 44, tz), at, todayComplete: true).Should().BeFalse("今天的已經做完");
+    }
+
+    [Fact]
     public void 備份資料夾命名()
     {
         var now = new DateTimeOffset(2026, 10, 11, 3, 30, 5, TimeSpan.FromHours(8));
