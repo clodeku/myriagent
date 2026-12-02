@@ -36,6 +36,10 @@ internal static class CommandRegistration
         // 遠端桌面（sync-protocol 14.16）：deskOpen 照上面的路由簽發，之後的封包經 DeskRelays 轉送（裝置 hub 的 DeskUp、瀏覽器的 desk）；desk1 在 HubApplication 最後宣告
         services.TryAddSingleton<IDeskBrowserSender, GatewayDeskBrowserSender>();
         services.TryAddSingleton<DeskRelays>();
+        // 伺服器那台的遠端桌面（2026-12-03）：MyriagentDesk 服務的伺服器模式；伺服器停止時結束工作階段
+        services.TryAddSingleton<MyriagentHub.Desk.HubDesk>();
+        services.TryAddSingleton<MyriagentHub.Desk.IHubDesk>(sp => sp.GetRequiredService<MyriagentHub.Desk.HubDesk>());
+        services.AddHostedService(sp => sp.GetRequiredService<MyriagentHub.Desk.HubDesk>());
         // 結果與輸出（步 7）：裝置 hub 的 CommandResult／CommandOutput 以方法參數取用；100 秒期限的維護迴圈
         services.TryAddSingleton<CommandResults>();
         services.TryAddSingleton<CommandMaintenance>();

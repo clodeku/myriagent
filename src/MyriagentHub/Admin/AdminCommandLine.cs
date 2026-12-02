@@ -25,6 +25,7 @@ internal static class AdminExitCodes
 /// <item>app-releases：列出收進來的桌面版；app-release-withdraw &lt;release&gt;：撤回一個桌面版（release 是第二個參數，不合法時結束碼 2；
 /// 不是暫時性指令，等不到服務處理時留在收件匣、服務啟動後處理）。同樣經管理收件匣。</item>
 /// <item>app-devices：列出各電腦的 app 版本（版本頁的電腦表；開發機的桌面發佈腳本換簽章金鑰前以它確認）。同樣經管理收件匣。</item>
+/// <item>desk-check：伺服器那台的遠端桌面走一遍（連 MyriagentDesk 的伺服器模式、在主控台開幫手、擷取主螢幕一張存進 diag、注入一個沒有作用的按鍵）。同樣經管理收件匣。</item>
 /// <item>restore --from &lt;資料夾&gt;：服務必須已停止，直接還原 hub.db。</item>
 /// <item>preflight：檢查設定、對資料庫做唯讀快照並在副本上試跑遷移（不改線上檔案；服務執行中也可以跑；
 /// 只需要 db、config 的讀取權與自己的 %TEMP%，部署時以 runner 帳戶執行）。</item>
@@ -203,6 +204,7 @@ internal static class AdminCommandLine
         "MyriagentHub.exe admin rotate-hub-identity [--data <資料根>] [--wait <秒>]（輪換伺服器身分金鑰；裝置下次連線自動改釘）",
         "MyriagentHub.exe admin app-releases [--data <資料根>] [--wait <秒>]（列出收進來的桌面版：版本、build、提交、大小、收件時間、狀態、簽章 kid）",
         "MyriagentHub.exe admin app-devices [--data <資料根>] [--wait <秒>]（列出各電腦：裝置 id、名稱、app 版本、最後一次 Hello、在線、只更新；已撤銷的不列）",
+        "MyriagentHub.exe admin desk-check [--data <資料根>] [--wait <秒>]（伺服器那台的遠端桌面走一遍：連服務、開幫手、擷取主螢幕一張存進 diag、注入一個沒有作用的按鍵）",
         "MyriagentHub.exe admin app-release-withdraw <release> [--data <資料根>] [--wait <秒>]（撤回一個桌面版，例如 0.2.1523-ab12cd3：撤回的是目前提供的版本時，裝置改下載前一個可用的版本；不能復原，同名的版本也永遠不能再收；服務沒在跑時留在收件匣，啟動後處理）",
         "MyriagentHub.exe admin restore --from <備份資料夾> [--data <資料根>]（服務必須已停止）",
         "MyriagentHub.exe admin preflight [--data <資料根>]（檢查設定、對資料庫的唯讀快照試跑遷移；只需要 db、config 的讀取權與 %TEMP%）",

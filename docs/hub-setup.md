@@ -147,6 +147,7 @@ C:\Services\MyriagentHub\current\MyriagentHub.exe admin <指令>
 | `selftest` | 重跑隔離自檢 |
 | `verify-audit` | 驗證稽核記錄的雜湊鏈 |
 | `app-releases`、`app-devices`、`app-release-withdraw <版本>` | 桌面發佈：列出版本、各電腦的版本、撤回一版（[release.md](release.md)） |
+| `desk-check` | Hub 主機的遠端桌面走一遍（連服務、在主控台開幫手、擷取主螢幕一張存進 `diag\`、注入一個沒有作用的按鍵），回每一步的結果；見下面的「從其他電腦遠端桌面到 Hub 主機」 |
 | `stop` | 正常停止服務 |
 
 ### 資料夾與記錄
@@ -170,6 +171,22 @@ Hub 可以把 `tools/setup/New-Setup.ps1` 建出來的安裝檔（見 [install.m
 3. 刪掉資料夾裡舊版的安裝檔。
 
 不必重啟服務。`/myriagent` 是下載頁（寫版本、大小、SHA-256 與安裝方式），`/myriagent/latest.json` 是目前的版本資訊，`/myriagent/download/<檔名>` 是安裝檔本身（支援續傳；同時最多 4 個下載，超過的回 503 請對方稍後再試）。三個都是匿名的；沒有放檔、或 `latest.json` 不合格時都回 404。要撤下就刪掉 `latest.json`。
+
+### 從其他電腦遠端桌面到 Hub 主機（選用）
+
+電腦狀態面板裡 Hub 主機的卡片按右鍵「遠端桌面…」，就能從桌面版或瀏覽器版看與操作 Hub 主機的主控台（含鎖定畫面與系統管理員確認畫面）。Hub 服務本身以低權限帳戶執行、碰不到桌面，所以要在 Hub 主機另外裝遠端桌面服務 `MyriagentDesk` 的**伺服器模式**：
+
+```powershell
+cd C:\src\myriagent
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\hub\Install-HubDesk.ps1             # 建置並以伺服器模式安裝（系統管理員）
+C:\Services\MyriagentHub\current\MyriagentHub.exe admin desk-check                            # 不必有看的一方就能確認
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\hub\Install-HubDesk.ps1 -Uninstall  # 移除
+```
+
+- 服務以 LocalSystem 執行，只收 Hub 服務（`NT SERVICE\MyriagentHub`，工作階段 0）連進來，在**主控台**的工作階段開幫手擷取畫面、注入輸入；有人在看時主控台上方有提示列。裝好之後一分鐘內卡片的選單出現「遠端桌面…」。
+- **代價**：Hub 程式被攻破＝能操作 Hub 主機的主控台。不需要這個功能就不要裝。
+- 服務不會自己更新（Hub 主機上沒有 app 送新版給它）：更新 Hub 之後要讓服務跟上，就重跑同一支腳本。
+- 主控台要有人登入過（登入畫面本身也看得到）；完全沒有工作階段時選單會說明原因。
 
 ### 常用設定
 

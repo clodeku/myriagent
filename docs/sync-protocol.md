@@ -930,7 +930,7 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 | 方向 | 方法 | 送法 | 內容 |
 |---|---|---|---|
 | 裝置→伺服器 | `StatsPublish` | Invoke | `{stats, watch}` → `StatsPublishResult {watched}`：`stats` 是 `DeviceStats`（下表），`watch`＝這台有視窗開著面板（要收 `StatsUpdate`）；`watched`＝現在有別人在看（其他電腦最後一次送的 `watch` 是 true，或有瀏覽器連線開著面板） |
-| 伺服器→裝置 | `StatsUpdate` | Send | `{devices: [{deviceId, seq, ageMs, stats}], hub?}`：在線電腦的最新狀態，整份取代、依 `deviceId` 排序、最多 256 台（含收件的這台自己，裝置略過）；`hub` 是 MyriagentHub 主機的負載 `{name, seq, ageMs, stats, devices, browsers}`（還沒取樣時省略）；只送給最後一次 `watch` 是 true 的連線 |
+| 伺服器→裝置 | `StatsUpdate` | Send | `{devices: [{deviceId, seq, ageMs, stats}], hub?}`：在線電腦的最新狀態，整份取代、依 `deviceId` 排序、最多 256 台（含收件的這台自己，裝置略過）；`hub` 是 MyriagentHub 主機的負載 `{name, seq, ageMs, stats, devices, browsers, desk}`（還沒取樣時省略；`desk` 見 14.16 的「伺服器那台」）；只送給最後一次 `watch` 是 true 的連線 |
 
 `DeviceStats`（值是 null 的欄位在線上省略）：
 
@@ -1086,6 +1086,14 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 - **輸入** `input.events`（≤ 64 個）：`mm` 移動、`md`／`mu`（`b` 0 左 1 中 2 右）、`wh`（`dy`、`dx`，120 是一格、往上是正的）、`kd`／`ku`（`k` 是 Windows 的虛擬鍵碼）、`tx`（`s`，以 Unicode 打字，≤ 1000 字）。座標是 0～1 的比例，那台換成虛擬桌面的絕對座標以 `SendInput` 注入。被看的一方的輸入在同步的執行緒直接交給工作階段（不排進 UI 執行緒）；結束時放開還按著的鍵。一般權限送不進鎖定畫面、安全桌面與以系統管理員執行的視窗——刻意的邊界（鎖定畫面與安全桌面由鎖定畫面支援的服務注入，見上面「安全桌面的輸入」；以系統管理員執行的視窗照舊送不進）。
 - **結束**：任一邊 `close`／`end`；看的瀏覽器斷線（伺服器替它送 `close`）、發起的電腦 30 秒沒有連線、被看的電腦離線（伺服器替它送 `end`）；那台的提示列按「中斷」、遠端操作政策不再是「可以操作」（每 2 秒與每個封包都看）、同步斷線、app 結束。伺服器 10 分鐘沒有封包的工作階段忘掉。工作階段進行中 app 自我更新不自動重啟（`AppRestartBlocker.RemoteDeskActive`）。
 - **提示列**：被看的電腦主螢幕上方置中、置頂、不搶焦點，以 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 不出現在傳出去的畫面裡（`UI/RemoteDeskBanner.cs`）。
+- **伺服器那台**（2026-12-03 擁有者要求「hub server 也支援遠端桌面，可以從每台電腦遠端過去」；設計 `docs/plans/2026-12-03-hub-remote-desk.md`）：伺服器自己當被看的一方，畫面與輸入經那台以系統權限執行的 `MyriagentDesk` 服務的「伺服器模式」（伺服器以低權限的服務帳戶在工作階段 0 執行，自己碰不到桌面）。
+  - **目標**：`deskOpen` 的 `deviceId` 是保留的 `d_00000000000000000000000000`（`DeskServiceRules.HubDeviceId`，格式同裝置 id、不會是真的裝置）。伺服器（`CommandRouter.HubDesk.cs`）在形狀檢查之後就接住：照常檢查層級、時效、發起的電腦這條連線有沒有 `desk1`、協作人一律拒絕（`policy`）、工作階段 id 重複與伺服器那台已經有人在看（`conflict`，`DeskRelays.CheckOpen`），**不簽信封、不寫指令列、不送給任何電腦**；`IHubDesk.OpenAsync` 開工作階段，服務沒裝、不是伺服器模式、主控台沒有工作階段時回 `unsupported` 並帶 `message` 說明（網頁照字顯示），成功回 `done` 並寫一筆稽核。
+  - **封包**：同上面的 `DeskPacket`。`DeskRelays` 的這個工作階段的被看的一方是伺服器自己（`RegisterLocal`）：看的一方送的直接交給工作階段（`IDeskLocalTarget.Deliver`），工作階段送的經 `FromLocal` 照一般的轉送給看的一方；看的瀏覽器斷線、發起的電腦離線照樣替它送 `close`，伺服器重新啟動時工作階段送 `end`（「伺服器正在重新啟動」）。
+  - **被看的一方**：伺服器跑和桌面同一個 `DeskSession`（Protocol 的 `RemoteDesk/`：格子比對、JPEG、流量控制、輸入的端對端加密都一樣——金鑰在伺服器的程序裡，加密只是讓轉送的那段看不到），畫面（`MyriagentHub/Desk/HubDeskScreen.cs`）是服務在主控台工作階段開的幫手：`capture` 帶 `cursor: true`（游標直接畫進畫面，不另送 `cur`）與 `label`（提示列寫誰在看）、`screens`、`input`（明文的事件，幫手在**任何**輸入桌面注入，含鎖定畫面與安全桌面）、`release`。JPEG 以 GDI+ 壓（`HubDeskJpeg`）。
+  - **管道的把關**（`DeskServiceRules.AdmitService`／`AdmitHelperOrHub`）：服務與幫手的管道另外收「工作階段 0、使用者 SID 是安裝時記下的伺服器服務 SID」的用戶端（`NT SERVICE\MyriagentHub` 的 SID 是服務名稱大寫 UTF-16LE 的 SHA-1 推出來的，`DeskServiceRules.ServiceSidOf`）；管道的存取控制清單多一條給那個 SID 讀寫（沒有建立新執行個體）。伺服器用戶端只能 `hello`、`probe`、`open`（服務：一律開在主控台的工作階段，`WTSGetActiveConsoleSessionId`）與上面四個幫手指令，其他回 `unsupported`；一般的用戶端不能用 `screens`／`input`／`release`，`capture` 的 `cursor`、`label` 被拿掉。
+  - **伺服器模式**：`MyriagentDesk.exe install --hub-service MyriagentHub`（系統管理員）在安裝資料夾寫 `hub.json`（服務名稱與 SID）；重裝沒給就拿掉，服務自己更新不動它。在伺服器那台以系統管理員執行 `tools/hub/Install-HubDesk.ps1`（從原始碼建置服務、以伺服器模式安裝；`docs/hub-setup.md`）；那台沒有 app 送新版給服務，要更新服務就重跑腳本。
+  - **電腦狀態**：伺服器每 60 秒在背景確認服務在、是伺服器模式（連管道、`hello` 有 `hub` 功能），結果放在 `HubStatsEntry.desk`（線上是 `desk: true`，不行時省略）；網頁看到才在伺服器卡片的右鍵選單列「遠端桌面…」。桌面版的網頁經這台的同步轉送（`PeerHubRules.Forwardable` 不看目標是不是名冊上的電腦）。
+  - **擋什麼、不擋什麼**：代價是「伺服器程式被攻破＝能操作伺服器那台的主控台」——服務只認伺服器的服務帳戶，同一台其他使用者與一般程式連不進來；但伺服器本身送什麼輸入幫手就注入什麼，不再另外驗看的一方（和一般電腦的「安全桌面的輸入」不同）。
 
 ### 14.17 輸入框的草稿（`draft1`；2026-11-10）
 

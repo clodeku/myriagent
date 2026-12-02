@@ -221,7 +221,7 @@ public sealed class DeskSealRulesTests
         var screen = new FakeDeskScreen();
         var sent = new Recorder<DeskPacket>();
         using var cipher = DeskInputCipher.TryCreate(SessionId, ViewerPublic)!;
-        var session = new DeskSession(SessionId, "擁有者的瀏覽器", screen, sent.Add, (_, _) => { }, cipher: cipher);
+        var session = new DeskSession(SessionId, "擁有者的瀏覽器", screen, sent.Add, (_, _) => { }, DeskFrameEncoder.Instance, cipher: cipher);
         try
         {
             session.InputSealed.Should().BeTrue();
@@ -266,7 +266,7 @@ public sealed class DeskSealRulesTests
     {
         var screen = new FakeDeskScreen();
         var sent = new Recorder<DeskPacket>();
-        var session = new DeskSession(SessionId, "舊的網頁", screen, sent.Add, (_, _) => { });
+        var session = new DeskSession(SessionId, "舊的網頁", screen, sent.Add, (_, _) => { }, DeskFrameEncoder.Instance);
         try
         {
             session.InputSealed.Should().BeFalse();

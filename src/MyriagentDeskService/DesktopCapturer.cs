@@ -87,6 +87,8 @@ internal sealed class DesktopCapturer : IDesktopCapturer, IDisposable
             SetBrushOrgEx(memDc, 0, 0, IntPtr.Zero);
             if (!StretchBlt(memDc, 0, 0, request.OutW, request.OutH, screenDc, request.X, request.Y, request.W, request.H, SrcCopy))
                 return Failed(name, Marshal.GetLastWin32Error());
+            if (request.Cursor)
+                DrawCursor(request);
         }
         finally
         {
@@ -96,6 +98,42 @@ internal sealed class DesktopCapturer : IDesktopCapturer, IDisposable
         GdiFlush();
         Marshal.Copy(bits, buffer, 0, bytes);
         return new DeskServiceCaptureHeader(DeskServiceRules.CaptureOk, bytes, name, DeskServiceRules.IsSecureDesktop(name), 0);
+    }
+
+    /// <summary>
+    /// 把游標畫進畫面（伺服器模式：伺服器不另外送游標的圖，看的一方看到的就是畫進去的這個）。執行緒在輸入桌面上才問得到游標；
+    /// 隱藏中、問不到就不畫（畫面照樣送）
+    /// </summary>
+    private void DrawCursor(DeskServiceCaptureRequest request)
+    {
+        var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        if (!GetCursorInfo(ref info) || (info.Flags & CursorShowing) == 0 || info.Cursor == IntPtr.Zero)
+            return;
+        if (!GetIconInfo(info.Cursor, out var icon))
+            return;
+        try
+        {
+            var (width, height) = IconSize(icon);
+            if (DeskServiceRules.CursorPlacement(request, info.X, info.Y, icon.XHotspot, icon.YHotspot, width, height) is { } at)
+                DrawIconEx(memDc, at.X, at.Y, info.Cursor, at.W, at.H, 0, IntPtr.Zero, DiNormal);
+        }
+        finally
+        {
+            if (icon.Mask != IntPtr.Zero)
+                DeleteObject(icon.Mask);
+            if (icon.Color != IntPtr.Zero)
+                DeleteObject(icon.Color);
+        }
+    }
+
+    /// <summary>游標的大小：彩色的看彩色點陣圖；單色的只有遮罩，高度是兩倍（上半 AND、下半 XOR）</summary>
+    private static (int W, int H) IconSize(IconInfo icon)
+    {
+        var bitmapInfo = default(BitmapStruct);
+        var source = icon.Color != IntPtr.Zero ? icon.Color : icon.Mask;
+        if (source == IntPtr.Zero || GetObjectW(source, Marshal.SizeOf<BitmapStruct>(), ref bitmapInfo) == 0)
+            return (32, 32);
+        return icon.Color != IntPtr.Zero ? (bitmapInfo.Width, bitmapInfo.Height) : (bitmapInfo.Width, bitmapInfo.Height / 2);
     }
 
     /// <summary>讓擷取執行緒待在目前的輸入桌面；回它的名稱，開不了或切不過去回 null 與錯誤碼</summary>
@@ -212,6 +250,56 @@ internal sealed class DesktopCapturer : IDesktopCapturer, IDisposable
     private const uint MaximumAllowed = 0x02000000;
     private const int Halftone = 4;
     private const uint SrcCopy = 0x00CC0020;
+    private const int CursorShowing = 0x00000001;
+    private const int DiNormal = 0x0003;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorInfo
+    {
+        public int Size;
+        public int Flags;
+        public IntPtr Cursor;
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IconInfo
+    {
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool IsIcon;
+        public int XHotspot;
+        public int YHotspot;
+        public IntPtr Mask;
+        public IntPtr Color;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapStruct
+    {
+        public int Type;
+        public int Width;
+        public int Height;
+        public int WidthBytes;
+        public ushort Planes;
+        public ushort BitsPixel;
+        public IntPtr Bits;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorInfo(ref CursorInfo info);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetIconInfo(IntPtr icon, out IconInfo info);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int width, int height, int step, IntPtr brush, int flags);
+
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetObjectW(IntPtr obj, int size, ref BitmapStruct buffer);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct BitmapInfoHeader

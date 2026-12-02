@@ -31,20 +31,43 @@ internal interface IDesktopCapturer
     DeskServiceCaptureHeader Capture(DeskServiceCaptureRequest request, byte[] buffer);
 }
 
+/// <summary>伺服器模式的幫手要用的：列螢幕、在任何桌面注入（真的讀螢幕、SendInput；測試以假的換掉）</summary>
+internal interface IHubDesktop
+{
+    /// <summary>這個工作階段的螢幕（實際像素）與整個虛擬桌面；讀不到回 null</summary>
+    DeskServiceScreens? Screens();
+
+    /// <summary>注入到目前的輸入桌面（任何桌面，連使用者的桌面）；座標是相對於 <paramref name="screen"/> 的比例。切不過去回 false</summary>
+    bool InjectAnyDesktop(IReadOnlyList<DeskInputEvent> events, DeskRect screen);
+
+    /// <summary>放開伺服器按著的按鍵與滑鼠鍵（任何桌面）</summary>
+    void ReleaseAnyDesktop();
+}
+
+/// <summary>伺服器模式的幫手（<c>hub.json</c>）：誰是伺服器、列螢幕與注入、提示列（任何桌面都顯示）</summary>
+internal sealed record HubDeskOptions(DeskServiceHubClient Client, IHubDesktop Desktop, IDeskBanner? Banner);
+
 /// <summary>
 /// 服務本體（工作階段 0）的要求：<c>hello</c>、<c>probe</c>（開一次性的幫手看輸入桌面）、<c>open</c>（開擷取用的幫手、回它的管道）、
 /// <c>updateBegin</c>／<c>updatePut</c>／<c>updateApply</c>（服務自己更新，<see cref="SelfUpdater"/>）。
 /// 只做用戶端自己那個工作階段的事：要求裡不收工作階段編號
 /// </summary>
 /// <param name="updater">自己更新（沒有給＝這個服務不自己更新：前景模式、沒有內建發佈金鑰的組建）</param>
-internal sealed class ServicePipeHandler(ReleaseIdentity identity, bool system, IDeskSessionProbe probe, ISessionAgents agents, ISelfUpdater? updater = null) : IDeskPipeHandler
+/// <param name="hub">
+/// 伺服器模式（<c>hub.json</c>）：也收 MyriagentHub 服務（工作階段 0）。它沒有自己的桌面，<c>probe</c>、<c>open</c> 一律對主控台的工作階段
+/// （<paramref name="consoleSession"/>：坐在那台前面的人的畫面）；不能叫服務自己更新
+/// </param>
+internal sealed class ServicePipeHandler(ReleaseIdentity identity, bool system, IDeskSessionProbe probe, ISessionAgents agents, ISelfUpdater? updater = null,
+    DeskServiceHubClient? hub = null, Func<int>? consoleSession = null) : IDeskPipeHandler
 {
-    public string? Admit(DeskServiceClientInfo client) => DeskServiceRules.Admit(client, system);
+    public string? Admit(DeskServiceClientInfo client) => DeskServiceRules.AdmitService(client, system, hub);
 
     public DeskPipeReply Handle(string line, DeskServiceClientInfo client)
     {
         if (!DeskServiceRules.TryParseRequest(line, out var op, out var request))
             return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeInvalid, "要求不是 JSON 物件或沒有 op"));
+        if (DeskServiceRules.IsHubClient(client, hub))
+            return HandleHub(op);
         switch (op)
         {
             case DeskServiceRules.OpHello:
@@ -70,6 +93,26 @@ internal sealed class ServicePipeHandler(ReleaseIdentity identity, bool system, 
                 return Guarded(() => DeskServiceRules.OpenReply(agents.Open(client.SessionId)), $"開不了工作階段 {client.SessionId} 的擷取幫手");
             default:
                 return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeUnsupported, $"這一版的服務不認得 {op}"));
+        }
+    }
+
+    /// <summary>伺服器用戶端：hello、probe、open，都對主控台的工作階段；主控台現在沒有工作階段（切換中）回 failed</summary>
+    private DeskPipeReply HandleHub(string op)
+    {
+        var target = DeskServiceRules.HubTargetSession(consoleSession?.Invoke() ?? -1);
+        switch (op)
+        {
+            case DeskServiceRules.OpHello:
+                return new DeskPipeReply(DeskServiceRules.HelloReply(new DeskServiceHello(DeskServiceRules.ProtocolVersion, identity.Version.ToString(), identity.Build,
+                    system, target ?? 0, [DeskServiceRules.FeatureProbe, DeskServiceRules.FeatureCapture, DeskServiceRules.FeatureHub])));
+            case DeskServiceRules.OpProbe when target is { } session:
+                return Guarded(() => DeskServiceRules.ProbeReply(probe.Probe(session)), $"看不到主控台工作階段 {session} 的輸入桌面");
+            case DeskServiceRules.OpOpen when target is { } session:
+                return Guarded(() => DeskServiceRules.OpenReply(agents.Open(session)), $"開不了主控台工作階段 {session} 的擷取幫手");
+            case DeskServiceRules.OpProbe or DeskServiceRules.OpOpen:
+                return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeFailed, "主控台現在沒有工作階段（正在切換使用者？）"));
+            default:
+                return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeUnsupported, $"伺服器用戶端不能用 {op}"));
         }
     }
 
@@ -113,8 +156,12 @@ internal sealed class ServicePipeHandler(ReleaseIdentity identity, bool system, 
 /// <param name="injector">在安全桌面注入（沒有給＝這個幫手不收安全桌面的輸入）</param>
 /// <param name="trust">讀安裝時記下的信任的伺服器（每次 <c>secureOpen</c> 讀一次；沒有回 null）</param>
 /// <param name="banner">安全桌面上的提示列（擷取到安全桌面時顯示；沒有給就不顯示）</param>
+/// <param name="hubDesk">
+/// 伺服器模式（<c>hub.json</c>）：也收 MyriagentHub 服務（工作階段 0）。伺服器是看的一方的代理人、而且安裝的人同意了，
+/// 所以它的輸入是明文、任何桌面都注入（<c>input</c>、<c>release</c>），擷取可以要求把游標畫進畫面、提示列在任何桌面都顯示
+/// </param>
 internal sealed class AgentPipeHandler(ReleaseIdentity identity, bool system, int session, IDesktopCapturer capturer,
-    IDesktopInjector? injector = null, Func<DeskServiceTrust?>? trust = null, IDeskBanner? banner = null) : IDeskPipeHandler
+    IDesktopInjector? injector = null, Func<DeskServiceTrust?>? trust = null, IDeskBanner? banner = null, HubDeskOptions? hubDesk = null) : IDeskPipeHandler
 {
     private static readonly TimeSpan BusyTimeout = TimeSpan.FromSeconds(10);
 
@@ -129,18 +176,23 @@ internal sealed class AgentPipeHandler(ReleaseIdentity identity, bool system, in
     /// <summary>幫手最近一次擷取的那塊螢幕（輸入的座標相對於它：看的一方看到的就是這一塊）</summary>
     private DeskRect? lastBounds;
 
+    /// <summary>伺服器最近一次擷取帶的標籤（提示列寫出是誰在看）</summary>
+    private string? hubViewer;
+
     private readonly SemaphoreSlim busy = new(1, 1);
     private byte[] last = [];
     private byte[] scratch = [];
     private DeskServiceCaptureRequest? lastRequest;
     private string? lastDesktop;
 
-    public string? Admit(DeskServiceClientInfo client) => DeskServiceRules.AdmitHelper(client, session, system);
+    public string? Admit(DeskServiceClientInfo client) => DeskServiceRules.AdmitHelperOrHub(client, session, system, hubDesk?.Client);
 
     public DeskPipeReply Handle(string line, DeskServiceClientInfo client)
     {
         if (!DeskServiceRules.TryParseRequest(line, out var op, out var request))
             return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeInvalid, "要求不是 JSON 物件或沒有 op"));
+        if (hubDesk is { } hub && DeskServiceRules.IsHubClient(client, hub.Client))
+            return HandleHub(op, request, hub);
         switch (op)
         {
             case DeskServiceRules.OpHello:
@@ -148,7 +200,7 @@ internal sealed class AgentPipeHandler(ReleaseIdentity identity, bool system, in
                     system, session, injector is null ? [DeskServiceRules.FeatureCapture] : [DeskServiceRules.FeatureCapture, DeskServiceRules.FeatureSecureInput])));
             case DeskServiceRules.OpCapture:
                 return DeskServiceRules.ParseCaptureRequest(request) is { } capture
-                    ? Capture(capture)
+                    ? Capture(capture with { Cursor = false, Label = null }, null)
                     : new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeInvalid, "擷取的範圍或大小不合格"));
             case DeskServiceRules.OpSecureOpen when injector is not null:
                 return new DeskPipeReply(SecureOpen(request));
@@ -156,6 +208,52 @@ internal sealed class AgentPipeHandler(ReleaseIdentity identity, bool system, in
                 return new DeskPipeReply(SecureInput(request));
             default:
                 return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeUnsupported, $"這一版的幫手不認得 {op}"));
+        }
+    }
+
+    /// <summary>伺服器用戶端：hello、capture（可以畫游標、帶標籤）、screens、input、release</summary>
+    private DeskPipeReply HandleHub(string op, JObject request, HubDeskOptions hub)
+    {
+        switch (op)
+        {
+            case DeskServiceRules.OpHello:
+                return new DeskPipeReply(DeskServiceRules.HelloReply(new DeskServiceHello(DeskServiceRules.ProtocolVersion, identity.Version.ToString(), identity.Build,
+                    system, session, [DeskServiceRules.FeatureCapture, DeskServiceRules.FeatureHub])));
+            case DeskServiceRules.OpCapture:
+                if (DeskServiceRules.ParseCaptureRequest(request) is not { } capture)
+                    return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeInvalid, "擷取的範圍或大小不合格"));
+                lock (secureGate)
+                    hubViewer = DeskServiceRules.CleanLabel(capture.Label) ?? hubViewer;
+                return Capture(capture, hub);
+            case DeskServiceRules.OpScreens:
+                return Guarded(() => hub.Desktop.Screens() is { } screens
+                    ? DeskServiceRules.ScreensReply(screens)
+                    : DeskServiceRules.ErrorReply(DeskServiceRules.CodeFailed, "讀不到螢幕"));
+            case DeskServiceRules.OpInput:
+                if (DeskServiceRules.ParseInputRequest(request) is not { } input)
+                    return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeInvalid, "輸入的格式不對"));
+                return Guarded(() => DeskServiceRules.InputReply(hub.Desktop.InjectAnyDesktop(input.Events, input.Screen) ? input.Events.Count : 0));
+            case DeskServiceRules.OpRelease:
+                return Guarded(() =>
+                {
+                    hub.Desktop.ReleaseAnyDesktop();
+                    return DeskServiceRules.ReleaseReply();
+                });
+            default:
+                return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeUnsupported, $"伺服器用戶端不能用 {op}"));
+        }
+    }
+
+    private static DeskPipeReply Guarded(Func<string> reply)
+    {
+        try
+        {
+            return new DeskPipeReply(reply());
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException or System.Runtime.InteropServices.ExternalException)
+        {
+            ServiceLog.Warn("伺服器的要求失敗：" + ex.Message);
+            return new DeskPipeReply(DeskServiceRules.ErrorReply(DeskServiceRules.CodeFailed, ex.Message));
         }
     }
 
@@ -235,7 +333,8 @@ internal sealed class AgentPipeHandler(ReleaseIdentity identity, bool system, in
         }
     }
 
-    private DeskPipeReply Capture(DeskServiceCaptureRequest request)
+    /// <param name="hub">伺服器在擷取（游標照要求畫、提示列任何桌面都顯示）；app 是 null</param>
+    private DeskPipeReply Capture(DeskServiceCaptureRequest request, HubDeskOptions? hub)
     {
         lock (secureGate)
             lastBounds = new DeskRect(request.X, request.Y, request.W, request.H);
@@ -259,8 +358,16 @@ internal sealed class AgentPipeHandler(ReleaseIdentity identity, bool system, in
                 header = new DeskServiceCaptureHeader(DeskServiceRules.CaptureFailed, 0, null, false, 0);
             }
 
+            // 伺服器在看：任何桌面都讓坐在這台前面的人知道
+            if (hub?.Banner is { } hubBanner && header.Result == DeskServiceRules.CaptureOk)
+            {
+                string? viewer;
+                lock (secureGate)
+                    viewer = hubViewer;
+                hubBanner.Show(SecureDeskBanner.TextFor(viewer));
+            }
             // 有人在看安全桌面：讓坐在這台前面的人知道（提示列一陣子沒被叫就自己收掉）
-            if (banner is not null && header is { Result: DeskServiceRules.CaptureOk, Secure: true })
+            else if (banner is not null && header is { Result: DeskServiceRules.CaptureOk, Secure: true })
             {
                 string? viewer;
                 lock (secureGate)

@@ -1,6 +1,6 @@
 // 電腦狀態面板的檔案傳輸（Web/devicefiles.js；2026-11-09）的探針情境：monitor-probe.mjs 的 runMonitor 最後呼叫（node probe.mjs --monitor）。
 // 右鍵點 LAB 的卡片開選單 → 瀏覽（deviceBrowse 帶 commandId，假宿主回虛擬根、再回資料夾）→ Shift 連選三個檔 → 下載（deviceFetch → fileRef → peerXferSave → xferProgress）
-// → 上傳（選兩個檔 → peerUpload {deviceId} → peerUpload 的結果 → devicePut → commandResult done → deviceStats 的 xfers 存好）。這台、Hub 主機沒有選單，離線的停用
+// → 上傳（選兩個檔 → peerUpload {deviceId} → peerUpload 的結果 → devicePut → commandResult done → deviceStats 的 xfers 存好）。這台只有音量與螢幕、Hub 主機沒有 desk 時沒有選單（有就只有「遠端桌面…」），離線的停用
 // → 整個資料夾的下載（Ctrl 選資料夾 → deviceTree → fileTree → deviceFetchMany → fileRefs → peerXferSave 帶 subfolder）與上傳（webkitdirectory → devicePut 帶 subfolder）
 import { syncStatus } from './sync-settings.mjs';
 
@@ -112,6 +112,8 @@ export async function runDeviceFiles(ctx, vp, m) {
       // 那台接收的進度：送了 devicePut 之後，每則 deviceStats 的 LAB 帶 xfers（第一個同名改名）
       const send = host.send.bind(host);
       host.send = (msg) => {
+        // 伺服器那台可以遠端桌面（2026-12-03）：探針後段才讓 hub 帶 desk
+        if (msg && msg.type === 'deviceStats' && host.hubDesk && msg.hub) msg = Object.assign({}, msg, { hub: Object.assign({}, msg.hub, { desk: true }) });
         if (msg && msg.type === 'deviceStats' && host.putIds.length) {
           msg = Object.assign({}, msg, {
             devices: msg.devices.map((d) => (d.id === m.LAB
@@ -611,6 +613,25 @@ export async function runDeviceFiles(ctx, vp, m) {
     && secureChecks.againOpened.some((e) => e.t === 'kd' && e.k === 0x46)
     && secureChecks.back.length > 0 && secureChecks.back.every((p, i) => p !== 'plain' && p.k === null && p.n === secureChecks.lastAppN + i + 1)
     && secureChecks.backOpened.some((e) => e.t === 'kd' && e.k === 0x45), secureChecks);
+
+  // 伺服器那台的遠端桌面（2026-12-03）：hub 帶 desk 之後，伺服器卡片的右鍵選單只有「遠端桌面…」，開的 deskOpen 的 deviceId 是保留給伺服器的 id
+  host.hubDesk = true;
+  const hubDeskMenu = await until(async () => {
+    await page.keyboard.press('Escape');
+    await page.click('#monitor .mon-dev[data-kind="hub"] .mon-name', { button: 'right' });
+    const list = await until(menuItems, 400);
+    return list && list.length ? list : null;
+  }, 5000, 300);
+  await shot(page, 'devfiles-hub-menu-dark');
+  const deskCountBefore = host.received.filter((c) => c.cmd === 'deskOpen').length;
+  if (hubDeskMenu) await page.click('.menu.df-menu .menu-item:has-text("遠端桌面")');
+  const hubOpen = await until(() => { const list = host.received.filter((c) => c.cmd === 'deskOpen'); return list.length > deskCountBefore ? list[list.length - 1] : null; }, 2000);
+  const hubTitle = await until(() => page.evaluate(() => { const el = document.querySelector('.rd-wrap'); return el ? el.textContent : null; }), 2000);
+  check('devfilesHubDesk', !!hubDeskMenu && hubDeskMenu.map((x) => x.label).join('|') === '遠端桌面…' && hubDeskMenu.every((x) => !x.disabled)
+    && !!hubOpen && hubOpen.deviceId === 'd_00000000000000000000000000' && /^[0-9A-Z]{26}$/.test(hubOpen.commandId || '')
+    && !!hubTitle && hubTitle.includes('Hub 主機（HUB-PC）'), { hubDeskMenu, hubOpen, hubTitle: hubTitle && hubTitle.slice(0, 80) });
+  if (hubOpen) host.send({ type: 'desk', sessionId: hubOpen.requestId, kind: 'end', seq: 0, body: { reason: 'targetClosed', text: '伺服器那台中斷了遠端桌面' } });
+  await until(() => page.evaluate(() => !document.querySelector('.rd-wrap')), 2000);
   clearInterval(host.statsTimer);
   await closeApp(app);
 }

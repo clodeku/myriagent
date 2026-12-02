@@ -35,7 +35,8 @@ internal static class Program
                     return RunForeground(command.Pipe!);
                 case DeskServiceMode.Install:
                     return (int)Elevated(command.ServiceName, (installer, programFiles) => installer.Install(new DeskInstallOptions(
-                        command.ServiceName, AppContext.BaseDirectory, programFiles, SelfVersion.Current, ReleaseKeys.Production, DateTimeOffset.UtcNow, command.Trust)));
+                        command.ServiceName, AppContext.BaseDirectory, programFiles, SelfVersion.Current, ReleaseKeys.Production, DateTimeOffset.UtcNow, command.Trust,
+                        HubClient: command.HubClient)));
                 case DeskServiceMode.Uninstall:
                     return (int)Elevated(command.ServiceName, (installer, programFiles) => installer.Uninstall(command.ServiceName, programFiles));
                 case DeskServiceMode.SelfUpdate:
@@ -166,14 +167,35 @@ internal static class Program
         using var injector = new DesktopInjector();
         // 安全桌面上的提示列只有系統權限的幫手畫得上去（前景模式看不到安全桌面：不必開）
         using var banner = system ? new SecureDeskBanner() : null;
+        // 伺服器模式（hub.json，只有系統權限的幫手讀）：MyriagentHub 服務也連得進來（管道的存取控制清單多放行它），
+        // 它看的時候提示列在任何桌面都顯示
+        var hub = ReadHubClient(root);
+        using var hubBanner = hub is not null ? new SecureDeskBanner(allDesktops: true) : null;
+        var hubDesk = hub is not null ? new HubDeskOptions(hub, new HubDesktop(injector), hubBanner) : null;
         using var server = new DeskPipeServer(pipe, system, new NativeClientIdentifier(system),
-            new AgentPipeHandler(SelfVersion.Current, system, session, capturer, injector, () => ReadTrust(root), banner));
+            new AgentPipeHandler(SelfVersion.Current, system, session, capturer, injector, () => ReadTrust(root), banner, hubDesk), hub?.Sid);
         server.Start();
         ServiceLog.Info($"擷取幫手啟動：工作階段 {session}，系統權限 {system}");
         while (server.ActiveConnections > 0 || Environment.TickCount64 - server.LastActivityTick < DeskServiceRules.HelperIdleExit.TotalMilliseconds)
             Thread.Sleep(500);
         ServiceLog.Info($"擷取幫手結束：工作階段 {session}（沒有連線）");
         return 0;
+    }
+
+    /// <summary>安裝時記下的伺服器用戶端（<c>hub.json</c>，伺服器模式）；沒有、讀不了、格式不對回 null</summary>
+    internal static DeskServiceHubClient? ReadHubClient(string? root)
+    {
+        if (root is null)
+            return null;
+        try
+        {
+            var path = Path.Combine(root, DeskServiceRules.HubClientFile);
+            return File.Exists(path) && new FileInfo(path).Length <= 16 * 1024 ? DeskServiceRules.ParseHubClient(File.ReadAllText(path, Encoding.UTF8)) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>安裝時記下的信任的伺服器（<c>trust.json</c>）；沒有、讀不了、格式不對回 null</summary>

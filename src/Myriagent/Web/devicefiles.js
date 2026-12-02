@@ -39,8 +39,17 @@ let browserDownloadAt = 0;
 
 // ───── 電腦卡片的右鍵選單（monitor.js 呼叫） ─────
 
-/** 卡片的選單項目（這台與 Hub 主機回 null：沒有選單） */
+/** 卡片的選單項目（沒有選單的卡片回 null：Hub 主機只有在可以遠端桌面時才有） */
 export function cardMenuItems(row) {
+  // Hub 主機（2026-12-03）：伺服器那台裝了 MyriagentDesk 的伺服器模式才有「遠端桌面…」
+  if (row && row.hub) {
+    const desk = R.hubDeskMenu({ row, hub: isHub, peer: peerOf(state.remote, isHub ? 'hub' : 'desktop') });
+    if (!desk) return null;
+    return [
+      { type: 'header', label: row.machine ? 'Hub 主機（' + row.machine + '）' : 'Hub 主機' },
+      { label: '遠端桌面…', icon: 'desktop', disabled: !desk.enabled, desc: desk.reason, onSelect: () => openRemoteDesk(R.HUB_DESK_ID, row.machine ? 'Hub 主機（' + row.machine + '）' : 'Hub 主機') },
+    ];
+  }
   // 這台（桌面）：只有喇叭音量與關閉螢幕（2026-11-17，devicecontrol.js；宿主自己做）
   if (row && row.self && !row.hub && !isHub) return [{ type: 'header', label: row.name || '這台' }, ...controlMenuItems(null, row.name || '這台')];
   const device = deviceOf(row && row.id);

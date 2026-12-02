@@ -58,9 +58,10 @@ internal sealed record DeviceStatsEntry(string DeviceId, long Seq, long AgeMs, D
 
 /// <summary>
 /// MyriagentHub 主機自己的負載：<c>name</c> 是主機的電腦名稱，<c>seq</c>／<c>ageMs</c> 同 <see cref="DeviceStatsEntry"/>，<c>stats</c> 的 <c>rttMs</c> 一律省略；
-/// <c>devices</c> 是在線的電腦數、<c>browsers</c> 是連著的瀏覽器連線數（都是取樣當時的）
+/// <c>devices</c> 是在線的電腦數、<c>browsers</c> 是連著的瀏覽器連線數（都是取樣當時的）；<c>desk</c> 是伺服器那台可以遠端桌面
+/// （2026-12-03：裝了 MyriagentDesk 的伺服器模式、服務在執行；sync-protocol 14.16 的「伺服器那台」）
 /// </summary>
-internal sealed record HubStatsEntry(string Name, long Seq, long AgeMs, DeviceStats Stats, int Devices, int Browsers);
+internal sealed record HubStatsEntry(string Name, long Seq, long AgeMs, DeviceStats Stats, int Devices, int Browsers, bool Desk = false);
 
 /// <summary>
 /// 伺服器 → 裝置（Send，<c>stat1</c>）：在線的電腦的最新狀態，整份取代（含收件的這台自己，裝置自己略過）；<c>hub</c> 是 MyriagentHub 主機的負載

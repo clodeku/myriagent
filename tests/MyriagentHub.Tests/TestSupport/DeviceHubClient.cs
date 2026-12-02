@@ -88,6 +88,7 @@ internal sealed class DeviceHubClient : IAsyncDisposable
             (DeviceHubMethods.ExecReply, typeof(ExecChunk)),
             (DeviceHubMethods.ExecAbort, typeof(ExecAbort)),
             (DeviceHubMethods.CollabUpdate, typeof(CollaboratorsState)),
+            (DeviceHubMethods.DeskDown, typeof(DeskPacket)),
         })
         {
             connection.On(method, [type], args =>
@@ -191,6 +192,9 @@ internal sealed class DeviceHubClient : IAsyncDisposable
 
     /// <summary>桌面遠端操作（sync-protocol 14.7）：對其他電腦下指令</summary>
     public Task<PeerCmdResult> PeerCmdAsync(PeerCmd command) => Connection.InvokeAsync<PeerCmdResult>(DeviceHubMethods.PeerCmd, command);
+
+    /// <summary>遠端桌面的封包（看的一方或被看的一方送的）</summary>
+    public Task<DeskUpResult> DeskUpAsync(DeskPacket packet) => Connection.InvokeAsync<DeskUpResult>(DeviceHubMethods.DeskUp, packet);
 
     /// <summary>遠端執行指令（sync-protocol 14.11）：被操作的一方送輸出</summary>
     public Task<ExecOutputResult> ExecOutputAsync(ExecChunk chunk) => Connection.InvokeAsync<ExecOutputResult>(DeviceHubMethods.ExecOutput, chunk);

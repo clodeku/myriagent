@@ -252,6 +252,9 @@ test('MyriagentHub 主機（hub）：整理、最上面一張、不算進電腦�
   assert.equal(hub.name, 'HUB-PC');
   assert.equal(M.statsKey(hub), 'hub');
   assert.equal(M.normalizeHub({ name: 'X', devices: -1 }).devices, null);
+  assert.equal(hub.desk, false, '伺服器沒帶 desk：不能遠端桌面');
+  assert.equal(M.normalizeHub({ name: 'X', desk: true }).desk, true);
+  assert.equal(M.normalizeHub({ name: 'X', desk: 'yes' }).desk, false);
   assert.equal(M.hubConnections(hub), '3 台電腦、2 個瀏覽器');
   assert.equal(M.hubConnections({ devices: null, browsers: null }), '');
 
@@ -260,6 +263,9 @@ test('MyriagentHub 主機（hub）：整理、最上面一張、不算進電腦�
   const remote = { mode: 'browser', deviceId: null, devices: [dev('d_A'), dev('d_C', { online: false })] };
   const rows = M.buildRows({ remote, entries: M.parseDeviceStats([stat({ id: 'd_A' })]), hub, receivedAt: 1000, now: 1000, isHub: true });
   assert.deepEqual(rows.map((r) => [r.key, r.state]), [['hub', 'live'], ['d_A', 'live'], ['d_C', 'offline']]);
+  assert.equal(rows[0].desk, false);
+  assert.equal(M.buildRows({ remote, entries: [], hub: M.normalizeHub({ name: 'X', desk: true }), receivedAt: 1000, now: 1000, isHub: true })[0].desk, true,
+    '伺服器的卡片帶 desk：右鍵選單有「遠端桌面…」');
   assert.equal(rows[0].name, 'Hub 主機');
   assert.equal(rows[0].machine, 'HUB-PC');
   assert.equal(rows[0].sampleAt, 700);

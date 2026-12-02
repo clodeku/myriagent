@@ -48,9 +48,10 @@ export function openRemoteDesk(deviceId, name) {
     const cid = post(cmd);
     if (cid === null) { end('沒有送出：目前沒有連上伺服器'); return; }
     track(cid, {
-      onSettle: (state, code) => {
+      onSettle: (state, code, _origin, _elapsed, message) => {
         if (s !== mine) return;
-        if (state !== 'done') { end(openFailText(code)); return; }
+        // 不支援的原因由伺服器說明（版本太舊、伺服器那台的遠端桌面服務沒裝好）；其他照代碼
+        if (state !== 'done') { end((code === 'unsupported' && typeof message === 'string' && message.trim()) || openFailText(code)); return; }
         mine.opened = true;
         mine.openedAt = performance.now();
         // 手機：要求小一點的傳送寬度（省頻寬、畫面更快）；放大之後再要求清楚一點的

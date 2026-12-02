@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  transferMenu, normalizePath, crumbs, isDriveRoot, sortEntries, selectAt, toggleAll, selectedFiles, nextToStart, isFinished,
+  transferMenu, hubDeskMenu, HUB_DESK_ID, normalizePath, crumbs, isDriveRoot, sortEntries, selectAt, toggleAll, selectedFiles, nextToStart, isFinished,
   percent, stateText, parseXfers, applyXfer, uploadProblem, locationLabel, NETWORK_ROOT, isNetworkPath, canUploadHere, MAX_ACTIVE_DOWNLOADS, MAX_ACTIVE_UPLOADS, MAX_UPLOAD_BYTES,
   selectedFolders, FETCH_MANY_BATCH, chunk, splitRelative, downloadSubfolder, uploadSubfolder, folderProgress, folderText, browserFolderDownloadProblem, uniqueBrowserName,
 } from '../../src/Myriagent/Web/devicefilesrules.js';
@@ -13,6 +13,19 @@ test('transferMenu：這台與 Hub 主機沒有選單', () => {
   assert.equal(transferMenu({ row: row({ self: true }), device: null, hub: false, peer: 'live' }), null);
   assert.equal(transferMenu({ row: row({ hub: true, id: null }), device: null, hub: false, peer: 'live' }), null);
   assert.equal(transferMenu({ row: null, device: null, hub: true, peer: 'off' }), null);
+});
+
+test('hubDeskMenu：伺服器回報 desk 才有「遠端桌面…」；桌面要連得上伺服器', () => {
+  const hubRow = (o) => row(Object.assign({ key: 'hub', id: null, hub: true, desk: true }, o));
+  assert.equal(HUB_DESK_ID, 'd_00000000000000000000000000');
+  assert.deepEqual(hubDeskMenu({ row: hubRow(), hub: true, peer: 'off' }), { enabled: true, reason: null });
+  assert.deepEqual(hubDeskMenu({ row: hubRow(), hub: false, peer: 'live' }), { enabled: true, reason: null });
+  assert.equal(hubDeskMenu({ row: hubRow(), hub: false, peer: 'down' }).enabled, false);
+  assert.match(hubDeskMenu({ row: hubRow(), hub: false, peer: 'unsupported' }).reason, /版本/);
+  assert.equal(hubDeskMenu({ row: hubRow({ desk: false }), hub: true, peer: 'off' }), null, '伺服器那台沒裝服務的伺服器模式');
+  assert.equal(hubDeskMenu({ row: hubRow({ desk: undefined }), hub: true, peer: 'off' }), null, '舊版伺服器不帶');
+  assert.equal(hubDeskMenu({ row: row(), hub: true, peer: 'off' }), null, '一般電腦的卡片走 transferMenu');
+  assert.equal(hubDeskMenu({ row: null, hub: true, peer: 'off' }), null);
 });
 
 test('transferMenu：可以操作、在線、連上伺服器才能用', () => {

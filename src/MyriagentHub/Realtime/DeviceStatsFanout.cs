@@ -16,7 +16,8 @@ internal sealed class DeviceStatsFanout(
     HubStatsSampler hubSampler,
     TimeProvider time,
     ILogger<DeviceStatsFanout> log,
-    BrowserConnections? browsers = null) : BackgroundService
+    BrowserConnections? browsers = null,
+    MyriagentHub.Desk.IHubDesk? hubDesk = null) : BackgroundService
 {
     /// <summary>沒有變動時多久醒來清一次太久沒送的</summary>
     internal static readonly TimeSpan ExpireInterval = TimeSpan.FromSeconds(5);
@@ -92,7 +93,7 @@ internal sealed class DeviceStatsFanout(
             try
             {
                 var stats = hubSampler.Sample();
-                hub = (new HubStatsEntry(hubSampler.Name, ++hubSeq, 0, stats, registry.OnlineDeviceCount, browsers?.Count ?? 0), time.GetTimestamp());
+                hub = (new HubStatsEntry(hubSampler.Name, ++hubSeq, 0, stats, registry.OnlineDeviceCount, browsers?.Count ?? 0, hubDesk?.Available ?? false), time.GetTimestamp());
                 hubChanged = true;
             }
             catch (Exception ex)

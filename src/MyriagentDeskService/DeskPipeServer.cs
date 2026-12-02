@@ -52,18 +52,24 @@ internal sealed class DeskPipeServer : IDisposable
     private readonly bool system;
     private readonly IDeskClientIdentifier identifier;
     private readonly IDeskPipeHandler handler;
+    private readonly string? hubSid;
     private readonly CancellationTokenSource stop = new();
     private readonly TaskCompletionSource listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? loop;
     private int connections;
     private long lastActivityTick = Environment.TickCount64;
 
-    public DeskPipeServer(string pipeName, bool system, IDeskClientIdentifier identifier, IDeskPipeHandler handler)
+    /// <param name="hubSid">
+    /// 伺服器模式（<c>hub.json</c>）：MyriagentHub 服務的 SID。它在工作階段 0、不是互動登入，存取控制清單要另外放行它（只能讀寫）；
+    /// 收不收仍由處理者的 <see cref="IDeskPipeHandler.Admit"/> 決定
+    /// </param>
+    public DeskPipeServer(string pipeName, bool system, IDeskClientIdentifier identifier, IDeskPipeHandler handler, string? hubSid = null)
     {
         this.pipeName = pipeName;
         this.system = system;
         this.identifier = identifier;
         this.handler = handler;
+        this.hubSid = hubSid;
     }
 
     /// <summary>第一個管道已經建好、可以連了</summary>
@@ -145,6 +151,9 @@ internal sealed class DeskPipeServer : IDisposable
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
         // 互動登入的使用者只能連進來讀寫（ReadWrite 不含 CreateNewInstance：不能冒充服務再開一個同名的管道）
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        // 伺服器模式：MyriagentHub 服務（同樣只能讀寫）
+        if (hubSid is not null)
+            security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(hubSid), PipeAccessRights.ReadWrite, AccessControlType.Allow));
         return NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, MaxInstances, PipeTransmissionMode.Byte, options, 0, 0, security);
     }
 

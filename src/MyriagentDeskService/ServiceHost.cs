@@ -69,8 +69,13 @@ internal static class ServiceHost
             var installRoot = Path.GetDirectoryName(Path.GetDirectoryName(exe)!)!;
             var liveAgents = agents;
             var updater = system ? new SelfUpdater(installRoot, serviceName, ReleaseKeys.Production, identity, () => liveAgents.AnyAlive, SelfUpdater.Launch) : null;
+            // 伺服器模式（hub.json）：服務啟動時讀一次（重新安裝會重新啟動服務）；MyriagentHub 服務也連得進來，替它開主控台工作階段的幫手
+            var hub = system ? Program.ReadHubClient(installRoot) : null;
             server = new DeskPipeServer(DeskServiceRules.PipeNameOf(serviceName), system, new NativeClientIdentifier(system),
-                new ServicePipeHandler(identity, system, new HelperSessionProbe(system, exe), agents, updater is { Available: true } ? updater : null));
+                new ServicePipeHandler(identity, system, new HelperSessionProbe(system, exe), agents, updater is { Available: true } ? updater : null, hub,
+                    NativeClientIdentifier.ConsoleSession), hub?.Sid);
+            if (hub is not null)
+                ServiceLog.Info($"伺服器模式：{hub.Service}（{hub.Sid}）也能使用主控台的遠端桌面");
             server.Start();
             if (system)
             {

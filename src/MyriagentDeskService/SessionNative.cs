@@ -52,6 +52,12 @@ internal sealed class NativeClientIdentifier(bool system) : IDeskClientIdentifie
         return new DeskServiceClientInfo((int)session, user, system ? SessionUser((int)session) : ProcessIdentity.UserSid());
     }
 
+    /// <summary>主控台的工作階段（坐在那台前面的人；切換中是 -1）</summary>
+    public static int ConsoleSession() => unchecked((int)WTSGetActiveConsoleSessionId());
+
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+
     /// <summary>那個工作階段登入的使用者的 SID；沒有人登入、問不到回 null</summary>
     internal static string? SessionUser(int sessionId)
     {

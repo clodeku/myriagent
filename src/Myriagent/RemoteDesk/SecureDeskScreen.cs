@@ -29,32 +29,6 @@ internal interface ISecureDeskCapture : IDisposable
     bool Installed { get; }
 }
 
-/// <summary>畫面來源現在只能看、不能操作（<see cref="DeskSession"/> 把說明告訴看的一方）</summary>
-internal interface IDeskViewOnly
-{
-    /// <summary>給看的一方的說明；可以操作時是 null</summary>
-    string? ViewOnlyNote { get; }
-}
-
-/// <summary>
-/// 安全桌面的輸入：畫面是安全桌面時，輸入不由 app 注入（一般權限送不進去），而是看的一方以**服務的金鑰**加密、
-/// app 原樣轉給服務的幫手。app 沒有那把金鑰：造不出也改不了輸入——所以同一個使用者的其他程式（包括被改掉的 app）不能經它按 UAC
-/// </summary>
-internal interface IDeskSecureInput
-{
-    /// <summary>中樞在開始被看時給：這個工作階段的 deskOpen 信封（伺服器簽的原樣；沒有就只能看）</summary>
-    void OfferEnvelope(string sessionId, CommandEnvelope? envelope);
-
-    /// <summary>現在的畫面是安全桌面（幫手擷取的）：app 不注入輸入</summary>
-    bool SecureActive { get; }
-
-    /// <summary>服務這個工作階段的公鑰（幫手驗過信封之後才有）：告訴看的一方，它才能把安全桌面的輸入加密給服務</summary>
-    string? ServicePublicKey { get; }
-
-    /// <summary>轉一包以服務的金鑰加密的輸入（任何執行緒，不等）</summary>
-    void SubmitSecureInput(long n, string ct);
-}
-
 /// <summary>
 /// 平常的擷取（<see cref="DxgiDeskScreen"/>）加上安全桌面：平常的那一個說「鎖定中」或「受保護的畫面」時，改向鎖定畫面支援的幫手要畫面；
 /// 幫手給得出來就照常送影格，給不出來（沒裝服務）就和以前一樣回報擷取不到的原因。

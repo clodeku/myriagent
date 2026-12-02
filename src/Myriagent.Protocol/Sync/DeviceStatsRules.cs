@@ -283,6 +283,9 @@ internal static class DeviceStatsRules
         view.Remove("rttMs");
         view["devices"] = hub.Devices;
         view["browsers"] = hub.Browsers;
+        // 伺服器那台可以遠端桌面（MyriagentDesk 的伺服器模式裝好了；2026-12-03）：網頁在伺服器的卡片給「遠端桌面…」
+        if (hub.Desk)
+            view["desk"] = true;
         return view;
     }
 }

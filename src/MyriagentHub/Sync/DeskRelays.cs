@@ -1,5 +1,6 @@
 using Myriagent.Remote;
 using Myriagent.Sync;
+using MyriagentHub.Desk;
 using MyriagentHub.Realtime;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -15,7 +16,11 @@ namespace MyriagentHub.Sync;
 /// <item>只收登記的那兩邊送的、方向對的種類；<c>end</c>／<c>close</c> 轉送之後就忘掉。看的瀏覽器斷線、發起的電腦連不上超過
 /// <see cref="DeskRules.OriginLostLimit"/>、被看的電腦不在了，替另一邊送結束。<see cref="DeskRules.IdleForget"/> 沒有封包的工作階段忘掉。</item>
 /// </list>
-/// 不保存（伺服器重啟後全部忘掉：兩邊下一個封包就收到 keep false）；同時最多 <see cref="DeskRules.MaxSessions"/> 個、每台被看的電腦 1 個。任何執行緒都能呼叫（一把鎖）
+/// 不保存（伺服器重啟後全部忘掉：兩邊下一個封包就收到 keep false）；同時最多 <see cref="DeskRules.MaxSessions"/> 個、每台被看的電腦 1 個。任何執行緒都能呼叫（一把鎖）。
+/// <para>
+/// 伺服器那台（<see cref="DeskServiceRules.HubDeviceId"/>，2026-12-03）：被看的一方就在這個程序裡（<see cref="IDeskLocalTarget"/>，<see cref="RegisterLocal"/>），
+/// 看的一方的封包直接交給它、它的封包經 <see cref="FromLocal"/> 照同樣的路送給看的一方
+/// </para>
 /// </summary>
 internal sealed class DeskRelays(ConnectionRegistry registry, IDeviceMessageSender sender, IDeskBrowserSender gateway, TimeProvider time, ILogger<DeskRelays> log)
 {
@@ -25,8 +30,11 @@ internal sealed class DeskRelays(ConnectionRegistry registry, IDeviceMessageSend
 
     private readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
 
-    private sealed class Entry(string sessionId, string targetDeviceId, BrowserConnection? browser, string? originDeviceId, long nowMs)
+    private sealed class Entry(string sessionId, string targetDeviceId, BrowserConnection? browser, string? originDeviceId, long nowMs, IDeskLocalTarget? local = null)
     {
+        /// <summary>被看的是伺服器那台（這個程序裡的工作階段）</summary>
+        public IDeskLocalTarget? Local { get; } = local;
+
         public string SessionId { get; } = sessionId;
 
         public string TargetDeviceId { get; } = targetDeviceId;
@@ -86,6 +94,49 @@ internal sealed class DeskRelays(ConnectionRegistry registry, IDeviceMessageSend
         };
         lock (gate)
             entries[sessionId] = entry;
+    }
+
+    /// <summary>登記伺服器那台的工作階段（<see cref="CommandRouter"/> 準備好之後、開始之前）</summary>
+    public void RegisterLocal(string sessionId, CommandOrigin origin, IDeskLocalTarget local)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        ArgumentNullException.ThrowIfNull(local);
+        var target = DeskServiceRules.HubDeviceId;
+        var entry = origin switch
+        {
+            BrowserCommandOrigin browser => new Entry(sessionId, target, browser.Connection, null, NowMs(), local),
+            DeviceCommandOrigin device => new Entry(sessionId, target, null, device.Device, NowMs(), local),
+            _ => throw new ArgumentOutOfRangeException(nameof(origin), origin.GetType().Name, "未知的發起者"),
+        };
+        lock (gate)
+            entries[sessionId] = entry;
+    }
+
+    /// <summary>
+    /// 伺服器那台的工作階段送出的封包（擷取執行緒，同步等送出）：照被看的電腦送來的一樣轉給看的一方。回 false＝看的一方不在了、工作階段已經忘掉
+    /// </summary>
+    public bool FromLocal(DeskPacket packet)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+        var now = NowMs();
+        Entry? entry;
+        lock (gate)
+        {
+            if (!entries.TryGetValue(packet.SessionId, out entry) || entry.Local is null)
+                return false;
+            entry.LastMs = now;
+        }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            return ToViewerAsync(entry, packet, now, timeout.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            log.LogWarning("伺服器那台的遠端桌面 {Session} 的封包送不出去（逾時）", packet.SessionId);
+            return true;
+        }
     }
 
     /// <summary>指令沒有送出或被那台拒絕（<c>commandResult</c> 不是 done）：忘掉工作階段</summary>
@@ -219,6 +270,20 @@ internal sealed class DeskRelays(ConnectionRegistry registry, IDeviceMessageSend
 
     private async Task<bool> SendToTargetAsync(Entry entry, DeskPacket packet, CancellationToken cancellationToken)
     {
+        if (entry.Local is { } local)
+        {
+            try
+            {
+                local.Deliver(packet);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "伺服器那台的遠端桌面 {Session} 處理看的一方的封包失敗", packet.SessionId);
+            }
+
+            return true;
+        }
+
         var target = ConnectionOf(entry.TargetDeviceId);
         if (target is null)
             return false;

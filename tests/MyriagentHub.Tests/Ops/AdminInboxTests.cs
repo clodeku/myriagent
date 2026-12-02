@@ -234,6 +234,29 @@ public sealed class AdminInboxTests
     }
 
     [Fact]
+    public async Task desk_check_沒有伺服器模式的服務_回失敗與原因()
+    {
+        // 伺服器那台的遠端桌面的診斷（2026-12-03）：測試機沒有以伺服器模式裝的 MyriagentDesk（或有、但測試程序不是伺服器的服務帳戶）
+        await using var owner = await OwnerHost.StartAsync();
+        using var output = new StringWriter();
+        (await AdminCommandLine.RunAsync(["desk-check", "--data", owner.Host.DataDir, "--wait", "30"], output)).Should().NotBe(AdminExitCodes.Ok, output.ToString());
+        var result = JsonDocument.Parse(output.ToString()).RootElement;
+        result.GetProperty("ok").GetBoolean().Should().BeFalse();
+        result.GetProperty("command").GetString().Should().Be("desk-check");
+        result.GetProperty("message").GetString().Should().StartWith("伺服器那台");
+        AdminInboxRules.IsTransient("desk-check").Should().BeTrue("診斷：逾時就收回");
+        Directory.EnumerateFiles(Path.Combine(owner.Host.DataDir, "diag"), "desk-check-*").Should().BeEmpty("沒擷取到就不留檔");
+    }
+
+    [Fact]
+    public void desk_check_亮的像素比例()
+    {
+        MyriagentHub.Desk.HubDesk.LitFraction(new byte[64 * 4]).Should().Be(0);
+        var bright = Enumerable.Repeat((byte)200, 64 * 4).ToArray();
+        MyriagentHub.Desk.HubDesk.LitFraction(bright).Should().Be(1);
+    }
+
+    [Fact]
     public async Task app_releases列出版本()
     {
         await using var owner = await OwnerHost.StartAsync();

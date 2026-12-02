@@ -1,4 +1,3 @@
-using Myriagent.Core;
 using Myriagent.Remote;
 using Myriagent.Sync;
 using Newtonsoft.Json.Linq;
@@ -21,7 +20,8 @@ internal sealed class DeskSession : IDisposable
     private readonly TimeProvider time;
     private readonly object gate = new();
     private readonly SortedDictionary<long, (long SentMs, long Bytes)> inflight = [];
-    private readonly DeskFrameEncoder encoder = new();
+    private readonly IDeskJpeg jpeg;
+    private readonly IDeskLog log;
     private Thread? thread;
     private long seq;
     private double rttMs;
@@ -44,9 +44,14 @@ internal sealed class DeskSession : IDisposable
 
     private bool sealedInputWarned;
 
-    public DeskSession(string sessionId, string viewerLabel, IDeskScreen screen, Action<DeskPacket> send, Action<DeskSession, string> ended, TimeProvider? time = null,
-        DeskInputCipher? cipher = null)
+    /// <param name="jpeg">把變動的區塊壓成 JPEG（桌面與伺服器各自的 GDI+）</param>
+    /// <param name="log">記錄（沒給就不記）</param>
+    public DeskSession(string sessionId, string viewerLabel, IDeskScreen screen, Action<DeskPacket> send, Action<DeskSession, string> ended, IDeskJpeg jpeg,
+        TimeProvider? time = null, DeskInputCipher? cipher = null, IDeskLog? log = null)
     {
+        ArgumentNullException.ThrowIfNull(jpeg);
+        this.jpeg = jpeg;
+        this.log = log ?? NullDeskLog.Instance;
         SessionId = sessionId;
         ViewerLabel = viewerLabel;
         this.screen = screen;
@@ -122,7 +127,7 @@ internal sealed class DeskSession : IDisposable
                     else if (!sealedInputWarned)
                     {
                         sealedInputWarned = true;
-                        Log.Warn($"遠端桌面 {SessionId} 收到解不開的輸入（第 {sealedInput.N} 包），已丟掉");
+                        log.Warn($"遠端桌面 {SessionId} 收到解不開的輸入（第 {sealedInput.N} 包），已丟掉");
                     }
                 }
                 else if (cipher is { Established: true })
@@ -189,7 +194,7 @@ internal sealed class DeskSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"遠端桌面 {SessionId} 放開按鍵失敗：{ex.Message}");
+            log.Warn($"遠端桌面 {SessionId} 放開按鍵失敗：{ex.Message}");
         }
 
         try
@@ -198,7 +203,7 @@ internal sealed class DeskSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Error("遠端桌面結束的通知失敗", ex);
+            log.Error("遠端桌面結束的通知失敗", ex);
         }
     }
 
@@ -234,7 +239,7 @@ internal sealed class DeskSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"遠端桌面 {SessionId} 的畫面釋放失敗：{ex.Message}");
+            log.Warn($"遠端桌面 {SessionId} 的畫面釋放失敗：{ex.Message}");
         }
     }
 
@@ -266,7 +271,7 @@ internal sealed class DeskSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"遠端桌面 {SessionId} 的輸入送不進去：{ex.Message}");
+            log.Warn($"遠端桌面 {SessionId} 的輸入送不進去：{ex.Message}");
         }
     }
 
@@ -409,7 +414,7 @@ internal sealed class DeskSession : IDisposable
 
                 IReadOnlyList<DeskTile> tiles = captured == DeskCapture.Unchanged
                     ? []
-                    : encoder.Encode(previous, current, w, h, DeskRules.QualityFor(q, rtt, w), key);
+                    : DeskFrameDiff.Encode(previous, current, w, h, DeskRules.QualityFor(q, rtt, w), key, jpeg);
                 // 游標另外送（看的一方疊在畫面上）：位置換成這個螢幕的比例，形狀變了才帶圖
                 var cursor = screen.Cursor();
                 var cursorChanged = !Equals(cursor, lastCursor) || key;
@@ -431,7 +436,7 @@ internal sealed class DeskSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Error($"遠端桌面 {SessionId} 的擷取停了", ex);
+            log.Error($"遠端桌面 {SessionId} 的擷取停了", ex);
             Stop("error", "那台擷取畫面時發生錯誤，遠端桌面已經結束", notifyViewer: true);
         }
         finally
@@ -442,7 +447,7 @@ internal sealed class DeskSession : IDisposable
             }
             catch (Exception ex)
             {
-                Log.Warn($"遠端桌面 {SessionId} 的擷取收尾失敗：{ex.Message}");
+                log.Warn($"遠端桌面 {SessionId} 的擷取收尾失敗：{ex.Message}");
             }
 
             bool release;
@@ -530,7 +535,7 @@ internal sealed class DeskSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"遠端桌面 {SessionId} 的封包送不出去：{ex.Message}");
+            log.Warn($"遠端桌面 {SessionId} 的封包送不出去：{ex.Message}");
         }
     }
 

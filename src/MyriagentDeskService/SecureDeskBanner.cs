@@ -20,7 +20,8 @@ internal interface IDeskBanner
 /// </summary>
 /// <param name="anyDesktop">不是安全桌面也顯示（只給測試：一般權限的測試程序開不了安全桌面）</param>
 /// <param name="left">視窗左上角的 x（測試放到畫面外；null＝主螢幕上方置中）</param>
-internal sealed class SecureDeskBanner(bool anyDesktop = false, int? left = null) : IDeskBanner, IDisposable
+/// <param name="allDesktops">伺服器模式：任何輸入桌面都顯示、跟著切過去（伺服器在看時，使用者的桌面上沒有 app 的提示列）</param>
+internal sealed class SecureDeskBanner(bool anyDesktop = false, int? left = null, bool allDesktops = false) : IDeskBanner, IDisposable
 {
     /// <summary>最後一次 <see cref="Show"/> 之後多久收掉（擷取迴圈有人看時每秒問好幾次）</summary>
     public static readonly TimeSpan KeepAlive = TimeSpan.FromSeconds(3);
@@ -118,7 +119,7 @@ internal sealed class SecureDeskBanner(bool anyDesktop = false, int? left = null
         }
 
         var name = InputDesktop.NameOf(input);
-        if (!anyDesktop && !DeskServiceRules.IsSecureDesktop(name))
+        if (!anyDesktop && !allDesktops && !DeskServiceRules.IsSecureDesktop(name))
         {
             // 使用者的桌面：那裡的提示列是 app 的
             CloseDesktop(input);

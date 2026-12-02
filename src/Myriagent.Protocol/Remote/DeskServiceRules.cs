@@ -29,7 +29,9 @@ internal sealed record DeskServiceError(string Code, string Message);
 
 /// <summary>要幫手擷取的範圍與大小：螢幕上的矩形（虛擬桌面的像素）縮成 <c>OutW</c>×<c>OutH</c></summary>
 /// <param name="Force">就算和上一張一樣也要整張回（看的一方要求整個畫面重送、來源剛換過）</param>
-internal sealed record DeskServiceCaptureRequest(int X, int Y, int W, int H, int OutW, int OutH, bool Force);
+/// <param name="Cursor">把滑鼠游標畫進畫面（伺服器那台的遠端桌面：游標不另外送，2026-12-03）</param>
+/// <param name="Label">看的一方（提示列寫出是誰在看；伺服器用戶端才有）</param>
+internal sealed record DeskServiceCaptureRequest(int X, int Y, int W, int H, int OutW, int OutH, bool Force, bool Cursor = false, string? Label = null);
 
 /// <summary>幫手對 <c>capture</c> 的回覆的第一行；<see cref="DeskServiceRules.CaptureOk"/> 時後面緊接 <c>Bytes</c> 個位元組的 BGRA（由上而下）</summary>
 /// <param name="Result">ok（有新的畫面）、unchanged（和上一張一樣，沒有資料）、failed（擷取不到）</param>
@@ -72,7 +74,7 @@ internal enum DeskServiceExit
 /// 協定：具名管道上一行一個 JSON 物件（UTF-8、<c>\n</c>），要求 <c>{op, …}</c>、回覆 <c>{ok:true, …}</c> 或 <c>{ok:false, code, message}</c>。
 /// 服務不連網、不碰同步與帳戶，只替「同一個工作階段登入的那個使用者」的程序做事
 /// </summary>
-internal static class DeskServiceRules
+internal static partial class DeskServiceRules
 {
     public const string ServiceName = "MyriagentDesk";
 
@@ -410,17 +412,26 @@ internal static class DeskServiceRules
     public static string? ParseOpen(string? line)
         => ErrorOf(line) is null && TryObject(line) is { } o && Text(o, "pipe") is { } pipe && IsHelperPipeName(pipe) ? pipe : null;
 
-    public static string CaptureRequest(DeskServiceCaptureRequest r) => Line(new JObject
+    public static string CaptureRequest(DeskServiceCaptureRequest r)
     {
-        ["op"] = OpCapture,
-        ["x"] = r.X,
-        ["y"] = r.Y,
-        ["w"] = r.W,
-        ["h"] = r.H,
-        ["outW"] = r.OutW,
-        ["outH"] = r.OutH,
-        ["force"] = r.Force,
-    });
+        var o = new JObject
+        {
+            ["op"] = OpCapture,
+            ["x"] = r.X,
+            ["y"] = r.Y,
+            ["w"] = r.W,
+            ["h"] = r.H,
+            ["outW"] = r.OutW,
+            ["outH"] = r.OutH,
+            ["force"] = r.Force,
+        };
+        // 伺服器那台的遠端桌面才帶（舊的幫手不認得也沒關係：只多讀這兩個欄位）
+        if (r.Cursor)
+            o["cursor"] = true;
+        if (CleanLabel(r.Label) is { } label)
+            o["label"] = label;
+        return Line(o);
+    }
 
     /// <summary>解析擷取的要求：座標與大小都要在範圍內（幫手照 <c>OutW×OutH×4</c> 配置緩衝，所以輸出大小一定要有上限）；不合格回 null</summary>
     public static DeskServiceCaptureRequest? ParseCaptureRequest(JObject request)
@@ -432,7 +443,8 @@ internal static class DeskServiceRules
             return null;
         if (outW is < 1 or > MaxCaptureWidth || outH is < 1 or > MaxCaptureHeight)
             return null;
-        return new DeskServiceCaptureRequest(x, y, w, h, outW, outH, request["force"] is JValue { Type: JTokenType.Boolean, Value: true });
+        return new DeskServiceCaptureRequest(x, y, w, h, outW, outH, request["force"] is JValue { Type: JTokenType.Boolean, Value: true },
+            request["cursor"] is JValue { Type: JTokenType.Boolean, Value: true }, CleanLabel(Text(request, "label")));
     }
 
     /// <summary>一張畫面的位元組數（BGRA）</summary>

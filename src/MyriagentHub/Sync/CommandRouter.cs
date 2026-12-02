@@ -58,6 +58,7 @@ internal sealed partial class CommandRouter(
     CommandReplies replies,
     ExecRelays execRelays,
     DeskRelays deskRelays,
+    MyriagentHub.Desk.IHubDesk hubDesk,
     TimeProvider time,
     ILogger<CommandRouter> log) : IBrowserCommandRouter
 {
@@ -117,6 +118,10 @@ internal sealed partial class CommandRouter(
             log.LogDebug("瀏覽器的 {Cmd} 形狀不合格：{Reason}", name, shape);
             return CmdError(route, BrowserErrorCodes.Invalid);
         }
+
+        // 伺服器那台的遠端桌面（2026-12-03，CommandRouter.HubDesk.cs）：被看的是這個程序自己，不經名冊與裝置連線
+        if (name == RemoteCommandCatalog.DeskOpen && DeskServiceRules.IsHubTarget(projected["deviceId"]?.Type == JTokenType.String ? (string?)projected["deviceId"] : null))
+            return await HubDeskOpenAsync(route, projected, cancellationToken);
 
         // 2. 選目標（D4、D5）
         IReadOnlyList<AccountLinkFact> links = [];

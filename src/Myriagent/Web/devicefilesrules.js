@@ -32,6 +32,19 @@ export function transferMenu({ row, device, hub, peer }) {
   return { enabled: true, reason: null };
 }
 
+/** 伺服器那台在遠端桌面的目標 id（deskOpen 的 deviceId；同 DeskServiceRules.HubDeviceId） */
+export const HUB_DESK_ID = 'd_00000000000000000000000000';
+
+/**
+ * 伺服器（Hub 主機）卡片的「遠端桌面…」（2026-12-03）：伺服器回報 desk（MyriagentDesk 以伺服器模式裝好了）才列；
+ * 瀏覽器版一律可以按，桌面要連得上伺服器（peer 是 live）。不列回 null
+ */
+export function hubDeskMenu({ row, hub, peer }) {
+  if (!isObj(row) || !row.hub || row.desk !== true) return null;
+  if (!hub && peer !== 'live') return { enabled: false, reason: peer === 'unsupported' ? '這台或伺服器的版本還不支援，請先更新' : '目前沒有連上伺服器' };
+  return { enabled: true, reason: null };
+}
+
 /** 網路芳鄰：「網路」這一層的路徑 */
 export const NETWORK_ROOT = '\\\\';
 

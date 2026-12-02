@@ -53,7 +53,7 @@ internal static class AdminInboxRules
     public static readonly IReadOnlyList<string> Commands =
     [
         "reset-owner", "drain", "undrain", "backup-now", "selftest", "cert-renew", "verify-audit", "stop", "rotate-hub-identity",
-        "app-releases", "app-release-withdraw", "app-devices",
+        "app-releases", "app-release-withdraw", "app-devices", "desk-check",
     ];
 
     /// <summary>
@@ -234,7 +234,9 @@ internal sealed class AdminCommandExecutor(
     AppReleaseDeviceStates devices,
     IHostApplicationLifetime lifetime,
     TimeProvider time,
-    IOptions<HubOptions> options)
+    IOptions<HubOptions> options,
+    MyriagentHub.Desk.HubDesk hubDesk,
+    HubPaths paths)
 {
     /// <summary>cert-renew 等這一輪憑證檢查做完的上限（admin 指令預設等 30 秒）；超過就回「已觸發」，結果看 /readyz</summary>
     public static readonly TimeSpan CertRenewWait = TimeSpan.FromSeconds(20);
@@ -259,6 +261,7 @@ internal sealed class AdminCommandExecutor(
                 "app-releases" => await AppReleasesAsync(command, cancellationToken),
                 "app-devices" => AppDevices(command),
                 "app-release-withdraw" => await AppReleaseWithdrawAsync(command, actor),
+                "desk-check" => await DeskCheckAsync(command, cancellationToken),
                 _ => Fail(command, "不認得的指令"),
             };
         }
@@ -362,6 +365,13 @@ internal sealed class AdminCommandExecutor(
             default:
                 throw new InvalidOperationException("不認得的撤回結果");
         }
+    }
+
+    /// <summary>伺服器那台的遠端桌面走一遍（<see cref="MyriagentHub.Desk.HubDesk.Check"/>）：主螢幕的畫面存在 diag 資料夾，看完自己刪</summary>
+    private async Task<AdminResult> DeskCheckAsync(AdminCommand command, CancellationToken cancellationToken)
+    {
+        var check = await Task.Run(() => hubDesk.Check(paths.DiagDir, time.GetUtcNow()), cancellationToken);
+        return new AdminResult(command.Id, command.Command, check.Ok, check.Message, check.Steps, time.GetUtcNow().ToUnixTimeMilliseconds());
     }
 
     private AdminResult Undrain(AdminCommand command)

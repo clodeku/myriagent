@@ -244,7 +244,8 @@ export function normalizeHub(v) {
   if (!isObj(v)) return null;
   const s = normalizeStats(Object.assign({}, v, { id: 'hub', self: false }));
   const count = (x) => (nonNeg(x) === null ? null : Math.round(x));
-  return Object.assign(s, { id: null, hub: true, rttMs: null, devices: count(v.devices), browsers: count(v.browsers) });
+  // desk：伺服器那台可以遠端桌面（MyriagentDesk 的伺服器模式裝好了；2026-12-03）
+  return Object.assign(s, { id: null, hub: true, rttMs: null, devices: count(v.devices), browsers: count(v.browsers), desk: v.desk === true });
 }
 
 /** deviceStats 的 devices 整份：整理過的清單（不合格的略過；同一台出現兩次只留第一筆） */
@@ -325,7 +326,7 @@ export function buildRows(opts) {
 
   const rows = [];
   const hub = opts && opts.hub && opts.hub.hub ? opts.hub : null;
-  if (hub) rows.push(liveRow(hub, { key: 'hub', id: null, self: false, hub: true, name: 'Hub 主機', machine: hub.name, online: true, lastSeenAt: null, paired: true, stats: null, sampleAt: null }));
+  if (hub) rows.push(liveRow(hub, { key: 'hub', id: null, self: false, hub: true, desk: hub.desk === true, name: 'Hub 主機', machine: hub.name, online: true, lastSeenAt: null, paired: true, stats: null, sampleAt: null }));
   if (!isHub) {
     const mine = ownId ? byId.get(ownId) : null;
     const name = (mine && str(mine.name)) || (selfStats && selfStats.name) || '這台電腦';

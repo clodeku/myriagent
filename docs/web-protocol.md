@@ -1666,7 +1666,8 @@ MyriagentHub 主機（伺服器）自己的負載（`deviceStats` 的 `hub`）�
   "seq": 7, "ageMs": 600, "cpu": 12.5, "cores": 12, "cpuName": "…" | null, "memUsed": 0, "memTotal": 0,
   "disks": [ { "name": "C:", "used": 0, "total": 0 } ], "netRx": 0, "netTx": 0, "uptimeSec": 0 | null,
   "devices": 3,                         // 目前在線的電腦數
-  "browsers": 2 }                       // 目前連著的瀏覽器連線數
+  "browsers": 2,                        // 目前連著的瀏覽器連線數
+  "desk": true }                        // 伺服器那台可以遠端桌面（2026-12-03：裝了 MyriagentDesk 的伺服器模式；不行時省略）。有它時伺服器卡片的右鍵選單有「遠端桌面…」，開的 deskOpen 的 deviceId 是 d_00000000000000000000000000（保留給伺服器）
 ```
 
 ### Settings

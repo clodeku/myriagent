@@ -123,7 +123,7 @@ public sealed class DeskSessionTests
     {
         public Rig(TimeProvider? time = null)
         {
-            Session = new DeskSession(SessionId, "電腦「書房」", Screen, Sent.Add, (s, reason) => Ended.Add(reason), time);
+            Session = new DeskSession(SessionId, "電腦「書房」", Screen, Sent.Add, (s, reason) => Ended.Add(reason), DeskFrameEncoder.Instance, time);
         }
 
         public FakeDeskScreen Screen { get; } = new();

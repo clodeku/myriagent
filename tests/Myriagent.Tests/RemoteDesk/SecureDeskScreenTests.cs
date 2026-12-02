@@ -219,7 +219,7 @@ public sealed class SecureDeskScreenTests
         var secure = new FakeSecure();
         var screen = new SecureDeskScreen(inner, secure);
         var sent = new Recorder<DeskPacket>();
-        var session = new DeskSession(SessionId, "電腦「書房」", screen, sent.Add, (_, _) => { });
+        var session = new DeskSession(SessionId, "電腦「書房」", screen, sent.Add, (_, _) => { }, DeskFrameEncoder.Instance);
         try
         {
             session.Start();
@@ -347,7 +347,7 @@ public sealed class SecureDeskScreenTests
         var screen = new SecureDeskScreen(inner, secure);
         screen.OfferEnvelope(SessionId, SomeEnvelope);
         var sent = new Recorder<DeskPacket>();
-        var session = new DeskSession(SessionId, "電腦「書房」", screen, sent.Add, (_, _) => { });
+        var session = new DeskSession(SessionId, "電腦「書房」", screen, sent.Add, (_, _) => { }, DeskFrameEncoder.Instance);
         try
         {
             session.Start();

@@ -183,7 +183,8 @@ function createCard(hubCard) {
   c.el = h('section', { class: 'mon-dev', role: 'listitem', dataset: { kind: hubCard ? 'hub' : 'device' } },
     h('div', { class: 'mon-dev-head' }, c.led, hubCard ? icon('server', 'mon-kind') : null, c.name, c.badge, c.meta), c.sub, c.msg, c.body);
   // 電腦狀態面板的檔案傳輸（devicefiles.js）：其他電腦的卡片按右鍵（觸控長按）開「瀏覽與下載檔案」「上傳檔案到這台」
-  if (!hubCard) c.el.addEventListener('contextmenu', (e) => { if (c.row) openCardMenu(e, c.row); });
+  // Hub 主機的卡片也有選單（伺服器那台可以遠端桌面時；2026-12-03）：沒有項目時照瀏覽器原本的選單
+  c.el.addEventListener('contextmenu', (e) => { if (c.row) openCardMenu(e, c.row); });
   return c;
 }
 

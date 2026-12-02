@@ -18,8 +18,12 @@ namespace MyriagentDesk;
 /// 服務自己更新（沒有人同意 UAC）：一定要有發佈清單與有效的簽章、版本要比已經安裝的新（<see cref="DeskServiceRules.CheckSelfUpdate"/>），
 /// 而且不動信任的伺服器（<c>trust.json</c> 是同意 UAC 的人定下的）
 /// </param>
+/// <param name="HubClient">
+/// 伺服器模式（<c>--hub-service</c>，伺服器那台的遠端桌面）：也收這個服務（MyriagentHub）連進來、替它開主控台工作階段的幫手；記在 <c>hub.json</c>，
+/// 沒給就拿掉。和 <c>trust.json</c> 一樣是同意 UAC 的人定下的，自己更新不動
+/// </param>
 internal sealed record DeskInstallOptions(string ServiceName, string SourceDirectory, string ProgramFiles, ReleaseIdentity Identity,
-    IReadOnlyList<ReleaseKey> TrustedKeys, DateTimeOffset Now, DeskServiceTrust? Trust = null, bool SelfUpdate = false);
+    IReadOnlyList<ReleaseKey> TrustedKeys, DateTimeOffset Now, DeskServiceTrust? Trust = null, bool SelfUpdate = false, DeskServiceHubClient? HubClient = null);
 
 /// <summary>
 /// 安裝、更新、移除服務（<c>MyriagentDesk.exe install／uninstall</c>，以系統管理員執行）。
@@ -146,6 +150,17 @@ internal sealed class DeskServiceInstaller(IServiceControl control)
                     File.WriteAllText(trustPath, DeskServiceRules.SerializeTrust(anchor), new UTF8Encoding(false));
                 else
                     File.Delete(trustPath);
+                // 伺服器模式（hub.json）：同樣以這一次安裝給的為準，沒給就拿掉（不再讓伺服器看這台）；自己更新時不動
+                var hubPath = Path.Combine(root, DeskServiceRules.HubClientFile);
+                if (options.HubClient is { } hub)
+                {
+                    File.WriteAllText(hubPath, DeskServiceRules.SerializeHubClient(hub), new UTF8Encoding(false));
+                    ServiceLog.Info($"伺服器模式：{hub.Service}（{hub.Sid}）");
+                }
+                else
+                {
+                    File.Delete(hubPath);
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

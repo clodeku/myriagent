@@ -41,18 +41,21 @@ internal sealed class DesktopInjector : IDesktopInjector, IDisposable
         thread.Start();
     }
 
-    public bool Inject(IReadOnlyList<DeskInputEvent> events, DeskRect screen)
+    public bool Inject(IReadOnlyList<DeskInputEvent> events, DeskRect screen) => Queue(events, screen, anyDesktop: false);
+
+    public void ReleaseAll() => Queue(null, default, anyDesktop: false);
+
+    /// <summary>伺服器模式：注入到目前的輸入桌面，不管是不是安全桌面（<see cref="HubDesktop"/>）</summary>
+    public bool InjectAnyDesktop(IReadOnlyList<DeskInputEvent> events, DeskRect screen) => Queue(events, screen, anyDesktop: true);
+
+    /// <summary>伺服器模式：在目前的輸入桌面放開還按著的鍵（任何桌面）</summary>
+    public void ReleaseAnyDesktop() => Queue(null, default, anyDesktop: true);
+
+    private bool Queue(IReadOnlyList<DeskInputEvent>? events, DeskRect screen, bool anyDesktop)
     {
-        var job = new Job(events, screen);
+        var job = new Job(events, screen, anyDesktop);
         jobs.Add(job);
         return job.Done.Wait(Timeout) && job.Injected;
-    }
-
-    public void ReleaseAll()
-    {
-        var job = new Job(null, default);
-        jobs.Add(job);
-        job.Done.Wait(Timeout);
     }
 
     private void Run()
@@ -61,7 +64,7 @@ internal sealed class DesktopInjector : IDesktopInjector, IDisposable
         {
             try
             {
-                job.Injected = job.Events is null ? Release() : InjectCore(job.Events, job.Screen);
+                job.Injected = job.Events is null ? Release(job.AnyDesktop) : InjectCore(job.Events, job.Screen, job.AnyDesktop);
             }
             catch (Exception ex) when (ex is Win32Exception or ExternalException or InvalidOperationException)
             {
@@ -77,9 +80,9 @@ internal sealed class DesktopInjector : IDesktopInjector, IDisposable
             CloseDesktop(desktop);
     }
 
-    private bool InjectCore(IReadOnlyList<DeskInputEvent> events, DeskRect screen)
+    private bool InjectCore(IReadOnlyList<DeskInputEvent> events, DeskRect screen, bool anyDesktop)
     {
-        if (!FollowSecureDesktop())
+        if (!FollowDesktop(anyDesktop))
             return false;
         var virtualScreen = new DeskRect(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
         var inputs = new List<Input>();
@@ -142,7 +145,7 @@ internal sealed class DesktopInjector : IDesktopInjector, IDisposable
         return true;
     }
 
-    private bool Release()
+    private bool Release(bool anyDesktop)
     {
         if (keysDown.Count == 0 && buttonsDown.Count == 0)
             return true;
@@ -153,20 +156,22 @@ internal sealed class DesktopInjector : IDesktopInjector, IDisposable
             inputs.Add(Mouse(0, 0, 0, ButtonFlag(button, false)));
         keysDown.Clear();
         buttonsDown.Clear();
-        if (!FollowSecureDesktop())
+        if (!FollowDesktop(anyDesktop))
             return false;
         Send(inputs);
         return true;
     }
 
-    /// <summary>目前的輸入桌面是安全桌面就把這條執行緒切過去；不是（或開不了、切不過去）回 false</summary>
-    private bool FollowSecureDesktop()
+    /// <summary>
+    /// 目前的輸入桌面是安全桌面（或 <paramref name="anyDesktop"/>：伺服器模式，任何桌面）就把這條執行緒切過去；不是（或開不了、切不過去）回 false
+    /// </summary>
+    private bool FollowDesktop(bool anyDesktop)
     {
         var input = InputDesktop.Open(MaximumAllowed);
         if (input == IntPtr.Zero)
             return false;
         var name = InputDesktop.NameOf(input);
-        if (!DeskServiceRules.IsSecureDesktop(name))
+        if (name is null || !anyDesktop && !DeskServiceRules.IsSecureDesktop(name))
         {
             CloseDesktop(input);
             return false;
@@ -198,11 +203,13 @@ internal sealed class DesktopInjector : IDesktopInjector, IDisposable
         thread.Join(TimeSpan.FromSeconds(2));
     }
 
-    private sealed class Job(IReadOnlyList<DeskInputEvent>? events, DeskRect screen)
+    private sealed class Job(IReadOnlyList<DeskInputEvent>? events, DeskRect screen, bool anyDesktop)
     {
         public IReadOnlyList<DeskInputEvent>? Events { get; } = events;
 
         public DeskRect Screen { get; } = screen;
+
+        public bool AnyDesktop { get; } = anyDesktop;
 
         public ManualResetEventSlim Done { get; } = new(false);
 

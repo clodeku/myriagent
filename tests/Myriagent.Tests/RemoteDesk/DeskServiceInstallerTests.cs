@@ -138,6 +138,28 @@ public sealed class DeskServiceInstallerTests : IDisposable
         File.Exists(Path.Combine(Root(), DeskServiceRules.InstallFile)).Should().BeTrue();
     }
 
+    [Fact]
+    public void 伺服器模式_安裝時給的記在安裝資料夾_重裝沒給就拿掉_自己更新不動()
+    {
+        var hub = DeskServiceRules.HubClientOf("MyriagentHub")!;
+        var installer = new DeskServiceInstaller(control);
+        var hubPath = Path.Combine(Root(), DeskServiceRules.HubClientFile);
+
+        installer.Install(Options() with { HubClient = hub }).Should().Be(DeskServiceExit.Ok);
+        DeskServiceRules.ParseHubClient(File.ReadAllText(hubPath)).Should().Be(hub);
+
+        installer.Install(Options()).Should().Be(DeskServiceExit.Ok);
+        File.Exists(hubPath).Should().BeFalse("沒有 --hub-service 重裝：不再收伺服器");
+
+        // 自己更新（沒有人同意 UAC）不動它
+        new DeskServiceInstaller(control).Install(Options() with { Identity = Older, HubClient = hub }).Should().Be(DeskServiceExit.Ok);
+        foreach (var name in DeskServiceRules.PayloadFiles)
+            File.WriteAllBytes(Path.Combine(source, name), Encoding.UTF8.GetBytes("newer payload of " + name));
+        var keys = SignRelease();
+        new DeskServiceInstaller(control).Install(Options(keys) with { SelfUpdate = true }).Should().Be(DeskServiceExit.Ok);
+        DeskServiceRules.ParseHubClient(File.ReadAllText(hubPath)).Should().Be(hub, "同意 UAC 的人定下的，自己更新不動");
+    }
+
     // ---- 服務自己更新（沒有人同意 UAC）：一定要簽章、只往新的、不動信任的伺服器 ----
 
     private static readonly ReleaseIdentity Older = new(new ReleaseVersion(0, 2, 940), "0123456");
