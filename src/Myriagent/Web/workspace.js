@@ -384,6 +384,8 @@ export function splitPane(fromId) {
   const from = paneById(fromId) || focusedPane();
   const p = addPane(from ? from.id : null);
   if (from && from.tabsSide === 'left') { p.tabsSide = 'left'; p.tabsWidth = from.tabsWidth; applyTabsSide(p); }
+  // 第十三批：分割出來的新窗格淡入、從小一點放大到定位（fx.css 的 .pane.fx-pane-in，只動 transform／opacity、播一次）
+  replayClass(p.el, 'fx-pane-in', 360);
   focusPane(p.id);
   newConversation(currentAccountOf(from), p.id);
   scheduleLayout();

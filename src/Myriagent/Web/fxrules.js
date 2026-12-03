@@ -1537,3 +1537,36 @@ export function codeLineAt(clientY, top, padTop, lineHeight, lines) {
   const i = Math.floor((clientY - top - padTop) / lineHeight);
   return i >= 0 && i < lines ? i : -1;
 }
+
+// ───── 第十三批（2026-12-03）：同第十二批的原則——只在事件或互動的那一下，暫時的元素播完移除 ─────
+
+/** 到頂、到底的界線光（conversation.js 的 edgeFx）兩次之間至少隔這麼久（毫秒） */
+export const EDGE_FX_GAP_MS = 600;
+
+/**
+ * 滾輪捲到盡頭還繼續捲：回 'top'（已經在最上面、沒有更早的訊息可載入、往上滾）、'bottom'（跟著最底、往下滾）或 null。
+ * atTop 是上一次捲動事件記下的（不另外讀版面）；more 是還有較早的訊息（還沒載入或還沒放進畫面）
+ */
+export function scrollEdge(deltaY, { atTop, stick, more } = {}) {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return null;
+  if (deltaY < 0) return atTop && !more ? 'top' : null;
+  return stick ? 'bottom' : null;
+}
+
+/**
+ * 瀏覽器版的連線恢復：斷過線（狀態列是重新連線中、離線、連不上、分頁太多）之後，狀態列第一次不用畫的那一下。
+ * 連回來之後還要經過「載入中…」（等這條連線的 init）才算恢復，所以記的是「斷過線」而不是上一次的狀態；第一次連上（連線中、載入中）不算。
+ * down＝之前記的、kind＝這一次狀態列的種類（不用畫是 null）；回傳 { down, restored }
+ */
+export function linkStep(down, kind) {
+  if (kind === 'reconnecting' || kind === 'offline' || kind === 'server' || kind === 'tooMany') return { down: true, restored: false };
+  if (!kind) return { down: false, restored: down === true };
+  return { down: down === true, restored: false };
+}
+
+/** 打字時輸入框角落的燈（composer.js 的 keyFx）：兩次之間至少隔這麼久才重播（毫秒），每次亮多久 */
+export const KEY_FX_GAP_MS = 70;
+export const KEY_FX_MS = 180;
+export function keyFxDue(now, last) {
+  return !Number.isFinite(last) || now - last >= KEY_FX_GAP_MS;
+}

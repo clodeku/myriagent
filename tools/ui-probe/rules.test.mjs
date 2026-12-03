@@ -2787,3 +2787,38 @@ test('第十二批：程式碼框的行準星——滑鼠在第幾行', () => {
   assert.equal(FX.codeLineAt(120, 100, 10, 0, 5), -1, '量不到行高');
   assert.equal(FX.codeLineAt(120, 100, 10, 20, 0), -1);
 });
+
+test('第十三批：到頂、到底的界線光——已經在盡頭還繼續滾才閃', () => {
+  assert.equal(FX.scrollEdge(-120, { atTop: true, stick: false, more: false }), 'top');
+  assert.equal(FX.scrollEdge(-120, { atTop: true, stick: false, more: true }), null, '還有更早的訊息可以載入：不是盡頭');
+  assert.equal(FX.scrollEdge(-120, { atTop: false, stick: false, more: false }), null, '還沒到頂');
+  assert.equal(FX.scrollEdge(120, { atTop: false, stick: true, more: false }), 'bottom');
+  assert.equal(FX.scrollEdge(120, { atTop: true, stick: false, more: false }), null, '在頂端往下滾');
+  assert.equal(FX.scrollEdge(-120, { atTop: false, stick: true, more: false }), null, '在最底往上滾');
+  assert.equal(FX.scrollEdge(0, { atTop: true, stick: true }), null);
+  assert.equal(FX.scrollEdge(NaN, { atTop: true, stick: true }), null);
+  assert.equal(FX.scrollEdge(120), null);
+  assert.ok(FX.EDGE_FX_GAP_MS >= 500, '連續滾動不能一直閃');
+});
+
+test('第十三批：連線恢復——斷過線之後狀態列第一次不用畫的那一下（中間的「載入中」不算恢復、也不忘記斷過線）', () => {
+  for (const k of ['reconnecting', 'offline', 'server', 'tooMany']) assert.deepEqual(FX.linkStep(false, k), { down: true, restored: false }, k);
+  assert.deepEqual(FX.linkStep(true, 'loading'), { down: true, restored: false }, '連回來、等 init');
+  assert.deepEqual(FX.linkStep(true, null), { down: false, restored: true });
+  assert.deepEqual(FX.linkStep(false, null), { down: false, restored: false }, '本來就連著');
+  assert.deepEqual(FX.linkStep(undefined, 'connecting'), { down: false, restored: false }, '剛開頁面');
+  assert.deepEqual(FX.linkStep(false, 'loading'), { down: false, restored: false });
+  assert.deepEqual(FX.linkStep(undefined, null), { down: false, restored: false }, '第一次連上不算恢復');
+  // 整段：連線中 → 載入中 → 連上 → 重新連線中 → 載入中 → 連上：只有最後一次是恢復
+  let down, hits = 0;
+  for (const k of ['connecting', 'loading', null, 'reconnecting', 'reconnecting', 'loading', null, null]) { const r = FX.linkStep(down, k); down = r.down; if (r.restored) hits++; }
+  assert.equal(hits, 1);
+});
+
+test('第十三批：打字的燈——連續打字最多每 KEY_FX_GAP_MS 重播一次', () => {
+  assert.equal(FX.keyFxDue(1000, undefined), true, '第一次');
+  assert.equal(FX.keyFxDue(1000, 1000 - FX.KEY_FX_GAP_MS), true);
+  assert.equal(FX.keyFxDue(1000, 1000 - FX.KEY_FX_GAP_MS + 1), false);
+  assert.equal(FX.keyFxDue(1000, NaN), true);
+  assert.ok(FX.KEY_FX_MS > FX.KEY_FX_GAP_MS, '重播時上一次還沒淡完：燈不會全暗再亮');
+});

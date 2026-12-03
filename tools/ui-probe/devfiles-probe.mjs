@@ -398,6 +398,11 @@ export async function runDeviceFiles(ctx, vp, m) {
     x.fillStyle = '#fff'; x.beginPath(); x.moveTo(0, 0); x.lineTo(0, 14); x.lineTo(10, 10); x.fill();
     return c.toDataURL('image/png').split(',')[1];
   });
+  // 第一張畫面的開機（視覺效果第十三批）：數 .rd-stage 加過幾次 .fx-crt——第一張畫面到的時候一次，之後的畫面不再加
+  await page.evaluate(() => {
+    window.__crt = 0;
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList && n.classList.contains('fx-crt')) window.__crt++; }).observe(document.querySelector('.rd-stage'), { childList: true });
+  });
   const tiles = [];
   for (let y = 0; y < 270; y += 64) for (let x = 0; x < 480; x += 64) tiles.push({ x, y, w: 64, h: 64, d: jpeg });
   host.send({ type: 'desk', sessionId: open.requestId, kind: 'frame', seq: 1, body: { w: 480, h: 270, key: true, part: 0, parts: 2, screen: 0, q: 'auto',
@@ -413,6 +418,15 @@ export async function runDeviceFiles(ctx, vp, m) {
       cursor: !!cur && !cur.hidden, status: document.querySelector('.rd-status').hidden };
   }), 3000);
   check('deskFrameDrawn', !!drawn && drawn.h === 270 && drawn.px[0] > 200 && drawn.px[2] > 200 && drawn.screenBtn && drawn.cursor && drawn.status, drawn);
+  const crt = await page.evaluate(() => {
+    const el = document.querySelector('.rd-stage > .fx-crt');
+    const of = (pseudo) => (el ? document.getAnimations().filter((a) => a.effect && a.effect.target === el && (a.effect.pseudoElement || null) === pseudo).map((a) => a.animationName) : null);
+    return { added: window.__crt, self: of(null), shutters: [of('::before'), of('::after')], events: el ? getComputedStyle(el).pointerEvents : null };
+  });
+  const crtGone = await until(() => page.evaluate(() => (document.querySelector('.fx-crt') ? null : true)), 2500);
+  const crtTotal = await page.evaluate(() => window.__crt);
+  check('deskFirstFrameCrt', crt.added === 1 && !!crt.self && crt.self.includes('fx-crt') && crt.shutters.every((x) => x && x.includes('fx-crt-shut')) && crt.events === 'none'
+    && !!crtGone && crtTotal === 1, { crt, crtGone, crtTotal });
   await shot(page, 'remotedesk-dark');
   // 有畫面但只能看（那台的鎖定畫面由鎖定畫面支援的服務擷取）：status 的 note 顯示在工具列、不蓋畫面；下一則沒帶 note 的 status 就收掉
   const noteText = '那台目前是鎖定畫面或系統管理員確認畫面：看得到，但還不能操作（開發中）';

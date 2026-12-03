@@ -42,3 +42,15 @@ export function burstFrom(el, color, count) {
   if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return null;
   return burstAt(x, y, color, count);
 }
+
+/**
+ * 暫時的效果元素（第十三批）：在 parent 裡加一個 cls 的 span（可帶子元素）、ms 毫秒後移除；動畫由 fx.css 照 cls 給（播一次）。
+ * 減少動態、關掉動態效果、頁面看不到、parent 不在文件裡時不加（回 null）——平常沒有這個元素
+ */
+export function tempFx(parent, cls, ms, ...kids) {
+  if (!parent || !parent.isConnected || calmMotion() || document.visibilityState !== 'visible') return null;
+  const el = h('span', { class: cls, 'aria-hidden': 'true' }, ...kids);
+  parent.append(el);
+  setTimeout(() => el.remove(), ms);
+  return el;
+}

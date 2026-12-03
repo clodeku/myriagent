@@ -19,12 +19,13 @@ import { contextShown, contextPercent, contextLabel, contextSeverity, contextMar
 import { HISTORY_KEY, LEGACY_HISTORY_KEY, parseStore, historyOf, pushStore, moveStore, idleNav, historyMove, mergeRecall, RECALL_LIMIT } from './historyrules.js';
 import { tokenCounter } from './tokenfx.js';
 import { createDraftSync, noteSent } from './draftsync.js';
-import { parseTurnTokens, gaugeFx, meterCells, infoWindows, rttLabel, tokenRate, pruneRateSamples, rateLabel, compactDrop, fmtTokK, byteRate, uploadReadout, smoothRate, delegateMeta } from './fxrules.js';
+import { keyFxDue, KEY_FX_MS, parseTurnTokens, gaugeFx, meterCells, infoWindows, rttLabel, tokenRate, pruneRateSamples, rateLabel, compactDrop, fmtTokK, byteRate, uploadReadout, smoothRate, delegateMeta } from './fxrules.js';
 import { sessionTotals } from './remoterules.js';
 import { MATRIX_GLYPHS, fmtShort, fmtTokens } from './tokenrules.js';
 import { showsSending, failureOf, CONTINUE_TEXT, continueTextOf, continueTitle, enterSends } from './sendrules.js';
 import { isHandheld } from './voicemsgrules.js';
 import { calmMotion } from './theme.js';
+import { tempFx } from './fxburst.js';
 import { createVoiceMessage } from './voicemsg.js';
 import { LEDS, LED_LABEL, LED_HOLD_MS, LED_HOLD_CALM_MS, ledPulse, ledTitle, CPU_WAVE_STEP, CPU_WAVE_HEIGHT, CPU_WAVE_CANVAS, CPU_STALE_MS, CPU_SLOW_DRAW_MS, cpuOf, pushCpu, cpuWaveScale, cpuWavePoints, cpuColor, cpuSlideFrom, cpuSlideMs, cpuText, cpuTitle, memOf, memText } from './activityrules.js';
 import { styleLabel, styleMenu, showStyle, agentLocked, defaultAgentDesc, steeredLabel, canReadSteerNow, modelSwitchView, agentChipShown, styleChipShown, claudeMenuEntries, cacheResumeWarning, quotaWaitView, cacheCountdown, quotaWaitCells } from './claudeoptrules.js';
@@ -349,7 +350,7 @@ export class Composer {
     this.draftSync = createDraftSync(this);
     this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
 
-    this.ta.addEventListener('input', () => { this.draftSync.input(); this.autosize(); this.updateSend(); this.checkTrigger(); });
+    this.ta.addEventListener('input', () => { this.draftSync.input(); this.autosize(); this.updateSend(); this.checkTrigger(); this.keyFx(); });
     this.ta.addEventListener('keydown', (e) => this.onKeyDown(e));
     this.ta.addEventListener('keyup', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') this.checkTrigger(); });
     this.ta.addEventListener('click', () => this.checkTrigger());
@@ -1318,6 +1319,8 @@ export class Composer {
    */
   sendFx(text) {
     replayClass(this.sendBtn, 'fx-sent', 600);
+    // 第十三批：一道光從送出鈕那一角繞輸入框的邊一圈（fx.css 的 .fx-beam；暫時的元素，約 0.9 秒後移除）
+    tempFx(this.box, 'fx-beam', 950, h('i'));
     const lines = text.trim().split('\n').slice(0, 3).join('\n');
     if (!lines || calmMotion()) return;
     const br = this.box.getBoundingClientRect(), tr = this.ta.getBoundingClientRect();
@@ -1328,6 +1331,19 @@ export class Composer {
     this.box.append(ghost);
     const a = ghost.animate([{ transform: 'none', opacity: 1 }, { transform: 'translateY(-18px)', opacity: 0 }], { duration: 280, easing: 'cubic-bezier(.2, .8, .2, 1)' });
     a.onfinish = a.oncancel = () => ghost.remove();
+  }
+
+  /**
+   * 打字的那一下角落的四顆燈亮一下（第十三批；fx.css 的 .cbox-keys）：第一次打字才建立那個元素，之後只以 Web Animations 動它的 opacity
+   * （合成器；平常透明、沒有動畫）。連續打字最多每 KEY_FX_GAP_MS 重播一次；減少動態、關掉動態效果時不做
+   */
+  keyFx() {
+    const now = performance.now();
+    if (!keyFxDue(now, this.keyFxAt) || calmMotion()) return;
+    this.keyFxAt = now;
+    if (!this.keyLeds) { this.keyLeds = h('span', { class: 'cbox-keys', 'aria-hidden': 'true' }); this.box.append(this.keyLeds); }
+    if (this.keyAnim) this.keyAnim.cancel();
+    this.keyAnim = this.keyLeds.animate([{ opacity: 0.95 }, { opacity: 0 }], { duration: KEY_FX_MS, easing: 'ease-out' });
   }
 
   /**

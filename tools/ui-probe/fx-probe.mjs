@@ -26,6 +26,7 @@
 // - 第十批：帳戶委派的工具卡與子對話的狀態、MCP 工具的晶片、使用者訊息的帳戶提及晶片、換帳戶提示的交接條、輸入框跟著權限模式、圖片載入前的佔位、
 //   換頁的進場、側欄的子對話、標頭的來源晶片、每一輪分隔線的間隔、標題與段落的換行（延伸窗格的滑入在 fork-probe）
 // - 第十二批：點按準星、里程碑的碎片（待辦全部完成、做了一分鐘以上的一輪）、程式碼框的行準星、喚醒掃描、空白頁的全像視差；做完之後沒有多出持續的動畫
+// - 第十三批：輸入框聚焦時角框收進來、打字時角落的燈、送出時光束繞一圈、到頂到底的界線光、分割出來的新窗格進場、對話框背後的網格、差異的行準星；暫時的元素都移除、沒有多出持續的動畫
 // - 系統要求減少動態、設定關掉動態效果時都不播（含工具與思考的內容掃過）、數字與標題不解碼、通知沒有倒數條
 // 截圖 fx-*.png：深淺色的一輪結束與卡片鎖定（動畫停在固定的時間點）、標題解碼中的標題列、選單、通知、回覆內容、卡片的結果、整則複製、差異、語音波形、錄音音量表、
 //   工具與思考的內容掃到一半（fx-tool-peek.png、fx-think-peek.png）
@@ -2790,6 +2791,174 @@ export async function runFx(ctx, vp) {
   check('fxBatch12NoNewLoops', loops1 <= loops0 && leftovers.burst === 0 && leftovers.click === 0, { loops0, loops1, leftovers });
   await closeApp(b12);
 
+  // ───── 第十三批（2026-12-03）：同第十二批——只在事件或互動的那一下，暫時的元素播完移除 ─────
+  const b13 = await open('fx-b13');
+  const xp = b13.page, xh = b13.host;
+  const loops13 = () => xp.evaluate(() => document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().iterations === Infinity).length);
+  const pseudoAnims = (sel, pseudo) => xp.evaluate(([q, ps]) => {
+    const el = document.querySelector(q);
+    return el ? document.getAnimations().filter((a) => a.effect && a.effect.target === el && (a.effect.pseudoElement || null) === ps && a.playState === 'running').map((a) => a.animationName) : null;
+  }, [sel, pseudo]);
+  const loops13a = await loops13();
+
+  // 輸入框聚焦的那一下：角框（.cbox::after）從外面收進來一次；已經聚焦時不再播
+  await xp.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
+  await sleep(350);
+  const lockBefore = await pseudoAnims(`${SEL} .cbox`, '::after');
+  await xp.click(`${SEL} .cbox textarea`);
+  const lockOn = await pseudoAnims(`${SEL} .cbox`, '::after');
+  await sleep(420);
+  const lockAfter = await pseudoAnims(`${SEL} .cbox`, '::after');
+  check('fxComposerFocusLock', !!lockBefore && !lockBefore.includes('fx-lock-in') && !!lockOn && lockOn.includes('fx-lock-in') && !!lockAfter && !lockAfter.includes('fx-lock-in'),
+    { lockBefore, lockOn, lockAfter });
+
+  // 打字時角落的燈：打第一個字才建立 .cbox-keys（一個），以 Web Animations 亮一下（只動 opacity、180 ms）；播完回到透明、沒有動畫留著；再打也只有那一個
+  const keysBefore = await xp.evaluate((q) => document.querySelectorAll(q + ' .cbox-keys').length, SEL);
+  await xp.keyboard.type('a');
+  const keysOn = await xp.evaluate((q) => {
+    const k = document.querySelector(q + ' .cbox > .cbox-keys');
+    if (!k) return null;
+    const a = k.getAnimations();
+    return { anims: a.length, duration: a[0] ? a[0].effect.getTiming().duration : null,
+      props: a[0] ? [...new Set(a[0].effect.getKeyframes().flatMap((f) => Object.keys(f)))].filter((f) => !['offset', 'easing', 'composite', 'computedOffset'].includes(f)).sort() : null,
+      events: getComputedStyle(k).pointerEvents, leds: getComputedStyle(k).backgroundImage.split('linear-gradient').length - 1, hidden: k.getAttribute('aria-hidden') };
+  }, SEL);
+  await sleep(320);
+  const keysIdle = await xp.evaluate((q) => { const k = document.querySelector(q + ' .cbox > .cbox-keys'); return k ? { anims: k.getAnimations().length, opacity: getComputedStyle(k).opacity } : null; }, SEL);
+  await xp.keyboard.type('bcd', { delay: 30 });
+  const keysAgain = await xp.evaluate((q) => ({ count: document.querySelectorAll(q + ' .cbox-keys').length, anims: document.querySelector(q + ' .cbox > .cbox-keys').getAnimations().length }), SEL);
+  check('fxKeyLeds', keysBefore === 0 && !!keysOn && keysOn.anims === 1 && keysOn.duration === 180 && keysOn.props.join() === 'opacity' && keysOn.events === 'none' && keysOn.leds === 4
+    && keysOn.hidden === 'true' && !!keysIdle && keysIdle.anims === 0 && keysIdle.opacity === '0' && keysAgain.count === 1 && keysAgain.anims <= 1, { keysBefore, keysOn, keysIdle, keysAgain });
+
+  // 送出時光束繞輸入框一圈：.cbox 裡暫時的 .fx-beam（只露出邊框那一圈的遮罩、不接滑鼠），裡面的錐形漸層轉一圈（fx-beam，只動 transform／opacity），約 1 秒後移除
+  await xp.fill(`${SEL} .cbox textarea`, '光束繞一圈');
+  await xp.click(`${SEL} .cbtn.send`);
+  const beam = await xp.evaluate((q) => {
+    const b = document.querySelector(q + ' .cbox > .fx-beam');
+    if (!b) return null;
+    const i = b.firstElementChild, cs = getComputedStyle(b);
+    const a = i.getAnimations();
+    const box = document.querySelector(q + ' .cbox').getBoundingClientRect(), r = b.getBoundingClientRect();
+    return { count: document.querySelectorAll('.fx-beam').length, names: a.map((x) => x.animationName), iterations: a[0] ? a[0].effect.getComputedTiming().iterations : null,
+      props: a[0] ? [...new Set(a[0].effect.getKeyframes().flatMap((f) => Object.keys(f)))].filter((f) => !['offset', 'easing', 'composite', 'computedOffset'].includes(f)).sort() : null,
+      events: cs.pointerEvents, mask: (cs.maskComposite || cs.webkitMaskComposite || ''), overflow: cs.overflow, conic: getComputedStyle(i).backgroundImage.startsWith('conic-gradient'),
+      covers: r.left <= box.left && r.right >= box.right && r.top <= box.top && r.bottom >= box.bottom && r.width - box.width <= 2.5, hidden: b.getAttribute('aria-hidden') };
+  }, SEL);
+  await sleep(380);
+  await xp.locator(`${SEL} .dock`).screenshot({ path: outFile('fx-send-beam.png') }).catch(() => {});
+  const beamGone = await until(() => xp.evaluate(() => (document.querySelector('.fx-beam') ? null : true)), 2500, 30);
+  check('fxSendBeam', !!beam && beam.count === 1 && beam.names.join() === 'fx-beam' && beam.iterations === 1 && beam.props.join() === 'opacity,transform' && beam.events === 'none'
+    && /exclude/.test(beam.mask) && beam.overflow === 'hidden' && beam.conic && beam.covers && beam.hidden === 'true' && !!beamGone, { beam, beamGone });
+
+  // 到頂、到底的界線光：對話夠長、已經在最底還往下滾 → 輸入區上緣一道界線（.dock > .fx-edge-bottom），馬上再滾不重複；還沒到頂往上滾不閃，到了頂還往上滾 → 對話欄上緣一道（.conv-col > .fx-edge-top）
+  await xh.pushItem(C, item('fx13tall', { html: Array.from({ length: 60 }, (_, n) => '<p>第 ' + (n + 1) + ' 行，讓對話長到可以捲動。</p>').join('') }));
+  await until(() => xp.$(`${SEL} .it[data-id="fx13tall"]`), 2000);
+  await sleep(250);
+  const sc13 = await xp.locator(`${SEL} .scroller`).boundingBox();
+  await xp.mouse.move(sc13.x + sc13.width / 2, sc13.y + sc13.height / 2);
+  const edgeState = () => xp.evaluate((q) => {
+    const one = (sel) => {
+      const list = document.querySelectorAll(q + ' ' + sel);
+      const e = list[0];
+      if (!e) return { count: 0 };
+      const r = e.getBoundingClientRect(), sc = document.querySelector(q + ' .scroller').getBoundingClientRect();
+      return { count: list.length, names: e.getAnimations().map((a) => a.animationName), line: document.getAnimations().filter((a) => a.effect && a.effect.target === e && a.effect.pseudoElement === '::after').map((a) => a.animationName),
+        events: getComputedStyle(e).pointerEvents, top: Math.round(r.top - sc.top), bottom: Math.round(r.bottom - sc.bottom), h: Math.round(r.height) };
+    };
+    const sc = document.querySelector(q + ' .scroller');
+    return { top: one('.conv-col > .fx-edge-top'), bottom: one('.dock > .fx-edge-bottom'), scrollTop: sc.scrollTop, can: sc.scrollHeight > sc.clientHeight + 2 };
+  }, SEL);
+  const edge0 = await edgeState();
+  await xp.mouse.wheel(0, 300);
+  const edgeBottom = await until(async () => { const v = await edgeState(); return v.bottom.count ? v : null; }, 800, 10);
+  await xp.mouse.wheel(0, 300);
+  await sleep(60);
+  const edgeBottomAgain = await edgeState();
+  if (edgeBottom) await xp.locator(`${SEL} .conv-col`).screenshot({ path: outFile('fx-edge-bottom.png') }).catch(() => {});
+  const edgeBottomGone = await until(async () => { const v = await edgeState(); return v.bottom.count === 0 ? true : null; }, 2000, 30);
+  await xp.mouse.wheel(0, -100000);
+  await sleep(120);
+  const edgeUpFirst = await edgeState(); // 這一下才捲到頂：滾的當下還不在頂端，不閃
+  // 有較早的一頁可以載入時到頂不算盡頭（純規則測試把關）；這裡多滾幾次到真的沒有更早的為止，等可能閃過的那一道消失再量
+  for (let n = 0; n < 4; n++) { await xp.mouse.wheel(0, -100000); await sleep(150); }
+  await sleep(800);
+  const edgeSettled = await edgeState();
+  await xp.mouse.wheel(0, -300);
+  const edgeTop = await until(async () => { const v = await edgeState(); return v.top.count ? v : null; }, 800, 10);
+  const edgeTopGone = await until(async () => { const v = await edgeState(); return v.top.count === 0 ? true : null; }, 2000, 30);
+  // 回到最底：自動貼底之後「在頂端」的記錄要清掉——這時往上滾（離開最底）不能閃頂端的界線
+  await xp.mouse.wheel(0, 100000);
+  await sleep(700);
+  await xp.mouse.wheel(0, -40);
+  await sleep(80);
+  const edgeLeaveBottom = await edgeState();
+  check('fxScrollEdge', edge0.can && edge0.top.count === 0 && edge0.bottom.count === 0
+    && !!edgeBottom && edgeBottom.bottom.count === 1 && edgeBottom.bottom.names.includes('fx-edge') && edgeBottom.bottom.line.includes('fx-edge-line') && edgeBottom.bottom.events === 'none'
+    && edgeBottom.bottom.bottom === 0 && edgeBottom.bottom.h === 30 && edgeBottom.top.count === 0 && edgeBottomAgain.bottom.count === 1 && !!edgeBottomGone
+    && edgeUpFirst.top.count === 0 && edgeSettled.top.count === 0 && edgeSettled.scrollTop === 0
+    && !!edgeTop && edgeTop.top.count === 1 && edgeTop.top.top === 0 && edgeTop.top.names.includes('fx-edge') && edgeTop.bottom.count === 0 && !!edgeTopGone
+    && edgeLeaveBottom.top.count === 0, { edge0, edgeBottom, edgeBottomAgain, edgeBottomGone, edgeUpFirst, edgeSettled, edgeTop, edgeTopGone, edgeLeaveBottom });
+
+  // 差異的行準星（滑過才有）：那一行左緣一道帳戶色的線、疊一層淡色；新增行的底色還在；移開就沒有
+  await xh.pushItem(C, tool('fx13d', 'Done', { toolKind: 'edit', toolName: '修改檔案', title: 'src/Bar.cs', filePath: 'C:\\repo\\src\\Bar.cs',
+    diff: [{ t: 'hunk', s: '@@ -1,3 +1,3 @@' }, { t: 'ctx', s: 'public class Bar {' }, { t: 'del', s: '    int a = 1;' }, { t: 'add', s: '    int b = 2;' }, { t: 'ctx', s: '}' }] }));
+  const d13 = `${SEL} .it[data-id="fx13d"]`;
+  await until(() => xp.$(d13), 2000);
+  await xp.evaluate((q) => document.querySelector(q).scrollIntoView({ block: 'center' }), d13);
+  await sleep(200);
+  await xp.click(`${d13} .t-row`);
+  await until(() => xp.$(`${d13} .diff > .dl.add`), 2000);
+  await xp.evaluate((q) => document.querySelector(q + ' .diff').scrollIntoView({ block: 'center' }), d13);
+  await sleep(200);
+  const dlState = () => xp.evaluate((q) => { const cs = getComputedStyle(document.querySelector(q + ' .diff > .dl.add')); return { shadow: cs.boxShadow, image: cs.backgroundImage, color: cs.backgroundColor }; }, d13);
+  const dlIdle = await dlState();
+  await xp.hover(`${d13} .diff > .dl.add`);
+  const dlHover = await dlState();
+  await xp.locator(`${d13} .diff`).screenshot({ path: outFile('fx-diff-hover.png') }).catch(() => {});
+  await xp.mouse.move(sc13.x + 4, sc13.y + 4);
+  const dlLeft = await dlState();
+  check('fxDiffRowHover', dlIdle.shadow === 'none' && dlIdle.image === 'none' && /inset/.test(dlHover.shadow) && /gradient/.test(dlHover.image) && dlHover.color === dlIdle.color
+    && dlLeft.shadow === 'none', { dlIdle, dlHover, dlLeft });
+
+  // 分割出來的新窗格：淡入、放大到定位一次（.pane.fx-pane-in，只動 transform／opacity），播完拿掉 class；原本的窗格不播
+  const panes0 = await xp.evaluate(() => document.querySelectorAll('.pane').length);
+  await xp.click('.pane .strip-actions .ibtn[title^="分割"]');
+  const paneIn = await until(() => xp.evaluate((n) => {
+    const all = Array.from(document.querySelectorAll('.pane'));
+    if (all.length <= n) return null;
+    const fresh = all.filter((el) => el.classList.contains('fx-pane-in'));
+    if (fresh.length !== 1) return { fresh: fresh.length };
+    const a = fresh[0].getAnimations().filter((x) => x.animationName === 'fx-pane-in');
+    return { fresh: 1, panes: all.length, anims: a.length, iterations: a[0] ? a[0].effect.getComputedTiming().iterations : null,
+      props: a[0] ? [...new Set(a[0].effect.getKeyframes().flatMap((f) => Object.keys(f)))].filter((f) => !['offset', 'easing', 'composite', 'computedOffset'].includes(f)).sort() : null,
+      isNew: fresh[0] === all[all.length - 1] };
+  }, panes0), 1500, 10);
+  const paneSettled = await until(() => xp.evaluate(() => (document.querySelector('.pane.fx-pane-in') ? null : true)), 2000, 30);
+  check('fxPaneIn', panes0 === 1 && !!paneIn && paneIn.fresh === 1 && paneIn.panes === 2 && paneIn.anims === 1 && paneIn.iterations === 1 && paneIn.props.join() === 'opacity,transform'
+    && paneIn.isNew && !!paneSettled, { panes0, paneIn, paneSettled });
+
+  // 對話框背後：遮罩上有點狀網格與四周的暗角（兩層 radial-gradient），遮罩的底色還在；靜態、沒有動畫
+  await xp.click('#btnSettings');
+  const back13 = await until(() => xp.evaluate(() => {
+    const b = document.querySelector('.dlg-back');
+    if (!b) return null;
+    const cs = getComputedStyle(b);
+    return { radial: cs.backgroundImage.split('radial-gradient').length - 1, size: cs.backgroundSize, color: cs.backgroundColor, anims: b.getAnimations().filter((a) => a.constructor.name === 'CSSAnimation').length };
+  }), 1500, 10);
+  await sleep(450);
+  await xp.screenshot({ path: outFile('fx-dialog-grid.png') }).catch(() => {});
+  await xp.keyboard.press('Escape');
+  await until(() => xp.evaluate(() => (document.querySelector('.dlg-back') ? null : true)), 1500, 20);
+  check('fxDialogBackdropGrid', !!back13 && back13.radial === 2 && /22px 22px/.test(back13.size) && back13.color !== 'rgba(0, 0, 0, 0)' && back13.anims === 0, back13);
+
+  // 這一批沒有新增持續的動畫：做完上面每一項之後，無限循環的動畫數不比一開始多（多一個窗格的草稿本身沒有持續的動畫）；暫時的元素都移除了、角落的燈沒有動畫留著
+  await sleep(400);
+  const loops13b = await loops13();
+  const left13 = await xp.evaluate(() => ({ temp: document.querySelectorAll('.fx-beam, .fx-edge, .fx-crt, .fx-linkup').length, paneIn: document.querySelectorAll('.fx-pane-in').length,
+    keys: Array.from(document.querySelectorAll('.cbox-keys')).reduce((n, k) => n + k.getAnimations().length, 0) }));
+  check('fxBatch13NoNewLoops', loops13b <= loops13a && left13.temp === 0 && left13.paneIn === 0 && left13.keys === 0, { loops13a, loops13b, left13 });
+  await closeApp(b13);
+
   // ───── 四窗格（1100 寬）：窄的對話欄裡刻度尺貼在留白裡、不壓到項目 ─────
   const grid = await openApp('fx-grid', { vp: { w: 1100, h: 700 }, layout: FOUR_PANES });
   await grid.page.waitForSelector(`${SEL}:not(.loading) .items`, { state: 'attached', timeout: 8000 });
@@ -2902,6 +3071,32 @@ export async function runFx(ctx, vp) {
       }, 30));
     });
     check('fx' + tag + 'NoBatch12', calm12.click === 0 && calm12.burst === 0 && calm12.cline === 0 && !calm12.wake, calm12);
+    // 第十三批：聚焦不收角框、打字沒有角落的燈、送出沒有光束、到底還滾沒有界線光、分割的新窗格不進場
+    await a.page.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
+    await sleep(60);
+    await a.page.click(`${SEL} .cbox textarea`);
+    const calmLock = await a.page.evaluate((q) => {
+      const el = document.querySelector(q + ' .cbox');
+      return document.getAnimations().filter((x) => x.effect && x.effect.target === el && x.effect.pseudoElement === '::after' && x.playState === 'running' && x.animationName === 'fx-lock-in').length;
+    }, SEL);
+    await a.page.keyboard.type('abc');
+    await a.page.click(`${SEL} .cbtn.send`);
+    await a.host.pushItem(C, item('fx13ct', { html: Array.from({ length: 60 }, (_, n) => '<p>第 ' + (n + 1) + ' 行</p>').join('') }));
+    await until(() => a.page.$(`${SEL} .it[data-id="fx13ct"]`), 2000);
+    await sleep(250);
+    const cSc = await a.page.locator(`${SEL} .scroller`).boundingBox();
+    await a.page.mouse.move(cSc.x + cSc.width / 2, cSc.y + cSc.height / 2);
+    await a.page.mouse.wheel(0, 100000);
+    await sleep(150);
+    await a.page.mouse.wheel(0, 300);
+    await sleep(80);
+    await a.page.click('.pane .strip-actions .ibtn[title^="分割"]');
+    await until(() => a.page.evaluate(() => (document.querySelectorAll('.pane').length === 2 ? true : null)), 1500, 10);
+    const calm13 = await a.page.evaluate((q) => ({ lock: 0, keys: document.querySelectorAll('.cbox-keys').length, beam: document.querySelectorAll('.fx-beam').length, edge: document.querySelectorAll('.fx-edge').length,
+      can: (() => { const sc = document.querySelector(q + ' .scroller'); return sc.scrollHeight > sc.clientHeight + 2; })(),
+      pane: Array.from(document.querySelectorAll('.pane')).flatMap((el) => el.getAnimations().filter((x) => x.playState === 'running' && x.animationName === 'fx-pane-in')).length }), SEL);
+    calm13.lock = calmLock;
+    check('fx' + tag + 'NoBatch13', calm13.lock === 0 && calm13.keys === 0 && calm13.beam === 0 && calm13.edge === 0 && calm13.can && calm13.pane === 0, calm13);
     await closeApp(a);
   }
 

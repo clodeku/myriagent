@@ -610,11 +610,27 @@ async function runHubBasics() {
   // 斷線 → reconnecting → online → ready 重送 → 新的 init（帳戶變 3 個）整份取代
   hub.onReady((ready) => RF.browserInit(NOW, { mode: ready.mode, accounts: accounts.slice(0, 3) }));
   const msgCount = (await probeMsgs(page)).length;
+  // 連線恢復的綠光（第十三批）：數頂部列加過幾次 .fx-linkup（第一次連上不算恢復：到這裡之前應該是 0）
+  const linkupBefore = await page.evaluate(() => {
+    window.__linkups = 0;
+    const bar = document.querySelector('.topbar');
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList && n.classList.contains('fx-linkup')) window.__linkups++; }).observe(bar, { childList: true });
+    return document.querySelectorAll('.fx-linkup').length;
+  });
   hub.drop();
   const reinit = await until(async () => {
     const d = await domState(page);
     return d.accounts === 3 && d.bar === null ? d : null;
   }, 6000);
+  const linkup = await page.evaluate(() => {
+    const el = document.querySelector('.topbar > .fx-linkup');
+    return { added: window.__linkups, names: el ? el.getAnimations().map((a) => a.animationName) : null, events: el ? getComputedStyle(el).pointerEvents : null,
+      iterations: el && el.getAnimations()[0] ? el.getAnimations()[0].effect.getComputedTiming().iterations : null };
+  });
+  const linkupGone = await until(() => page.evaluate(() => (document.querySelector('.fx-linkup') ? null : true)), 2500);
+  const linkupTotal = await page.evaluate(() => window.__linkups);
+  check('hubLinkRestoredFx', linkupBefore === 0 && linkup.added === 1 && !!linkup.names && linkup.names.includes('fx-glide') && linkup.iterations === 1 && linkup.events === 'none'
+    && !!linkupGone && linkupTotal === 1, { linkupBefore, linkup, linkupGone, linkupTotal });
   const later = (await probeMsgs(page)).slice(msgCount).map((m) => m.type + (m.state ? ':' + m.state : ''));
   const second = hub.connections[1];
   const secondFirst = second ? cmdShape(firstInvocation(hub, second.id)) : null;

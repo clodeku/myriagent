@@ -68,6 +68,8 @@ import { updateTabBadge } from './favbadge.js';
 import { applyCollaborators, onCollabResult, applyViewerChrome, isCollaborator } from './collab.js';
 import { initSpotlight } from './spotlight.js';
 import { initClickFx } from './clickfx.js';
+import { tempFx } from './fxburst.js';
+import { linkStep } from './fxrules.js';
 import { initHoverFx } from './hoverfx.js';
 import { longPressAsContextMenu } from './longpress.js';
 import { isMediaTarget } from './mediamenu.js';
@@ -177,6 +179,10 @@ function renderHubStatus(now = Date.now()) {
   if (!hubStatus) return;
   const b = connectionBanner(state.connection, state.hubInit, now);
   hubStatus.el.hidden = !b;
+  // 第十三批：斷線之後連回來的那一下，頂部列下緣一道綠光由左往右滑過一次（fx.css 的 .fx-linkup；暫時的元素）
+  const link = linkStep(hubStatus.down, b ? b.kind : null);
+  hubStatus.down = link.down;
+  if (link.restored) tempFx(document.querySelector('.topbar'), 'fx-linkup', 900);
   if (!b) return;
   hubStatus.el.dataset.tone = b.tone;
   hubStatus.el.dataset.kind = b.kind;

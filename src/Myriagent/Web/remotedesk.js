@@ -4,6 +4,7 @@
 // 那台的游標另外送（位置與形狀），疊在畫面上；手機要求小一點的傳送寬度。規則在 remotedeskrules.js；文字一律 textContent，class 一律 rd- 前綴
 import { h, setHidden } from './util.js';
 import { icon } from './icons.js';
+import { tempFx } from './fxburst.js';
 import { post, isHub, peerId } from './store.js';
 import { openMenu, toast } from './ui.js';
 import { track } from './cmdtrack.js';
@@ -301,6 +302,8 @@ function queueFrame(s, frame) {
     if (frame.cur) applyCursor(s, frame.cur);
     if (s.statusLocal) setStatus(null);
     const now = performance.now();
+    // 第十三批：第一張畫面到了——上下兩片遮片往兩邊拉開、中間一道亮線淡掉，像螢幕開機（fx.css 的 .fx-crt；暫時的元素，疊在畫面上、不擋操作）
+    if (!s.lastFrameAt) tempFx(s.stage, 'fx-crt', 620);
     s.lastFrameAt = now;
     s.frameTimes.push(now);
     if (s.frameTimes.length > 60) s.frameTimes.shift();

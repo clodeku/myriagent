@@ -24,8 +24,8 @@ import { enumKey, restartStateOf, restartIcon, restartText, restartWaitText, ver
 import { gitView, gitKey } from './gitrules.js';
 import { LaunchBar } from './launchbar.js';
 import { Minimap } from './minimap.js';
-import { burstFrom } from './fxburst.js';
-import { turnBurst, entranceAllowed, turnEndTone, cardSettleFx, splitCount, titleDecodeFx, peekWanted, dropSummary, handoffFx, turnPosition, parseTurnTokens, turnItems, turnSummary, TURN_SUM_MS, turnRules } from './fxrules.js';
+import { burstFrom, tempFx } from './fxburst.js';
+import { scrollEdge, EDGE_FX_GAP_MS, turnBurst, entranceAllowed, turnEndTone, cardSettleFx, splitCount, titleDecodeFx, peekWanted, dropSummary, handoffFx, turnPosition, parseTurnTokens, turnItems, turnSummary, TURN_SUM_MS, turnRules } from './fxrules.js';
 import { calmMotion } from './theme.js';
 import { setDecodedText } from './textfx.js';
 import { tokenCounter } from './tokenfx.js';
@@ -571,7 +571,7 @@ export class ConvView {
     // 捲動：使用者往上捲就停止自動捲動
     this.scroller.addEventListener('scroll', () => this.onScroll(), { passive: true });
     this.scroller.addEventListener('scrollend', () => this.onScrollEnd(), { passive: true });
-    this.scroller.addEventListener('wheel', (e) => { if (e.deltaY < 0 && this.canScroll()) this.setStick(false); }, { passive: true });
+    this.scroller.addEventListener('wheel', (e) => { if (e.deltaY < 0 && this.canScroll()) this.setStick(false); this.edgeFx(e.deltaY); }, { passive: true });
     this.scroller.addEventListener('keydown', (e) => { if (e.key === 'PageUp' || e.key === 'Home' || e.key === 'ArrowUp') this.setStick(false); });
     // 觸控（手機、平板）：手指往下拖就停止自動貼底（同滾輪往上；不然串流每長一次就被 ResizeObserver 拉回最底、和手指搶）；
     // 手指按著與放開後的慣性捲動期間，較早的項目先不插進最前面（liverules.touchScrolling）
@@ -2023,13 +2023,33 @@ export class ConvView {
   // ───── 捲動 ─────
   canScroll() { return this.scroller.scrollHeight > this.scroller.clientHeight + 2; }
 
+  /**
+   * 到頂、到底的界線光（第十三批）：已經捲到盡頭還繼續滾，那一邊閃一道帳戶色的界線（fx.css 的 .fx-edge；暫時的元素，約 0.5 秒後移除）。
+   * 到頂看上一次捲動事件記下的 atTop（而且沒有更早的訊息可載入）、到底看 stick；兩次之間至少隔 EDGE_FX_GAP_MS，過了這一關才量一次（內容放得下、不能捲的不閃）
+   */
+  edgeFx(deltaY) {
+    const edge = scrollEdge(deltaY, { atTop: this.atTop === true, stick: this.stick, more: this.olderAvail() > 0 || (this.hasMore && this.clearAt < 0) });
+    if (!edge || !this.visible) return;
+    const now = performance.now();
+    if (now - (this.edgeFxAt || 0) < EDGE_FX_GAP_MS) return;
+    this.edgeFxAt = now;
+    if (!this.canScroll()) return;
+    if (edge === 'bottom') tempFx(this.composer.el, 'fx-edge fx-edge-bottom', 560);
+    else {
+      const el = tempFx(this.col, 'fx-edge fx-edge-top', 560);
+      if (el) el.style.top = this.scroller.offsetTop + 'px';
+    }
+  }
+
   onScroll() {
     // 自己捲到最底引起的那一次捲動事件：一定在最底，不必再讀捲動位置（讀了又要排一次版）
-    if (this.autoScrolled) { this.autoScrolled = false; return; }
+    if (this.autoScrolled) { this.autoScrolled = false; this.atTop = false; return; }
     this.touch.lastScrollAt = performance.now();
     this.requestOlderPump();
     const sc = this.scroller;
-    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    const top = sc.scrollTop;
+    this.atTop = top <= 0; // 到頂的界線光（edgeFx）用：這裡本來就要讀，記下來，滾輪的處理不另外讀
+    const dist = sc.scrollHeight - top - sc.clientHeight;
     if (dist <= NEAR_BOTTOM) this.setStick(true);
     else if (dist > LEAVE_BOTTOM) { this.setStick(false); this.userScrolled = true; }
   }

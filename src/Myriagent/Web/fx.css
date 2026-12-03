@@ -26,7 +26,9 @@
    一圈小方塊的轉動：方塊的間距是固定角度，每次剛好轉一格（steps），方塊看起來不動、只有亮的那幾格往前走。
    第十二批（2026-12-03）：只在互動或事件發生的那一下才有、平常不多任何動畫與合成圖層的做法——點按準星（整頁共用一個平常透明的元素）、
    里程碑的碎片（待辦全部完成、做了一分鐘以上的一輪正常結束；暫時的元素播完移除）、離開一分鐘以上再回來的喚醒掃描、
-   空白頁的全像視差與程式碼框的行準星（滑鼠在上面才動）、滑過品牌圖示轉一圈；沒有新增持續的動畫。 */
+   空白頁的全像視差與程式碼框的行準星（滑鼠在上面才動）、滑過品牌圖示轉一圈；沒有新增持續的動畫。
+   第十三批（同日）：暫時的元素（fxburst.js 的 tempFx）——送出時光束繞輸入框一圈、到頂到底的界線光、遠端桌面第一張畫面的開機、連線恢復的綠光；
+   打字時角落的燈、分割出來的新窗格進場、輸入框聚焦時角框收進來；靜態與滑過才有的：對話框背後的點狀網格、差異的行準星；同樣沒有新增持續的動畫。 */
 
 :root {
   --hud-line: rgba(255, 255, 255, .17);  /* 角框、刻度、暗的小方塊 */
@@ -1892,4 +1894,86 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
   :root:not([data-fx="off"]) .app:not(.acct-running):not(.fx-wake) .brand:hover .brand-sweep { animation: fx-rot 900ms var(--ease-io); }
   :root:not([data-fx="off"]) .app:not(.acct-running):not(.fx-wake) .brand:hover .brand-lit { animation: fx-rot 900ms var(--ease-io) reverse; }
   :root:not([data-fx="off"]) .app:not(.acct-running) .brand:hover .brand-spark { animation: fx-brand-spark 900ms ease-in-out; }
+}
+
+/* ───── 第十三批（2026-12-03）：同第十二批的原則——只在事件或互動的那一下 ─────
+   暫時的元素一律由 fxburst.js 的 tempFx 加（減少動態、關掉動態效果、頁面看不到時不加），播完移除；動畫只動 transform／opacity。
+   送出時光束繞輸入框一圈、打字時角落的燈、到頂到底的界線光、分割出來的新窗格進場、遠端桌面第一張畫面的開機、瀏覽器版連線恢復；
+   靜態與滑過才有的：對話框背後的點狀網格、差異的行準星、輸入框聚焦時角框收進來 */
+
+/* 光束繞行（composer.js 的 sendFx→.fx-beam）：外框只露出 2px 的邊（遮罩把內容區挖掉），裡面一塊比輸入框大的錐形漸層轉一圈——
+   亮的那一頭從送出鈕那一角出發、順時針繞回來。只轉 transform；不支援遮罩合成的瀏覽器不播（整塊漸層會蓋住輸入框） */
+.fx-beam {
+  position: absolute; inset: -1px; z-index: 3; pointer-events: none; border-radius: 11px; overflow: hidden; padding: 2px;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.fx-beam > i {
+  position: absolute; left: 50%; top: 50%; width: 220%; aspect-ratio: 1; margin: -110% 0 0 -110%; opacity: 0;
+  background: conic-gradient(from 100deg, transparent 0 68%, color-mix(in srgb, var(--acc) 35%, transparent) 86%, var(--acc) 97%, var(--text-hi) 100%);
+}
+/* 打字時角落的四顆燈（composer.js 的 keyFx→.cbox-keys）：位置同角框的燈；平常透明，打字的那一下由 Web Animations 亮一下 */
+.cbox-keys {
+  position: absolute; inset: 3px; z-index: 2; pointer-events: none; opacity: 0;
+  background:
+    linear-gradient(var(--acc) 0 0) left 3px top 3px / 3px 3px no-repeat,
+    linear-gradient(var(--acc) 0 0) right 3px top 3px / 3px 3px no-repeat,
+    linear-gradient(var(--acc) 0 0) right 3px bottom 3px / 3px 3px no-repeat,
+    linear-gradient(var(--acc) 0 0) left 3px bottom 3px / 3px 3px no-repeat;
+  filter: drop-shadow(0 0 4px var(--acc));
+}
+/* 到頂、到底的界線光（conversation.js 的 edgeFx→.fx-edge）：那一邊一段帳戶色的淡光與一條小方塊組成的界線 */
+.fx-edge { position: absolute; left: 0; right: 0; height: 30px; z-index: 5; pointer-events: none; opacity: 0; }
+.fx-edge-top { top: 0; left: max(0px, calc(50% - 400px)); right: max(0px, calc(50% - 400px)); background: linear-gradient(color-mix(in srgb, var(--acc) 20%, transparent), transparent); }
+.fx-edge-bottom { bottom: 100%; background: linear-gradient(transparent, color-mix(in srgb, var(--acc) 20%, transparent)); }
+.fx-edge::after {
+  content: ""; position: absolute; left: 14%; right: 14%; height: 2px; background: var(--acc);
+  mask: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 5px);
+}
+.fx-edge-top::after { top: 0; }
+.fx-edge-bottom::after { bottom: 0; }
+/* 遠端桌面第一張畫面的開機（remotedesk.js→.fx-crt）：上下兩片黑的遮片各往自己那一邊收掉、中間一道亮線，最後整個淡掉 */
+.fx-crt {
+  position: absolute; inset: 0; z-index: 6; pointer-events: none;
+  background: linear-gradient(transparent calc(50% - 1px), #e6fbff calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px));
+}
+.fx-crt::before, .fx-crt::after { content: ""; position: absolute; left: 0; right: 0; height: 50%; background: #000; }
+.fx-crt::before { top: 0; transform-origin: 50% 0; }
+.fx-crt::after { bottom: 0; transform-origin: 50% 100%; }
+/* 連線恢復（app.js 的 renderHubStatus→.fx-linkup）：頂部列下緣一道綠光由左往右滑過一次 */
+.fx-linkup {
+  position: absolute; left: 0; bottom: -1px; width: 25%; height: 2px; z-index: 2; pointer-events: none; opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--green) 80%, var(--text-hi));
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (mask-composite: exclude) {
+    .fx-beam > i { animation: fx-beam 900ms var(--ease-io) both; }
+  }
+  .fx-edge { animation: fx-edge 540ms ease-out both; }
+  .fx-edge::after { animation: fx-edge-line 540ms var(--ease-out) both; }
+  .fx-crt { animation: fx-crt 600ms linear both; }
+  .fx-crt::before, .fx-crt::after { animation: fx-crt-shut 440ms cubic-bezier(.7, 0, .2, 1) both; }
+  .fx-linkup { animation: fx-glide 820ms linear both; }
+  /* 分割出來的新窗格（workspace.js 的 splitPane）：淡入、從小一點放大到定位 */
+  .pane.fx-pane-in { animation: fx-pane-in 280ms var(--ease-out); }
+  /* 輸入框聚焦的那一下：角框從外面收進來（:where 讓特異度最低——等背景工作的呼吸、換權限模式的閃爍這些狀態的動畫照樣優先） */
+  :where(.cbox:focus-within)::after { animation: fx-lock-in 260ms var(--ease-out); }
+}
+@keyframes fx-beam { 0% { transform: rotate(0deg); opacity: 0; } 12%, 80% { opacity: 1; } 100% { transform: rotate(360deg); opacity: 0; } }
+@keyframes fx-edge { 0% { opacity: 0; } 18% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes fx-edge-line { from { transform: scaleX(.45); } }
+@keyframes fx-crt { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes fx-crt-shut { from { transform: scaleY(1); } to { transform: scaleY(0); } }
+@keyframes fx-pane-in { from { opacity: 0; transform: scale(.975); } }
+
+/* 對話框背後（靜態）：遮罩上疊一層淡淡的點狀網格、四周暗一點（對話框開著時這一層本來就在，不多圖層） */
+.dlg-back {
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--hud-line) 45%, transparent) 1px, transparent 1.6px) 0 0 / 22px 22px,
+    radial-gradient(ellipse 78% 72% at 50% 50%, transparent 55%, rgba(0, 0, 0, .2)),
+    var(--scrim);
+}
+/* 差異的行準星（滑過才有，純 CSS）：那一行左緣一道帳戶色的線、疊一層淡淡的帳戶色（新增、刪除的底色還在） */
+.diff .dl:not(.more):hover {
+  background-image: linear-gradient(color-mix(in srgb, var(--acc) 10%, transparent) 0 0);
+  box-shadow: inset 2px 0 0 var(--acc);
 }
