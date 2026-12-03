@@ -1345,9 +1345,23 @@ export function mediaPolicyNote(device) {
  */
 export const LOAD_RETRY_MS = [6000, 15000, 30000];
 
-/** 第 attempt 次（0 起算）自動重送之前要等的毫秒；用完回 null */
-export function loadRetryDelay(attempt) {
-  return Number.isInteger(attempt) && attempt >= 0 && attempt < LOAD_RETRY_MS.length ? LOAD_RETRY_MS[attempt] : null;
+/**
+ * 頁面剛開的這段時間（app 剛啟動或換版重開、瀏覽器版剛載入：宿主正在還原每個分頁，一個一個回）第一次重送要等久一點。
+ * 2026-12-04 檢查記錄：9 窗格的版面 6 次啟動有 4 次、最多 5 個分頁在 6 秒時重送了 open——宿主只是還沒輪到它，
+ * 重送讓它在最忙的時候把整份對話再做一次
+ */
+export const LOAD_STARTUP_MS = 20000;
+export const LOAD_STARTUP_RETRY_MS = 15000;
+
+/**
+ * 第 attempt 次（0 起算）自動重送之前要等的毫秒；用完回 null。pageAgeMs＝頁面開了多久（performance.now()）：
+ * 還在 LOAD_STARTUP_MS 內的第一次等 LOAD_STARTUP_RETRY_MS，不給（或不是數字）就照平常的
+ */
+export function loadRetryDelay(attempt, pageAgeMs) {
+  if (!(Number.isInteger(attempt) && attempt >= 0 && attempt < LOAD_RETRY_MS.length)) return null;
+  const base = LOAD_RETRY_MS[attempt];
+  if (attempt === 0 && Number.isFinite(pageAgeMs) && pageAgeMs >= 0 && pageAgeMs < LOAD_STARTUP_MS) return Math.max(base, LOAD_STARTUP_RETRY_MS);
+  return base;
 }
 
 /** 還在等清單的分頁等了多久才回報一次（平常啟動約 10 秒清單就到；等這麼久多半是同步元件沒起來） */

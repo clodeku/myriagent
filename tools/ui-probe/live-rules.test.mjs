@@ -2035,6 +2035,21 @@ test('loadRetryDelay_依序6秒15秒30秒_用完回null', () => {
   assert.equal(L.loadRetryDelay('0'), null);
 });
 
+test('loadRetryDelay_頁面剛開的第一次重送等15秒_之後與第二次起照平常', () => {
+  // 2026-12-04：app 啟動時宿主一個一個還原分頁，6 秒內還沒輪到的分頁重送 open 只會讓宿主把整份對話再做一次
+  assert.equal(L.loadRetryDelay(0, 0), 15000);
+  assert.equal(L.loadRetryDelay(0, 4200.5), 15000);
+  assert.equal(L.loadRetryDelay(0, L.LOAD_STARTUP_MS - 1), 15000);
+  assert.equal(L.loadRetryDelay(0, L.LOAD_STARTUP_MS), 6000, '頁面開了一陣子：照平常的 6 秒');
+  assert.equal(L.loadRetryDelay(0, 3600000), 6000);
+  assert.equal(L.loadRetryDelay(1, 1000), 15000, '第二次起不看頁面開了多久');
+  assert.equal(L.loadRetryDelay(2, 1000), 30000);
+  assert.equal(L.loadRetryDelay(3, 1000), null);
+  assert.equal(L.loadRetryDelay(0, NaN), 6000);
+  assert.equal(L.loadRetryDelay(0, -5), 6000);
+  assert.equal(L.loadRetryDelay(0, '100'), 6000);
+});
+
 test('missingHeaderLists_省略的清單上一份也沒有才算對不上_只看commands與models', () => {
   const full = { title: 'a', commands: [], models: [{ value: 'default' }] };
   const slim = { title: 'b' };

@@ -559,8 +559,8 @@ async function runProviderCards() {
 }
 
 /**
- * 載入看門狗（2026-11-07 使用者回報：分頁一直「載入對話中…」）：第一次 open 沒有回應，看得到的分頁 6 秒後自動重送 open、
- * 回應到了就載好，並以 clientError 回報當時的狀態（找出是哪一條路掉的）
+ * 載入看門狗（2026-11-07 使用者回報：分頁一直「載入對話中…」）：第一次 open 沒有回應，看得到的分頁自動重送 open（頁面剛開的
+ * 第一次等 15 秒，liverules.loadRetryDelay）、回應到了就載好，並以 clientError 回報當時的狀態（找出是哪一條路掉的）
  */
 async function runLoadRetry() {
   const id = LF.CONV.idle;
@@ -575,9 +575,13 @@ async function runLoadRetry() {
   });
   await HP.waitLive(app);
   const stuck = await convState(app, id);
-  const loaded = await waitLoaded(app, [id], 10000);
+  // 頁面剛開：6 秒時還不重送（宿主可能只是還沒輪到這個分頁）
+  await new Promise((r) => setTimeout(r, 8000));
+  const earlyOpens = openIds(app.hub).filter((x) => x === id).length;
+  const loaded = await waitLoaded(app, [id], 14000);
   const reports = app.hub.cmds('clientError').map((c) => c.cmd);
   const report = reports.find((r) => String(r.message).includes('一直沒有載入完成'));
+  check('hubLoadRetryStartupPatient', earlyOpens === 1 && !!loaded, { earlyOpens, loaded: !!loaded });
   check('hubLoadRetry', !!stuck && !stuck.loaded && !!loaded && openIds(app.hub).filter((x) => x === id).length === 2 && !!report && /"sent":true/.test(report.detail || ''),
     { stuckFirst: stuck && stuck.loaded, loaded: !!loaded, opens: openIds(app.hub), report });
   await HP.closePage(app);
@@ -6649,7 +6653,7 @@ const SCENARIOS = [
   { checks: ['thClientStateCarriesVisible', 'thVisibleUpdatesClientState'], run: runThClientState },
   { checks: ['thMediaLinkNewTab'], run: runThMediaLink },
   { checks: ['hubRestoreLayout', 'hubClientStateOpenIds', 'hubChat1440NoHScroll'], run: runRestoreLayout },
-  { checks: ['hubLoadRetry'], run: runLoadRetry },
+  { checks: ['hubLoadRetry', 'hubLoadRetryStartupPatient'], run: runLoadRetry },
   { checks: ['hubHeaderListsRecover'], run: runHeaderListsRecover },
   { checks: ['hubHeaderSlimBatchKeepsLists'], run: runHeaderSlimBatch },
   { checks: ['hubRestoreKeepsUnlistedConversation'], run: runRestoreUnlisted },

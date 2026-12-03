@@ -125,6 +125,56 @@ public sealed class ClaudeSessionTurnDetachTests : ClaudeSessionFakeCliTestsBase
     }
 
     [Fact]
+    public async Task CLI自己開的一輪執行到一半放開_接回後那一輪結束_等背景工作時還放得開()
+    {
+        // 2026-12-04 實機：盯著事件的背景指令每 30 分鐘結束一次、CLI 自己開一輪再開下一個。換版剛好落在那一輪中間（工具執行中），
+        // 接回之後這個對話的背景工作就一直擋著之後的更新
+        var host1 = NewHost();
+        var first = new ClaudeAgentSession();
+        using var log1 = new EventLog(first);
+        var settings1 = Settings("h2own", env: new Dictionary<string, string> { ["FAKE_GATE"] = Gates }) with { ProcessHost = host1 };
+        await first.SendAsync(Input("盯著"), settings1);
+        await log1.UntilAsync(e => e is AgentTurnCompletedEvent);
+        first.HasLiveBackgroundWork.Should().BeTrue();
+        await WaitDetachableAsync(first);
+
+        Open("end");
+        var own = await log1.UntilAsync(e => e is AgentToolStartedEvent, seconds: 20);
+        own.OfType<AgentIdleTurnStartedEvent>().Should().ContainSingle("CLI 自己開了一輪");
+        first.IsRunning.Should().BeTrue();
+        await WaitDetachableAsync(first);
+        log1.Drain(200);
+
+        var state = await first.DetachProcessAsync();
+
+        state.Should().NotBeNull();
+        state!["Turn"]!.Value<bool>("CliTurn").Should().BeTrue();
+        host1.Handoff(TimeSpan.FromSeconds(60)).Should().BeTrue();
+        first.Dispose();
+
+        using var host2 = NewHost();
+        using var second = new ClaudeAgentSession();
+        using var log2 = new EventLog(second);
+        var settings2 = Settings("h2own", started: true, env: new Dictionary<string, string> { ["FAKE_GATE"] = Gates }) with { ProcessHost = host2 };
+        (await second.AttachProcessAsync(JObject.Parse(state.ToString()), settings2)).Should().BeTrue();
+        second.IsRunning.Should().BeTrue("CLI 自己開的那一輪還在進行");
+        log2.Drain(300);
+
+        Open("tool");
+        var rest = await log2.UntilAsync(e => e is AgentTurnCompletedEvent, seconds: 20);
+        rest.OfType<AgentTurnCompletedEvent>().Single().Outcome.Should().Be(AgentTurnOutcome.Completed);
+        log2.Drain(300);
+        second.IsRunning.Should().BeFalse();
+        second.HasLiveBackgroundWork.Should().BeTrue("下一個背景指令在跑");
+
+        for (int i = 0; i < 80 && !second.CanDetachProcess; i++)
+            await Task.Delay(25);
+        second.DetachBlocker.Should().BeNull("閒置、背景工作在跑：和接回之前一樣放得開（不然這個對話會一直擋著 app 更新）");
+        second.CanDetachProcess.Should().BeTrue();
+        await second.CloseAsync();
+    }
+
+    [Fact]
     public async Task 放開之後放棄_同一個會話接回_這一輪接著進行()
     {
         using var host = NewHost();

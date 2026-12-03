@@ -134,6 +134,40 @@ internal sealed partial class AgentHub
         return session.DetachBlocker;
     }
 
+    /// <summary>
+    /// 這個對話的背景工作為什麼擋著 app 更新（診斷用；條件同 <see cref="BackgroundWorkRunning"/>）：沒擋著的回 null。
+    /// 2026-12-04：一台電腦的更新被「背景工作還在跑」擋了一整晚，那個對話之前三次都放得開——排空開始之前被擋住時哪裡都沒記原因
+    /// </summary>
+    private string? UpdateBlockReason(ConversationState c)
+    {
+        if (c.IsReplica || c.Session is not { HasLiveBackgroundWork: true } || !LiveProcess(c) || !IsLive(c) || KeepsProcessAcrossUpdate(c))
+            return null;
+        if (c.Restart.Plan is { CannotDetach: true })
+            return "cannotDetach";
+        var situation = SituationOf(c);
+        return DetachRefusal(c, situation) ?? "situation:" + situation;
+    }
+
+    /// <summary>擋著 app 更新的背景工作是哪些對話、各自為什麼放不開（背景活動日誌的 update.state；沒有就 null）</summary>
+    internal JArray? BackgroundWorkBlockers()
+    {
+        var blockers = new JArray();
+        foreach (var c in conversations.Values)
+        {
+            if (UpdateBlockReason(c) is not { } why)
+                continue;
+            blockers.Add(new JObject
+            {
+                ["conv"] = c.Meta.Id,
+                ["title"] = BackgroundJournalRules.Clip(c.Meta.Title, 60),
+                ["why"] = why,
+                ["running"] = c.Running,
+                ["bgCount"] = BackgroundOf(c)?.Count,
+            });
+        }
+        return blockers.Count > 0 ? blockers : null;
+    }
+
     /// <summary>排空時這個對話放不開：原因記進背景活動日誌（這次排空同一個原因只記一次）</summary>
     private void NoteDetachRefusal(ConversationState c, RestartPlan plan, CliRestartSituation situation)
     {

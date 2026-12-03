@@ -673,7 +673,7 @@ export class ConvView {
   /** 看得到、還沒載入完成：排下一次檢查（liverules.loadRetryDelay）；已經排著、載好了、看不到時不排（切回來的 show 再排） */
   armLoadWatch() {
     if (this.loaded || this.loadWatch || !this.visible || !this.loadingEl) return;
-    const delay = loadRetryDelay(this.loadAttempt);
+    const delay = loadRetryDelay(this.loadAttempt, performance.now());
     if (delay == null) { this.showLoadFailed(); return; }
     this.loadWatch = setTimeout(() => {
       this.loadWatch = 0;

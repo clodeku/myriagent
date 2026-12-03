@@ -28,6 +28,24 @@ public sealed class CliFileRulesTests
     }
 
     [Fact]
+    public void push_那台以同一個原因連續拒絕_停下_原因不同或中間有成功的不停()
+    {
+        // 2026-12-03 實機：174 個檔傳到那台不存在的資料夾，每個都先整個上傳到伺服器、再被拒一次
+        static CliFileOutcome Refused(string source, string error) => new(source, null, error, Refused: true);
+        const string Missing = "這個資料夾不存在或讀不到";
+
+        CliFileRules.PushStopReason([]).Should().BeNull();
+        CliFileRules.PushStopReason([Refused("a", Missing)]).Should().BeNull("只有一個：還不知道是不是每個檔都這樣");
+        CliFileRules.PushStopReason([Refused("a", Missing), Refused("b", Missing)]).Should().Be(Missing);
+        CliFileRules.PushStopReason([new CliFileOutcome("a", "saved", null), Refused("b", Missing), Refused("c", Missing)]).Should().Be(Missing);
+
+        CliFileRules.PushStopReason([Refused("a", Missing), new CliFileOutcome("b", "saved", null)]).Should().BeNull("最後一個成功了");
+        CliFileRules.PushStopReason([Refused("a", "空間不夠（要 3 GB）"), Refused("b", "空間不夠（要 1 MB）")]).Should().BeNull("原因是各個檔自己的");
+        // 上傳到伺服器就失敗、那台存檔失敗的不算被拒（原因可能只是暫時的）
+        CliFileRules.PushStopReason([new CliFileOutcome("a", null, "上傳到伺服器失敗（503）"), new CliFileOutcome("b", null, "上傳到伺服器失敗（503）")]).Should().BeNull();
+    }
+
+    [Fact]
     public void 展開本機路徑_不合格的說明原因()
     {
         using var temp = new TempDirectory("cli-files");

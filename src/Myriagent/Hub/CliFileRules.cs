@@ -9,7 +9,8 @@ namespace Myriagent.Hub;
 internal sealed record CliPushFile(string Path, string Name, string Subfolder, long Size);
 
 /// <summary>一個檔的結果（myriagent-remote push／pull 的一列）</summary>
-internal sealed record CliFileOutcome(string Source, string? Saved, string? Error);
+/// <param name="Refused">push：檔已經上傳到伺服器，那台卻不收（資料夾不存在或不給放、沒開「可以操作」…）</param>
+internal sealed record CliFileOutcome(string Source, string? Saved, string? Error, bool Refused = false);
 
 /// <summary>
 /// 代理經 myriagent-remote 在電腦之間傳檔案（push：這台 → 那台的資料夾；pull：那台的檔或資料夾 → 這台的資料夾；2026-11-15 使用者要求
@@ -26,6 +27,30 @@ internal static class CliFileRules
 
     /// <summary>那台存檔的進度多久沒有變化就放棄（等的是那台從伺服器下載、存檔）</summary>
     public static readonly TimeSpan SaveStallLimit = TimeSpan.FromMinutes(3);
+
+    /// <summary>那台以同一個原因連續不收這麼多個檔，剩下的就不傳了</summary>
+    public const int RefusedStreakLimit = 2;
+
+    /// <summary>
+    /// push 該不該停下：最後 <see cref="RefusedStreakLimit"/> 個檔都被那台以同一個原因拒絕（目的資料夾不存在、不給放、沒開「可以操作」——
+    /// 剩下的檔也會一樣）就回那個原因。每個檔都是先整個上傳到伺服器、那台才說不收：2026-12-03 實機 174 個檔傳到不存在的資料夾，
+    /// 逐一上傳後各被拒一次。原因帶檔案自己的資訊（空間不夠要多少）時每個檔不同，不會停
+    /// </summary>
+    public static string? PushStopReason(IReadOnlyList<CliFileOutcome> items)
+    {
+        if (items.Count < RefusedStreakLimit)
+            return null;
+        var last = items[^1];
+        if (!last.Refused || string.IsNullOrEmpty(last.Error))
+            return null;
+        for (var i = 2; i <= RefusedStreakLimit; i++)
+        {
+            if (items[^i] is not { Refused: true } earlier || earlier.Error != last.Error)
+                return null;
+        }
+
+        return last.Error;
+    }
 
     /// <summary>
     /// 展開要上傳的本機路徑：檔案照收；資料夾連子資料夾的檔一起（子資料夾以反斜線接在資料夾名稱後面），跳過連結點與符號連結。

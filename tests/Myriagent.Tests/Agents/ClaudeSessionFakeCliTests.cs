@@ -429,6 +429,29 @@ public abstract class ClaudeSessionFakeCliTestsBase : IDisposable
                     Say 'all done'
                     DoneFor $m.uuid
                 }
+                'h2own' {
+                    # agent host H2, field case 2026-12-04: a background monitor ends ("stopped") while idle, the CLI opens its own
+                    # turn and starts the next monitor with a tool. Stages wait for files in FAKE_GATE (the test detaches the
+                    # process in the middle of the CLI's own turn and attaches it from another session)
+                    StartOwn $m
+                    Emit '{"type":"assistant","message":{"id":"m_w1","content":[{"type":"tool_use","id":"tu_w1","name":"Bash","input":{"command":"watch orders","run_in_background":true}}]},"parent_tool_use_id":null}'
+                    Emit ('{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"w1","tool_use_id":"tu_w1","task_type":"local_bash","description":"watch orders"}],"session_id":"' + $sessionId + '"}')
+                    Emit ('{"type":"system","subtype":"task_started","task_id":"w1","tool_use_id":"tu_w1","description":"watch orders","is_backgrounded":true,"task_type":"local_bash","session_id":"' + $sessionId + '"}')
+                    Emit '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_w1","content":"Command running in background with ID: w1"}]},"parent_tool_use_id":null}'
+                    Say 'watching'
+                    DoneFor $m.uuid
+                    while (-not (Test-Path (Join-Path $env:FAKE_GATE 'end'))) { Start-Sleep -Milliseconds 50 }
+                    Emit ('{"type":"system","subtype":"task_notification","task_id":"w1","status":"stopped","summary":"watch orders","session_id":"' + $sessionId + '"}')
+                    Emit ('{"type":"system","subtype":"background_tasks_changed","tasks":[],"session_id":"' + $sessionId + '"}')
+                    Init
+                    Emit '{"type":"assistant","message":{"id":"m_w2","content":[{"type":"tool_use","id":"tu_w2","name":"Bash","input":{"command":"watch orders","run_in_background":true}}]},"parent_tool_use_id":null}'
+                    while (-not (Test-Path (Join-Path $env:FAKE_GATE 'tool'))) { Start-Sleep -Milliseconds 50 }
+                    Emit ('{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"w2","tool_use_id":"tu_w2","task_type":"local_bash","description":"watch orders"}],"session_id":"' + $sessionId + '"}')
+                    Emit ('{"type":"system","subtype":"task_started","task_id":"w2","tool_use_id":"tu_w2","description":"watch orders","is_backgrounded":true,"task_type":"local_bash","session_id":"' + $sessionId + '"}')
+                    Emit '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_w2","content":"Command running in background with ID: w2"}]},"parent_tool_use_id":null}'
+                    Say 'watching again'
+                    Emit ('{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"watching again","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"' + $sessionId + '"}')
+                }
                 'bgtask' {
                     # Measured E-11 (2.1.296): a run_in_background command lists itself in background_tasks_changed and
                     # task_started (tool_use_id), the tool result says it runs in the background and the turn ends; later it

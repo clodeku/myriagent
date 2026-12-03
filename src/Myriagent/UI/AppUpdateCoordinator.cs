@@ -725,6 +725,8 @@ internal sealed class AppUpdateCoordinator : IAppUpdateCommands, IDisposable
         if (journaledState is { } last && last.Stage == stage && last.Blocker == publishedBlocker)
             return;
         journaledState = (stage, publishedBlocker);
+        // 被擋著時一併記下是哪些對話的背景工作、各自為什麼放不開（放得開的對話不擋更新）
+        var bgBlockers = publishedBlocker != null ? hub.BackgroundWorkBlockers() : null;
         hub.JournalApp("update.state", new JObject
         {
             ["stage"] = stage.ToString(),
@@ -732,7 +734,10 @@ internal sealed class AppUpdateCoordinator : IAppUpdateCommands, IDisposable
             ["staged"] = manager.Status.StagedRelease,
             ["userRequested"] = userRequested ? true : null,
             ["forced"] = forced ? true : null,
+            ["bgBlockers"] = bgBlockers,
         });
+        if (bgBlockers != null)
+            Log.Info("app 更新被背景工作擋著：" + string.Join("、", bgBlockers.Select(b => $"{b.Value<string>("conv")}（{b.Value<string>("why")}）")));
     }
 
     /// <summary>app.state（U3，設計 7.8）：每次發布網頁狀態時一併算出（UI 執行緒）；內容沒變的由同步那邊擋下（HubBridge）</summary>

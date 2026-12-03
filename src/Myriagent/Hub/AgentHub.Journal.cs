@@ -457,6 +457,8 @@ internal sealed partial class AgentHub
                         ["bgCount"] = work?.Count,
                         ["programs"] = programs.Count > 0 ? ProgramList(programs) : null,
                         ["subagents"] = c.JournalSubagents.Count > 0 ? c.JournalSubagents.Count : null,
+                        // 這個對話的背景工作擋著 app 更新時為什麼放不開（沒擋著是 null）
+                        ["blocksUpdate"] = UpdateBlockReason(c),
                     };
                 })),
             });

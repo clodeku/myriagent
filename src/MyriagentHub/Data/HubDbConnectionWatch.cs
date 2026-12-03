@@ -17,7 +17,7 @@ internal static class HubDbConnectionWatchRules
     /// <summary>EF 的連線每個操作開關一次，正常不到一秒；開著超過這麼久就是有人沒放開（讀取器、交易或卡住的等待）</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(10);
 
-    /// <summary>hub.db 的 WAL 平常不到 4 MB（滿 1000 頁就自動做檢查點）；超過這麼大就是檢查點做不了</summary>
+    /// <summary>hub.db 的 WAL 平常不到 4 MB（滿 1000 頁 <see cref="HubDbCheckpointService"/> 就做檢查點）；超過這麼大就是檢查點做不了</summary>
     public const long WalWarnBytes = 64L * 1024 * 1024;
 
     public static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(1);
@@ -45,8 +45,9 @@ internal static class HubDbConnectionWatchRules
 }
 
 /// <summary>
-/// 記下 EF 開著的 hub.db 連線是誰開的、開了多久（2026-11-30：一台伺服器的 hub.db 從某一刻起檢查點完全做不了，WAL 兩天半長到 138 MB——
-/// 有一條連線佔著讀取交易不放，從 SQLite 這邊看不出是誰）。<see cref="SqlitePragmaInterceptor"/> 在開、關時通知；
+/// 記下 EF 開著的 hub.db 連線是誰開的、開了多久（2026-11-30：一台伺服器的 hub.db 檢查點完全做不了，WAL 兩天半長到 138 MB，
+/// 當時以為有一條連線佔著讀取交易不放；12-04 查到真正的原因是自動檢查點根本沒被觸發，見 <see cref="HubDbCheckpointService"/>。
+/// 這個監看留著：真的有連線佔著時定時的檢查點也做不完）。<see cref="SqlitePragmaInterceptor"/> 在開、關時通知；
 /// <see cref="HubDbConnectionWatchService"/> 每分鐘看一次，開太久的記一則警告（每條一次，帶開啟當時的堆疊），WAL 太大也記一則。
 /// 只記錄、不關別人的連線。以弱參照記（<see cref="ConditionalWeakTable{TKey,TValue}"/>）：連線被回收就自己消失
 /// </summary>
@@ -173,7 +174,7 @@ internal sealed class HubDbConnectionWatchService(HubDbConnectionWatch watch, Hu
         walWarned = warned;
         if (warn)
         {
-            log.LogWarning("hub.db 的 WAL 已經 {Mb} MB（平常不到 4 MB）：檢查點做不了，多半有連線佔著讀取交易；EF 開著的連線 {Open} 條",
+            log.LogWarning("hub.db 的 WAL 已經 {Mb} MB（平常不到 4 MB）：定時的檢查點一直做不完，多半有連線佔著讀取交易；EF 開著的連線 {Open} 條",
                 bytes / (1024 * 1024), watch.OpenCount);
         }
     }

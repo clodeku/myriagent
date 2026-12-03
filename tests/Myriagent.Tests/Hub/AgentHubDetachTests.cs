@@ -97,6 +97,36 @@ public sealed class AgentHubDetachTests
     }
 
     [Fact]
+    public async Task 背景工作擋著更新的對話_列出是哪個與為什麼放不開_放得開的不列()
+    {
+        // 2026-12-04：一台電腦的更新被「背景工作還在跑」擋了一整晚，日誌裡看不出是哪個對話、為什麼放不開
+        var (h, _) = await NewHarnessAsync();
+        using var _h = h;
+        var journal = new FakeJournal();
+        h.Ui.Invoke(() => h.Hub.AttachBackgroundJournal(journal));
+        var (free, _) = WaitingBackground(h, detachable: true, "c1");
+        var (stuck, s) = WaitingBackground(h, detachable: true, "c2");
+        h.OnUi(() => h.Hub.BackgroundWorkBlockers()).Should().BeNull("兩個都放得開：不擋更新");
+        h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeFalse();
+
+        s.DetachBlocked = true;
+        s.DetachBlockerText = "noCheckpoint";
+
+        h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeTrue();
+        var blocker = h.OnUi(() => h.Hub.BackgroundWorkBlockers())!.Should().ContainSingle("放得開的那個不列").Subject;
+        blocker.Value<string>("conv").Should().Be(stuck).And.NotBe(free);
+        blocker.Value<string>("why").Should().Be("noCheckpoint");
+        blocker.Value<bool>("running").Should().BeFalse();
+        blocker.Value<int>("bgCount").Should().Be(1);
+
+        // 平常的快照也帶：每 10 分鐘一筆，看得出什麼時候開始擋、原因有沒有變
+        h.Ui.Invoke(() => h.Hub.RunMaintenance());
+        var rows = journal.Of("bg.snapshot").Should().ContainSingle().Subject["conversations"]!.OfType<JObject>().ToList();
+        rows.Single(r => r.Value<string>("conv") == stuck).Value<string>("blocksUpdate").Should().Be("noCheckpoint");
+        rows.Single(r => r.Value<string>("conv") == free).Value<string>("blocksUpdate").Should().BeNull();
+    }
+
+    [Fact]
     public async Task 放得開的等背景工作的對話_不擋更新_排空時放開程序_不等也不停_resume列出要接回的()
     {
         var (h, _) = await NewHarnessAsync();

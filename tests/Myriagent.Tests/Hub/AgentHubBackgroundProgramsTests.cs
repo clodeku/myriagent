@@ -164,6 +164,32 @@ public sealed class AgentHubBackgroundProgramsTests
         session.Sent.All.Should().HaveCount(1, "不叫回代理（只送過第一則）");
     }
 
+    [Fact]
+    public void 換版後接回的CLI先被掃成另開的程式_接回後從清單消失_不加已結束的提示()
+    {
+        // app 換版後、連上代理主機之前，放開的 CLI 不在 app 認得的工作物件裡，掃描把它當成對話另開的程式；
+        // 接回之後它回到 app 名下、下一次掃描就不見了——那不是程式結束
+        using var h = new HubHarness();
+        var source = new FakeBackgroundSource();
+        h.Ui.Invoke(() => h.Hub.AttachBackgroundPrograms(source));
+        var (id, session) = h.StartConversation(h.Main, h.Claude);
+        h.CompleteTurn(session);
+        var created = new DateTime(2026, 12, 3, 4, 10, 24, DateTimeKind.Utc).ToFileTimeUtc();
+        var cli = new BackgroundProgram(21100, "claude.exe", "claude.exe -p --input-format stream-json", created, 24064);
+        source.Publish(h, Scan(id, cli));
+        session.ActivitySource = new AgentActivitySource(21100, "inst-1", 0);
+
+        source.Publish(h, new BackgroundScan(new Dictionary<string, IReadOnlyList<BackgroundProgram>>(), [new BackgroundProgramExit(id, cli, null, null)]));
+
+        h.Items(id).Where(i => i.NoticeKind == AgentNoticeKind.BackgroundProgram).Should().BeEmpty("那是這個對話自己的 CLI，還在跑");
+
+        // 對照：別的程式（PID 不同）照常提示
+        var other = new BackgroundProgram(11, "python.exe", "python factory6.py", created, 9);
+        source.Publish(h, Scan(id, other));
+        source.Publish(h, new BackgroundScan(new Dictionary<string, IReadOnlyList<BackgroundProgram>>(), [new BackgroundProgramExit(id, other, 0, created + TimeSpan.FromMinutes(3).Ticks)]));
+        h.Items(id).Where(i => i.NoticeKind == AgentNoticeKind.BackgroundProgram).Should().ContainSingle();
+    }
+
     private static BackgroundScan Exited(string conversationId, BackgroundProgram program, int code)
         => new(new Dictionary<string, IReadOnlyList<BackgroundProgram>>(), [new BackgroundProgramExit(conversationId, program, code, program.CreatedAt + TimeSpan.FromSeconds(20).Ticks)]);
 

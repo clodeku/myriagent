@@ -107,7 +107,7 @@
 
 | ev | 何時 | 主要欄位 |
 |---|---|---|
-| `update.state` | app 更新的階段或阻擋原因變了 | `stage`、`blocker`、`staged`、`userRequested` |
+| `update.state` | app 更新的階段或阻擋原因變了 | `stage`、`blocker`、`staged`、`userRequested`；被擋著時另有 `bgBlockers`：背景工作擋著更新的對話（`conv`、`title`、`why`、`running`、`bgCount`）。`why` 是為什麼放不開（代碼同 `restart.keep` 的 `why`；另有 `cannotDetach`〔這次排空試過放不開〕、`situation:<情況>`〔照規則不放的情況〕）——放得開的對話不擋更新，所以「背景工作還在跑」擋著時先看這一欄 |
 | `update.drain` | 開始 app 更新的排空 | `conversations`：每個有程序的對話在做什麼（`running`、`waitingUser`、`remoteControl`、`bg`、`programs`） |
 | `barrier.begin`／`barrier.ready`／`barrier.end` | 每種代理的更新屏障開始、全部停下、結束 | `provider`、`appUpdate`、`closedIdle`、`held`、`outcome`、`sec` |
 | `restart.wait` | 某個對話的換版改了在等什麼 | `state`、`subject`、`waitedSec`、`running`、`bg` |
@@ -139,7 +139,7 @@
 
 | ev | 何時 | 主要欄位 |
 |---|---|---|
-| `bg.snapshot` | 有背景工作、背景程式或子代理時，每 10 分鐘記一次 | `conversations`：`bgSec`（從開始有背景工作到現在）、`bg`、`programs`（每個程式帶 `sec`）、`subagents` |
+| `bg.snapshot` | 有背景工作、背景程式或子代理時，每 10 分鐘記一次 | `conversations`：`bgSec`（從開始有背景工作到現在）、`bg`、`programs`（每個程式帶 `sec`）、`subagents`、`blocksUpdate`（這個對話的背景工作擋著 app 更新時為什麼放不開，同 `update.state` 的 `why`；沒擋著是 null） |
 
 ## 常見的查法
 

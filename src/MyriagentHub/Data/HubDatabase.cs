@@ -15,6 +15,8 @@ internal static class HubDataServiceCollectionExtensions
         // 開太久的連線與 WAL 的大小（只記警告，HubDbConnectionWatch.cs）
         services.AddSingleton<HubDbConnectionWatch>();
         services.AddHostedService<HubDbConnectionWatchService>();
+        // WAL 到了門檻就自己做檢查點（SQLite 的自動檢查點在這裡幾乎不會觸發，HubDbCheckpoint.cs）
+        services.AddHostedService<HubDbCheckpointService>();
         services.AddSingleton<SqlitePragmaInterceptor>();
         services.AddSingleton<SingleWriterInterceptor>();
         services.AddDbContext<HubDbContext>((sp, o) => o
@@ -58,8 +60,9 @@ internal sealed class DatabaseShutdown(HubDatabase database, ILogger<DatabaseShu
 /// <summary>
 /// hub.db 的建立與遷移（服務開始聽連接埠之前執行），以及服務執行期間的保活連線：連線不用池（見 <see cref="SqliteSetup"/>），
 /// 沒有任何連線開著時，每個操作的連線關閉都是「最後一條」——SQLite 每次都做檢查點（synchronous=FULL 要 fsync 主檔）
-/// 並刪掉 -wal、-shm，下一次再重建。保活連線開好之後不再做任何查詢（不持有讀取交易，不擋檢查點），讓 -wal、-shm 一直在，
-/// 檢查點回到 WAL 滿 1000 頁才自動做（量測見 tools/hub-probe 的 SqliteBench B5）；服務結束時 <see cref="Checkpoint"/> 先關它。
+/// 並刪掉 -wal、-shm，下一次再重建。保活連線開好之後不再做任何查詢（不持有讀取交易，不擋檢查點），讓 -wal、-shm 一直在；
+/// 檢查點由 <see cref="HubDbCheckpointService"/> 在 WAL 滿 1000 頁時做（SQLite 自己的自動檢查點在「每個操作一條連線」加上
+/// EF 帶 RETURNING 的寫入時幾乎不會觸發，原因寫在那裡；量測見 tools/hub-probe 的 SqliteBench B5）；服務結束時 <see cref="Checkpoint"/> 先關它。
 /// </summary>
 internal sealed class HubDatabase(HubPaths paths, IServiceScopeFactory scopes, ILogger<HubDatabase> log) : IDisposable
 {
@@ -115,6 +118,22 @@ internal sealed class HubDatabase(HubPaths paths, IServiceScopeFactory scopes, I
             return;
         using var connection = SqliteSetup.Open(paths.HubDb);
         SqliteSetup.Exec(connection, "PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+
+    /// <summary>
+    /// 服務執行中把 WAL 併回主檔並截斷（<see cref="HubDbCheckpointService"/> 定時呼叫，另開一條連線、做完就關；保活連線不動）。
+    /// 有連線正在讀或寫時最多等 <paramref name="busyTimeoutMs"/>，等不到就只做到做得了的地方、回 Busy
+    /// </summary>
+    public HubCheckpointResult CheckpointNow(int busyTimeoutMs)
+    {
+        using var connection = SqliteSetup.Open(paths.HubDb);
+        SqliteSetup.Exec(connection, $"PRAGMA busy_timeout={Math.Max(0, busyTimeoutMs)}");
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+            return new HubCheckpointResult(true, 0, 0);
+        return new HubCheckpointResult(reader.GetInt64(0) != 0, reader.GetInt64(1), reader.GetInt64(2));
     }
 
     /// <summary>主機釋放時（含啟動失敗、沒有走到結束檢查點）一定關掉保活連線</summary>

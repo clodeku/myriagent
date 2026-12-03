@@ -86,6 +86,15 @@ internal sealed partial class AgentHub
                 var shown = f.Subfolder.Length == 0 ? f.Name : f.Subfolder + "\\" + f.Name;
                 status($"上傳 {i + 1}/{files.Count}：{shown}（{CliFileRules.Size(f.Size)}）");
                 items.Add(await PushOneAsync(device, request.To!, f, uploader, status, ct));
+                if (i + 1 < files.Count && CliFileRules.PushStopReason(items) is { } reason)
+                {
+                    // 那台以同一個原因連續不收：剩下的不必再一個一個上傳到伺服器才被拒
+                    var rest = files.Count - i - 1;
+                    Log.Info($"myriagent-remote push「{device.Name}」：連續 {CliFileRules.RefusedStreakLimit} 個檔被拒（{reason}），其餘 {rest} 個不傳");
+                    items.Add(new CliFileOutcome($"（其餘 {rest} 個檔）", null,
+                        $"沒有傳：「{device.Name}」以同一個原因連續拒絕了 {CliFileRules.RefusedStreakLimit} 個檔（{reason}）"));
+                    break;
+                }
             }
         }
         finally
@@ -118,7 +127,10 @@ internal sealed partial class AgentHub
         if (replies?.LastOrDefault() is not { } result)
             return new CliFileOutcome(f.Path, null, $"等不到「{device.Name}」的結果，不知道檔案有沒有收下");
         if (result.Value<string>("state") != RemoteResultStates.Done)
-            return new CliFileOutcome(f.Path, null, result.Value<string>("message") ?? $"「{device.Name}」拒絕了（{result.Value<string>("code") ?? "沒有原因"}；那台要開「可以操作」）");
+        {
+            return new CliFileOutcome(f.Path, null,
+                result.Value<string>("message") ?? $"「{device.Name}」拒絕了（{result.Value<string>("code") ?? "沒有原因"}；那台要開「可以操作」）", Refused: true);
+        }
 
         // 那台接下了：在背景從伺服器下載、存檔，進度與結果在它的電腦狀態（xfers）
         var lastDone = -1L;

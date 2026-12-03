@@ -127,6 +127,105 @@ public sealed class DataTests
         }
     }
 
+    /// <summary>
+    /// 服務執行期間 hub.db 的 WAL 不會一直長（2026-12-04：一台伺服器每次啟動之後 -shm 的 nBackfill 一直是 0、WAL 一直長到重啟）。
+    /// EF 帶 RETURNING 的寫入在「每個操作一條連線」時不會觸發 SQLite 的自動檢查點（前半段重現它），
+    /// 所以 <see cref="HubDbCheckpointService"/> 在 WAL 到門檻時自己做
+    /// </summary>
+    [Fact]
+    public async Task 服務執行中_WAL到了門檻_定時檢查點併回主檔並截斷()
+    {
+        var dir = TempDir.Create();
+        try
+        {
+            var paths = new HubPaths(dir);
+            await using var host = await HubTestHost.StartAsync(dataDir: dir);
+            var kv = host.Services.GetRequiredService<KvStore>();
+            var sweeper = host.Services.GetServices<IHostedService>().OfType<HubDbCheckpointService>().Single();
+            (await sweeper.SweepAsync()).Should().BeNull("剛啟動、WAL 還沒到門檻：不做");
+
+            var filler = new string('x', 6000);
+            for (int i = 0; i < 2000 && WalFrames(paths.HubDb) < 1600; i++)
+                await kv.SetAsync("wal_probe_" + (i % 40), filler + i);
+            var (mxFrame, backfilled) = ShmState(paths.HubDb);
+            mxFrame.Should().BeGreaterThanOrEqualTo(1600u, "SQLite 的自動檢查點沒有被觸發（這就是要自己做的原因；哪天這裡不成立，表示套件或 EF 的行為變了，定時檢查點可以重新評估）");
+            backfilled.Should().Be(0u);
+
+            var result = await sweeper.SweepAsync();
+            result.Should().NotBeNull();
+            result!.Value.Busy.Should().BeFalse("沒有別的連線在讀寫");
+            result.Value.Checkpointed.Should().Be(result.Value.WalPages, "整個 WAL 都併回主檔");
+            new FileInfo(paths.HubDb + "-wal").Length.Should().Be(0, "TRUNCATE：WAL 檔歸零");
+            host.Services.GetRequiredService<HubDatabase>().KeepAliveOpen.Should().BeTrue("保活連線不動");
+            (await kv.GetAsync<string>("wal_probe_0")).Should().StartWith("xxx", "資料都在");
+            (await sweeper.SweepAsync()).Should().BeNull("做完回到門檻以下");
+        }
+        finally
+        {
+            TempDir.TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task 定時檢查點_有連線佔著讀取交易_回Busy不丟例外_放開後做得完()
+    {
+        var dir = TempDir.Create();
+        try
+        {
+            var paths = new HubPaths(dir);
+            await using var host = await HubTestHost.StartAsync(dataDir: dir);
+            var kv = host.Services.GetRequiredService<KvStore>();
+            var database = host.Services.GetRequiredService<HubDatabase>();
+            await kv.SetAsync("wal_probe", "a");
+            using (var reader = SqliteSetup.Open(paths.HubDb))
+            {
+                using var tx = reader.BeginTransaction(deferred: true);
+                using (var cmd = reader.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "SELECT COUNT(*) FROM kv";
+                    cmd.ExecuteScalar();
+                }
+                await kv.SetAsync("wal_probe", "b");
+                var blocked = database.CheckpointNow(busyTimeoutMs: 50);
+                blocked.Busy.Should().BeTrue("讀取交易還開著：WAL 不能截斷");
+                new FileInfo(paths.HubDb + "-wal").Length.Should().BeGreaterThan(0);
+            }
+            var done = database.CheckpointNow(busyTimeoutMs: 1000);
+            done.Busy.Should().BeFalse();
+            new FileInfo(paths.HubDb + "-wal").Length.Should().Be(0);
+            (await kv.GetAsync<string>("wal_probe")).Should().Be("b");
+        }
+        finally
+        {
+            TempDir.TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public void 規則_定時檢查點的門檻是SQLite自動檢查點的一千頁()
+    {
+        HubDbCheckpointRules.DueBytes.Should().Be(32 + 1000 * 4120L);
+        HubDbCheckpointRules.Due(HubDbCheckpointRules.DueBytes - 1).Should().BeFalse();
+        HubDbCheckpointRules.Due(HubDbCheckpointRules.DueBytes).Should().BeTrue();
+        HubDbCheckpointRules.Due(0).Should().BeFalse();
+    }
+
+    private static long WalFrames(string db)
+    {
+        var wal = new FileInfo(db + "-wal");
+        return wal.Exists ? Math.Max(0, (wal.Length - 32) / (24 + 4096)) : 0;
+    }
+
+    /// <summary>-shm 檔頭：位移 16 的 mxFrame（WAL 的有效頁數）、位移 96 的 nBackfill（已經併回主檔的頁數）</summary>
+    private static (uint MxFrame, uint Backfilled) ShmState(string db)
+    {
+        using var shm = new FileStream(db + "-shm", FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var head = new byte[136];
+        shm.ReadExactly(head);
+        return (BitConverter.ToUInt32(head, 16), BitConverter.ToUInt32(head, 96));
+    }
+
     [Fact]
     public async Task 啟動後資料庫是WAL_每條連線synchronous_FULL與外鍵()
     {
