@@ -560,23 +560,6 @@ export function shiftCompose(cur, step) {
   return { a: r(a), b: r(b) };
 }
 
-/**
- * 會滾動的數字（monitor.js 的 setRoll）：字串拆成一段一段——數字一個字一格 { d }（0～9），其他的字連在一起 { t }。
- * 形狀（rollShape：數字都換成 0）沒變時只改那幾格的數字（滾過去），變了（位數不同、單位換了）就整個重建
- */
-export function rollParts(text) {
-  const out = [];
-  for (const ch of String(text ?? '')) {
-    if (ch >= '0' && ch <= '9') out.push({ d: ch.charCodeAt(0) - 48 });
-    else if (out.length && out[out.length - 1].t !== undefined) out[out.length - 1].t += ch;
-    else out.push({ t: ch });
-  }
-  return out;
-}
-export function rollShape(text) {
-  return String(text ?? '').replace(/[0-9]/g, '0');
-}
-
 /** 滑過的位置（0～1，左緣到右緣）最接近的點（視窗內）；沒有點回 null */
 export function hoverPoint(points, frac) {
   const list = windowPoints(points);

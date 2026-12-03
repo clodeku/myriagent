@@ -44,6 +44,10 @@ function svgEl(tag, attrs, ...kids) {
   for (const k of kids) if (k) e.append(k);
   return e;
 }
+/**
+ * 數字直接換字、不做滾動：面板一直開著，一格一個數字、以 transform 轉場滾動的做法每個正在滾的數字各佔一個合成圖層，
+ * 每秒一筆時幾乎一直在滾（2026-12-04 實機版面：313 → 380 個圖層裡有 43 個是它，比弧與走勢圖的補間加起來還多），所以拿掉
+ */
 const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 const setData = (el, k, v) => { if (el.dataset[k] !== v) el.dataset[k] = v; };
 const setAttr = (el, k, v) => { if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
@@ -63,40 +67,6 @@ function watchSeen(el) {
 }
 const cancelAnim = (a) => { if (a) { try { a.cancel(); } catch { /* 忽略 */ } } };
 
-/**
- * 會滾動的數字（量表中間的大數字、流量、延遲、溫度、顯示卡、磁碟的百分比）：正在滾的每個數字各一個合成圖層（2026-12-03 實機版面量到
- * 多約 40 個；使用者說這個面板平常不開、開著時可以多用一點特效，所以全部都滾），滾完就沒有。每個數字一格（.mon-roll；真正的字還在、只是透明，偽元素是 0～9 的直排、以 transform 轉場滾到那個數字），其他的字照原樣。
- * 形狀沒變只改那幾格（monitorrules.rollParts）；textContent 和以前一樣是那個字串
- */
-function setRoll(el, text) {
-  if (el._roll === text) return;
-  const shape = R.rollShape(text);
-  const parts = R.rollParts(text);
-  if (el._shape !== shape || !el._cells) {
-    el.textContent = '';
-    el._cells = [];
-    for (const p of parts) {
-      if (p.d === undefined) { el.append(p.t); continue; }
-      const cell = h('span', { class: 'mon-roll', text: String(p.d) });
-      cell.style.setProperty('--d', String(p.d));
-      cell._d = p.d;
-      el._cells.push(cell);
-      el.append(cell);
-    }
-    el._shape = shape;
-  } else {
-    let i = 0;
-    for (const p of parts) {
-      if (p.d === undefined) continue;
-      const cell = el._cells[i++];
-      if (cell._d === p.d) continue;
-      cell._d = p.d;
-      cell.firstChild.data = String(p.d);
-      cell.style.setProperty('--d', String(p.d));
-    }
-  }
-  el._roll = text;
-}
 
 const setSegFill = (el, pct) => setStyle(el, 'transform', 'scaleX(' + Math.round(Math.min(100, Math.max(0, pct)) * 10) / 1000 + ')');
 
@@ -310,13 +280,13 @@ function updateCard(c, row, now, redrawCharts) {
     if (c.rtt) drawChart(c.rtt, points, ['rtt'], R.MIN_RTT_SCALE, (v) => R.fmtRtt(v) + ' ms', R.niceMax, slide);
     c.charted = true;
   }
-  setRoll(c.net.legend.rx, R.fmtRate(s.netRx));
-  setRoll(c.net.legend.tx, R.fmtRate(s.netTx));
+  setText(c.net.legend.rx, R.fmtRate(s.netRx));
+  setText(c.net.legend.tx, R.fmtRate(s.netTx));
   refreshHover(c.net, now);
   if (c.rtt) {
     // 從來沒有延遲（未配對的這台、一直沒連上）：不畫空的延遲走勢；單機版一律不畫
     setHidden(c.rtt.el, solo || (s.rttMs === null && !points.some((p) => p.rtt !== null && p.rtt !== undefined)));
-    setRoll(c.rtt.legend.rtt, s.rttMs === null ? R.latencyLevel(null, row.self && !row.paired).text : R.fmtRtt(s.rttMs) + ' ms');
+    setText(c.rtt.legend.rtt, s.rttMs === null ? R.latencyLevel(null, row.self && !row.paired).text : R.fmtRtt(s.rttMs) + ' ms');
     refreshHover(c.rtt, now);
   }
 }
@@ -375,7 +345,7 @@ function setGauge(g, p, lv, detail, aria, gap) {
   const v = p === null ? 0 : Math.round(Math.min(100, Math.max(0, p)) * 10) / 10;
   setHidden(g.arc, p === null);
   if (p === null) { g.tw = null; arcTo(g, 0, 0); g.tw = null; } else arcTo(g, v, gap);
-  setRoll(g.num, R.fmtPct(p));
+  setText(g.num, R.fmtPct(p));
   const sevText = lv.sev === 'warn' || lv.sev === 'max' ? lv.text : '';
   setText(g.sev, sevText);
   setHidden(g.sev, !sevText);
@@ -404,7 +374,7 @@ function setLatency(d, rtt, unpaired) {
   const lv = R.latencyLevel(rtt, unpaired);
   setData(d.el, 'tier', lv.tier);
   setData(d.bars, 'bars', String(lv.bars));
-  setRoll(d.num, R.fmtRtt(rtt));
+  setText(d.num, R.fmtRtt(rtt));
   setHidden(d.unit, rtt === null);
   setText(d.tier, lv.text);
   setAttr(d.el, 'aria-label', '與伺服器的延遲 ' + (rtt === null ? lv.text : R.fmtRtt(rtt) + ' 毫秒，' + lv.text));
@@ -425,7 +395,7 @@ function connectionsDial() {
 }
 
 function setConnections(d, s) {
-  setRoll(d.num, s.devices === null ? '—' : String(s.devices));
+  setText(d.num, s.devices === null ? '—' : String(s.devices));
   setText(d.browsers, s.browsers === null ? '' : s.browsers + ' 個瀏覽器');
   const text = R.hubConnections(s);
   setAttr(d.el, 'aria-label', '連線：' + (text || '不明'));
@@ -448,7 +418,7 @@ function setHwRow(r, o) {
   setText(r.name, o.name);
   setData(r.el, 'sev', o.lv.sev);
   setSegFill(r.fill, o.pct ?? 0);
-  setRoll(r.val, o.val);
+  setText(r.val, o.val);
   setText(r.extra, o.extra);
   setAttr(r.el, 'aria-label', o.label);
   r.el.title = o.label;
@@ -502,7 +472,7 @@ function updateDisks(c, disks) {
     const lv = R.diskLevel(p);
     setData(r.el, 'sev', lv.sev);
     setSegFill(r.fill, p);
-    setRoll(r.pct, R.fmtPct(p) + '%');
+    setText(r.pct, R.fmtPct(p) + '%');
     const sizeText = R.fmtPair(d.used, d.total);
     setText(r.size, sizeText);
     const note = lv.sev === 'warn' || lv.sev === 'max' ? '，' + lv.text : '';

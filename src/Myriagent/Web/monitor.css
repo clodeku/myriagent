@@ -151,17 +151,6 @@
 .mon-g-half > i { position: absolute; top: 0; width: 100%; height: 100%; box-sizing: border-box; border: 3px solid var(--sev); transition: border-color 300ms ease; }
 .mon-g-half.a > i { left: -100%; border-right-width: 0; border-radius: 19px 0 0 19px; transform-origin: 100% 50%; }
 .mon-g-half.b > i { left: 100%; border-left-width: 0; border-radius: 0 19px 19px 0; transform-origin: 0 50%; }
-/* 會滾動的數字（monitor.js 的 setRoll）：一個數字一格。真正的字還在（透明：寬度、複製、朗讀都照舊），看到的是偽元素那一直排 0～9，
-   以 transform 滾到 --d 那個數字（轉場交給合成器）。overflow 用 clip：hidden 會把行內區塊的基線改到底邊，和旁邊的單位對不齊 */
-.mon-roll { display: inline-block; position: relative; overflow: clip; -webkit-text-fill-color: transparent; }
-.mon-roll::after {
-  content: "0\A 1\A 2\A 3\A 4\A 5\A 6\A 7\A 8\A 9"; white-space: pre; position: absolute; left: 0; top: 0; width: 100%; text-align: center;
-  -webkit-text-fill-color: currentColor; transform: translateY(calc(var(--d, 0) * -10%));
-}
-@media (prefers-reduced-motion: no-preference) {
-  .mon-roll::after { transition: transform 420ms var(--ease-out); }
-}
-:root[data-fx="off"] .mon-roll::after, :root[data-window="inactive"] .mon-roll::after { transition: none; }
 .mon-g-inner { fill: none; stroke: var(--hud-line); stroke-width: 1; stroke-dasharray: 2 3; }
 .mon-g-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .mon-g-val { display: inline-flex; align-items: baseline; }

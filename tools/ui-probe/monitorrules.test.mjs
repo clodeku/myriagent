@@ -434,13 +434,3 @@ test('sparkPaths 的前導：視窗左緣外多畫一段（x 是負的），不�
   // 右緣（最新一點）的位置不變
   assert.equal(lead.line.split('L').pop(), plain.line.split('L').pop());
 });
-
-test('rollParts／rollShape：數字一個字一格，其他的字連在一起；形狀只看位數與其他的字', () => {
-  assert.deepEqual(M.rollParts('42'), [{ d: 4 }, { d: 2 }]);
-  assert.deepEqual(M.rollParts('1.5 MB/s'), [{ d: 1 }, { t: '.' }, { d: 5 }, { t: ' MB/s' }]);
-  assert.deepEqual(M.rollParts('—'), [{ t: '—' }]);
-  assert.deepEqual(M.rollParts(null), []);
-  assert.equal(M.rollShape('37%'), M.rollShape('82%'));
-  assert.notEqual(M.rollShape('9%'), M.rollShape('10%'));
-  assert.notEqual(M.rollShape('12 KB/s'), M.rollShape('12 MB/s'));
-});

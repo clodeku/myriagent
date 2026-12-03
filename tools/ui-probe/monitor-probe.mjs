@@ -268,16 +268,15 @@ export async function runMonitor(ctx, vp) {
     && smooth.arcStep <= Math.max(0.8, smooth.arcRange * 0.25), smooth);
   check('monitorSmoothChart', smooth.redraws >= 2 && smooth.seam <= 1.5 && smooth.slideAnim > smooth.n * 0.5 && smooth.devDistinct >= 20 && smooth.devMin > -0.001 && smooth.devMax < 0.16, smooth);
   check('monitorSmoothHead', smooth.headDistinct >= 20 && smooth.headStep <= Math.max(1.5, smooth.headRange * 0.25), smooth);
-  const roll = await page.evaluate(() => {
+  // 數字直接換字：面板一直開著，會滾動的數字每個各佔一個合成圖層（實機版面量到 43 個），所以不滾——數字的元素裡只有文字、沒有轉場
+  const plain = await page.evaluate(() => {
     const self = document.querySelector('#monitor .mon-dev[data-self="true"]');
-    const num = self.querySelector('.mon-g .mon-g-num');
-    const cells = Array.from(num.querySelectorAll('.mon-roll'));
-    return { text: num.textContent, cells: cells.map((c) => ({ d: c.style.getPropertyValue('--d'), t: c.textContent, fill: getComputedStyle(c).webkitTextFillColor, w: c.getBoundingClientRect().width, h: c.getBoundingClientRect().height,
-      after: getComputedStyle(c, '::after').content.length, trans: getComputedStyle(c, '::after').transitionProperty })),
-      leg: self.querySelector('.mon-chart[data-kind="net"] .mon-leg-v').textContent, legCells: self.querySelectorAll('.mon-chart[data-kind="net"] .mon-leg-v .mon-roll').length };
+    const els = [self.querySelector('.mon-g .mon-g-num'), ...self.querySelectorAll('.mon-leg-v'), ...self.querySelectorAll('.mon-hwrow .mon-disk-pct')];
+    return { n: els.length, text: els[0].textContent, leg: self.querySelector('.mon-chart[data-kind="net"] .mon-leg-v').textContent,
+      kids: els.reduce((a, e) => a + e.childElementCount, 0), rolls: document.querySelectorAll('#monitor .mon-roll').length,
+      moving: els.filter((e) => e.getAnimations({ subtree: true }).length > 0).length };
   });
-  check('monitorNumbersRoll', /^\d+$/.test(roll.text) && roll.cells.length === roll.text.length && roll.cells.every((c, i) => c.d === roll.text[i] && c.t === roll.text[i] && /, 0\)$/.test(c.fill) && c.w > 3 && c.h > 8 && c.after > 20 && c.trans === 'transform')
-    && /\d/.test(roll.leg) && roll.legCells >= 1, roll);
+  check('monitorNumbersPlain', plain.n >= 3 && /^\d+$/.test(plain.text) && /\d/.test(plain.leg) && plain.kids === 0 && plain.rolls === 0 && plain.moving === 0, plain);
   await shot(page, `monitor-dark-${vp.w}`);
   await page.locator('#monitor').screenshot({ path: ctx.outFile(`monitor-panel-dark-${vp.w}.png`) });
 
