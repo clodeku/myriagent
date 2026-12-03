@@ -3,20 +3,20 @@ namespace MyriagentHub.Media;
 /// <summary>
 /// 媒體、blob 與上傳的上限（<c>Hub:Media</c>；WP4.7 計畫 D1、D14、D17）：**只有上限參數，沒有任何功能開關**（合併部署就生效）。
 /// 啟動（<c>AddHubMedia</c>）與 admin preflight（<c>config.media</c>）都以 <see cref="MediaOptionsRules.Validate"/> 驗證；改了要重啟服務。
-/// 容量依設計 3.4（200 GB、80% 告警、95% 拒收）與 Hub 主機的 C: 可用空間下限 40 GB（20 GB 是 ops/status 的 <c>disk_low</c> 告警）
+/// blob 沒有總量與待處理上傳的配額（2026-12-03 擁有者決定；以前是 200 GB、95% 拒收與待處理合計 4 GB），只有磁碟可用空間的下限 40 GB
 /// </summary>
 internal sealed class MediaOptions
 {
-    /// <summary>blob 的總配額（位元組）</summary>
-    public long QuotaBytes { get; set; } = 200L << 30;
+    /// <summary>
+    /// blob 與收到一半的暫存檔放在哪個資料夾（<c>{這裡}\blobs</c>、<c>{這裡}\tmp</c>）；沒設定時在資料根（C:）。
+    /// 要是本機磁碟的完整路徑（例 <c>E:\MyriagentHub</c>）：系統磁碟不夠大時把上傳的檔放到另一個磁碟
+    /// </summary>
+    public string? StorageDir { get; set; }
 
-    /// <summary>用量到配額的幾 % 告警（ops/status 的 <c>blob_quota</c>）</summary>
-    public int AlertPercent { get; set; } = 80;
-
-    /// <summary>用量到配額的幾 % 起新的 blob 一律拒收（507；事件與對話照收）</summary>
-    public int RefusePercent { get; set; } = 95;
-
-    /// <summary>資料根所在磁碟區的可用空間低於這個值時新的 blob 一律拒收（507）：系統磁碟滿了會拖垮整台主機</summary>
+    /// <summary>
+    /// blob 所在磁碟區的可用空間低於這個值時新的 blob 一律拒收（507）：磁碟寫滿會拖垮同一台的其他服務。
+    /// 不是配額：2026-12-03 擁有者決定 blob 不設總量與待處理上傳的配額，只留這條
+    /// </summary>
     public long MinFreeBytes { get; set; } = 40L << 30;
 
     /// <summary>項目欄位 blob 的上限（D14：渲染器讀一個 blob 約要 6 倍記憶體，GC 硬上限 512 MB）；不能超過型別上限 64 MB</summary>
@@ -25,11 +25,8 @@ internal sealed class MediaOptions
     /// <summary>縮圖 blob 的上限</summary>
     public long MaxThumbBytes { get; set; } = 512L << 10;
 
-    /// <summary>瀏覽器上傳單一檔的上限</summary>
-    public long MaxUploadBytes { get; set; } = 512L << 20;
-
-    /// <summary>待處理（還沒成為附件）的上傳合計上限</summary>
-    public long MaxPendingUploadBytes { get; set; } = 4L << 30;
+    /// <summary>瀏覽器上傳單一檔的上限（2026-12-03 擁有者要求由 512 MB 改成 1 GB）</summary>
+    public long MaxUploadBytes { get; set; } = 1L << 30;
 
     /// <summary>伺服器縮圖快取（<c>cache\thumbs\</c>，LRU）的上限</summary>
     public long ThumbCacheBytes { get; set; } = 2L << 30;

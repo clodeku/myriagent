@@ -37,7 +37,8 @@ internal sealed class IsolationSelfTest(
             windows,
             programFiles,
             AppContext.BaseDirectory.TrimEnd('\\', '/'),
-            [paths.DbDir, paths.BackupsDir, paths.StatusDir, paths.TmpDir, paths.DiagDir],
+            // blob 與它的暫存檔可能在另一個磁碟（Hub:Media:StorageDir）：權限沒設好時上傳一律失敗，自檢要看得到
+            [paths.DbDir, paths.BackupsDir, paths.StatusDir, paths.TmpDir, paths.DiagDir, paths.BlobsDir, paths.BlobTmpDir],
             sqlDirs,
             settings.MustNotWrite?.Select(Environment.ExpandEnvironmentVariables).ToList(),
             settings.MustNotList?.Select(Environment.ExpandEnvironmentVariables).ToList(),

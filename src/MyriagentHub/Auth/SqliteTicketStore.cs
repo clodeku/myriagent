@@ -11,7 +11,7 @@ namespace MyriagentHub.Auth;
 
 /// <summary>
 /// 伺服器端工作階段（ITicketStore）：cookie 只放 256 位元的隨機 key，資料庫只存 key 的 SHA-256 與以 Data Protection 加密的票證。
-/// 閒置 12 小時（滑動）、絕對 7 天、可列出與撤銷，撤銷立即生效（每個請求都查資料庫）。每次登入發新 key（防固定工作階段），登出刪列。
+/// 閒置 30 天（滑動）、絕對 180 天、可列出與撤銷，撤銷立即生效（每個請求都查資料庫）。每次登入發新 key（防固定工作階段），登出刪列。
 /// </summary>
 internal sealed class SqliteTicketStore(
     IServiceScopeFactory scopes,

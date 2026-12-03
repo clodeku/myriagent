@@ -1748,7 +1748,7 @@ export class Composer {
     // 只有圖片（截圖、複製圖片）或檔案總管複製的檔案才附加
     if (files.every((f) => /^image\//.test(f.type) && f.name === CLIPBOARD_IMAGE_NAME) && (dt.getData('text/plain') || '').trim()) return;
     e.preventDefault();
-    // 〔遠端〕瀏覽器版與桌面可以操作的副本：圖片與其他檔案一律上傳（瀏覽器版沒有 30 MB 的貼上限制，上限是 E4 的 512 MB）
+    // 〔遠端〕瀏覽器版與桌面可以操作的副本：圖片與其他檔案一律上傳（瀏覽器版沒有 30 MB 的貼上限制，上限是 E4 的 1 GB）
     if (this.remoteUploads()) { this.uploadFiles(files); return; }
     const images = files.filter((f) => /^image\//.test(f.type));
     const others = files.filter((f) => !/^image\//.test(f.type));

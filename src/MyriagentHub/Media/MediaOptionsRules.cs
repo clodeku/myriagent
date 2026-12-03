@@ -15,8 +15,7 @@ internal static class MediaOptionsRules
     /// <summary>
     /// 第一個問題的說明（含設定鍵名與值），沒問題回 null。規則：所有上限 &gt;0；
     /// <see cref="MediaOptions.MaxItemBlobBytes"/> ≤ 型別上限（<see cref="ConversationEventRules.MaxBlobLength"/>）；
-    /// <see cref="MediaOptions.MaxUploadBytes"/> ≤ <see cref="MediaOptions.MaxPendingUploadBytes"/>；
-    /// 0 &lt; <see cref="MediaOptions.AlertPercent"/> &lt; <see cref="MediaOptions.RefusePercent"/> ≤ 100
+    /// <see cref="MediaOptions.StorageDir"/> 有設定時要是本機磁碟的完整路徑（<see cref="IsLocalDrivePath"/>）
     /// </summary>
     public static string? Validate(MediaOptions? options)
     {
@@ -35,17 +34,8 @@ internal static class MediaOptionsRules
                 + $"不能超過 blob 的型別上限 {ConversationEventRules.MaxBlobLength.ToString(CultureInfo.InvariantCulture)}";
         }
 
-        if (options.MaxUploadBytes > options.MaxPendingUploadBytes)
-        {
-            return $"{SectionKey}:{nameof(MediaOptions.MaxUploadBytes)}（{options.MaxUploadBytes.ToString(CultureInfo.InvariantCulture)}）"
-                + $"不能超過 {SectionKey}:{nameof(MediaOptions.MaxPendingUploadBytes)}（{options.MaxPendingUploadBytes.ToString(CultureInfo.InvariantCulture)}）";
-        }
-
-        if (options.AlertPercent >= options.RefusePercent || options.RefusePercent > 100)
-        {
-            return $"{SectionKey}:{nameof(MediaOptions.AlertPercent)}（{options.AlertPercent.ToString(CultureInfo.InvariantCulture)}）"
-                + $"要小於 {SectionKey}:{nameof(MediaOptions.RefusePercent)}（{options.RefusePercent.ToString(CultureInfo.InvariantCulture)}），後者 ≤100";
-        }
+        if (options.StorageDir is { } storage && !IsLocalDrivePath(storage))
+            return $"{SectionKey}:{nameof(MediaOptions.StorageDir)} 要是本機磁碟的完整路徑（例 E:\\MyriagentHub）：{storage}";
 
         return null;
     }
@@ -53,16 +43,17 @@ internal static class MediaOptionsRules
     /// <summary>必須大於 0 的上限（設定鍵名、值）</summary>
     internal static IEnumerable<(string Name, long Value)> Limits(MediaOptions o) =>
     [
-        (nameof(o.QuotaBytes), o.QuotaBytes),
-        (nameof(o.AlertPercent), o.AlertPercent),
-        (nameof(o.RefusePercent), o.RefusePercent),
         (nameof(o.MinFreeBytes), o.MinFreeBytes),
         (nameof(o.MaxItemBlobBytes), o.MaxItemBlobBytes),
         (nameof(o.MaxThumbBytes), o.MaxThumbBytes),
         (nameof(o.MaxUploadBytes), o.MaxUploadBytes),
-        (nameof(o.MaxPendingUploadBytes), o.MaxPendingUploadBytes),
         (nameof(o.ThumbCacheBytes), o.ThumbCacheBytes),
         (nameof(o.FirstByteTimeoutSeconds), o.FirstByteTimeoutSeconds),
         (nameof(o.MaxConcurrentRelays), o.MaxConcurrentRelays),
     ];
+
+    /// <summary>磁碟代號開頭的完整路徑（<c>E:\…</c>）；UNC、相對路徑、只有磁碟代號（<c>E:</c>、<c>E:x</c>）都不算</summary>
+    internal static bool IsLocalDrivePath(string path)
+        => path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/'
+           && path.IndexOfAny(Path.GetInvalidPathChars()) < 0;
 }

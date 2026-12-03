@@ -324,6 +324,18 @@
   const AUTH_TIMEOUT_MS = 15000;
   /** 429 的 Retry-After 最多照幾秒 */
   const MAX_RETRY_AFTER_MS = 15 * 60000;
+  /**
+   * 登入失效、導向登入頁之後，這一頁還在的話隔多久重新檢查一次（第 1、2、3 次，之後都用最後一個）。
+   * 導向不一定會發生（2026-12-03：手機的主畫面 app 從背景回來時常常停在「重新連線中」，只能把 app 滑掉重開——
+   * 以前導向只做一次、之後什麼都不再試，導向沒發生就永遠卡住）
+   */
+  const SIGNED_OUT_RECHECK_MS = [8000, 15000, 30000, 60000];
+  /** 頁面藏起來超過多久，回到前景時要確認連線還活著 */
+  const RESUME_PROBE_AFTER_HIDDEN_MS = 5000;
+  /** 回到前景的確認多久沒有回應就當成斷線（手機把頁面凍結後 socket 已經死了卻不通知，等程式庫的 30 秒逾時太久） */
+  const RESUME_PROBE_MS = 8000;
+  /** 自己關掉連線之後多久沒有收到 onclose 就直接當成斷線 */
+  const DROP_GRACE_MS = 3000;
 
   const ok = !(window.chrome && window.chrome.webview) && !!(window.signalR && typeof window.signalR.HubConnectionBuilder === 'function');
 
@@ -345,6 +357,12 @@
   let lastCloseAt = null;
   let retryTimer = 0;
   let initTimer = 0;
+  /** 登入失效後第幾次導向登入頁（收到 init 歸零） */
+  let signedOutTries = 0;
+  let signedOutTimer = 0;
+  /** 頁面藏起來的時間（看得到時是 0） */
+  let hiddenAt = 0;
+  let probeTimer = 0;
 
   // ───── 指令層的狀態（D5、D8～D12）─────
 
@@ -416,17 +434,29 @@
     return Math.min(ms, MAX_RETRY_AFTER_MS);
   }
 
-  async function checkAuth() {
+  /** 逾時不靠 abort 讓 fetch 結束（頁面被凍結過之後，在途的請求不一定會照 abort 結束）：時間到了就回網路錯誤，請求另外取消 */
+  function checkAuth() {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), AUTH_TIMEOUT_MS);
-    try {
-      const r = await fetch(AUTH_PATH, { credentials: 'same-origin', cache: 'no-store', signal: abort.signal });
-      return { status: r.status, retryAfterMs: r.status === 429 ? parseRetryAfter(r.headers.get('Retry-After')) : 0 };
-    } catch {
-      return { status: 0, retryAfterMs: 0 };
-    } finally {
-      clearTimeout(timer);
-    }
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (result) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        finish({ status: 0, retryAfterMs: 0 });
+        try {
+          abort.abort();
+        } catch {
+          // 取消不了也已經回報逾時
+        }
+      }, AUTH_TIMEOUT_MS);
+      fetch(AUTH_PATH, { credentials: 'same-origin', cache: 'no-store', signal: abort.signal }).then(
+        (r) => finish({ status: r.status, retryAfterMs: r.status === 429 ? parseRetryAfter(r.headers.get('Retry-After')) : 0 }),
+        () => finish({ status: 0, retryAfterMs: 0 }));
+    });
   }
 
   /**
@@ -463,10 +493,8 @@
     if (gen !== generation) return;
     const decision = rules.authDecision(auth.status);
     if (decision === 'redirect') {
-      // 沒登入或工作階段失效：回登入頁（之後不再重試）
-      redirected = true;
       connecting = false;
-      window.location.replace('/');
+      goToLogin();
       return;
     }
     if (decision !== 'connect') {
@@ -512,8 +540,55 @@
     sendClientState(false);
     initTimer = setTimeout(() => {
       // 伺服器握手之後才登記連線、等到第一份快照才送 init：20 秒都沒有就換一條
-      if (gen === generation && connected && !hubInit) c.stop();
+      if (gen === generation && connected && !hubInit) dropConnection(c, gen);
     }, INIT_TIMEOUT_MS);
+  }
+
+  /** 關掉這條連線並確定會重連：程式庫的 stop() 正常會觸發 onclose → fail；萬一沒有（關不掉的 socket），過一下自己當成斷線（fail 同一世代只處理一次） */
+  function dropConnection(c, gen) {
+    try {
+      Promise.resolve(c.stop()).catch(() => {});
+    } catch {
+      // 關不掉也照樣當成斷線
+    }
+    setTimeout(() => fail(gen, null, 0), DROP_GRACE_MS);
+  }
+
+  /**
+   * 沒登入或工作階段失效（auth/me 401）：回登入頁。導向不一定會發生（頁面在背景、瀏覽器擋下、那一次請求剛好失敗），所以
+   * 狀態改成 offline／signedOut（網頁顯示「登入已失效」與一個真的連結，使用者自己點得過去），這一頁還在的話隔一陣子重新檢查：
+   * 已經在別處登入了就照常連線，還是 401 就再導向一次（回到前景時 retryNow 也會馬上重新檢查）
+   */
+  function goToLogin() {
+    redirected = true;
+    connected = false;
+    hubInit = false;
+    conn = null;
+    clearTimeout(initTimer);
+    clearTimeout(clientStateTimer);
+    clearTimeout(clientStateRetryTimer);
+    setState('offline', 'signedOut', null);
+    dropPending();
+    try {
+      // 第二次起輪流換一種導向方式（上一次的沒有生效）
+      if (signedOutTries % 2 === 0) window.location.replace('/');
+      else window.location.assign('/');
+    } catch {
+      // 導向丟例外：等下一次檢查
+    }
+    const delay = SIGNED_OUT_RECHECK_MS[Math.min(signedOutTries, SIGNED_OUT_RECHECK_MS.length - 1)];
+    signedOutTries++;
+    clearTimeout(signedOutTimer);
+    signedOutTimer = setTimeout(recheckSignedOut, delay);
+  }
+
+  /** 導向登入頁之後這一頁還在：重新問一次 auth/me（200 就連線、401 再導向） */
+  function recheckSignedOut() {
+    clearTimeout(signedOutTimer);
+    signedOutTimer = 0;
+    if (!redirected || connecting || connected) return;
+    redirected = false;
+    attemptNow();
   }
 
   /** 這一次嘗試失敗或連線斷了：照退避排下一次，送 connection（reconnecting／offline） */
@@ -527,6 +602,7 @@
     clearTimeout(initTimer);
     clearTimeout(clientStateTimer);
     clearTimeout(clientStateRetryTimer);
+    settleProbe();
     lastCloseAt = Date.now();
     const tooMany = rules.hubErrorCode(error) === 'too_many_connections';
     const delay = Math.max(rules.backoffDelayMs(attempt, tooMany ? 'tooManyConnections' : null), minDelayMs || 0);
@@ -540,9 +616,11 @@
   }
 
   function received(gen, m) {
+    settleProbe();
     if (isObj(m) && m.type === 'init') {
       hubInit = true;
       attempt = 0;
+      signedOutTries = 0;
       clearTimeout(initTimer);
       serverSettings = isObj(m.settings) ? Object.assign({}, m.settings) : null;
       m = withStoredLayout(m);
@@ -786,18 +864,22 @@
     clientStateTimer = setTimeout(() => sendClientState(false), CLIENT_STATE_DEBOUNCE_MS);
   }
 
-  /** 送目前的 ClientState（和這條連線上次送的一樣就不送）；retried：這是 rate_limited 之後的那一次重送 */
-  function sendClientState(retried) {
+  /**
+   * 送目前的 ClientState（和這條連線上次送的一樣就不送）；retried：這是 rate_limited 之後的那一次重送；
+   * force：內容一樣也送（回到前景時拿它確認連線還活著，伺服器有任何回應都算）
+   */
+  function sendClientState(retried, force) {
     clearTimeout(clientStateTimer);
     clientStateTimer = 0;
     const c = conn;
     if (!c || !connected) return;
     const state = currentClientState();
     const text = JSON.stringify(state);
-    if (text === lastClientState) return;
+    if (text === lastClientState && !force) return;
     lastClientState = text;
-    c.invoke('ClientState', state).catch((e) => {
+    c.invoke('ClientState', state).then(() => { if (c === conn) settleProbe(); }, (e) => {
       if (c !== conn) return; // 連線已經換了：新連線會自己送
+      if (rules.hubErrorCode(e) !== null) settleProbe(); // 伺服器回了錯誤代碼：連線是活的
       const code = rules.hubErrorCode(e);
       if (code === 'invalid') {
         console.warn('[transport-hub] 伺服器說 ClientState 格式不正確');
@@ -812,14 +894,49 @@
     });
   }
 
+  /** 回到前景的確認有回應了（或連線已經斷了、換了） */
+  function settleProbe() {
+    if (!probeTimer) return;
+    clearTimeout(probeTimer);
+    probeTimer = 0;
+  }
+
+  /**
+   * 頁面回到前景時確認連線還活著：送一次 ClientState，RESUME_PROBE_MS 內伺服器沒有任何回應（這一次的結果、任何一則訊息）就關掉這條、馬上重連。
+   * 手機把頁面凍結之後 socket 常常已經死了卻沒有 close 事件，程式庫要等 30 秒沒收到訊息才發現——那段時間畫面看起來連著、其實什麼都送不出去
+   */
+  function probeConnection() {
+    const c = conn;
+    const gen = generation;
+    if (!c || !connected || probeTimer) return;
+    probeTimer = setTimeout(() => {
+      probeTimer = 0;
+      if (gen !== generation || c !== conn || !connected) return;
+      dropConnection(c, gen);
+    }, RESUME_PROBE_MS);
+    sendClientState(false, true);
+  }
+
   function onVisibility() {
+    if (window.document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      scheduleClientState();
+      return;
+    }
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
     scheduleClientState();
-    if (window.document.visibilityState !== 'hidden') retryNow();
+    if (away >= RESUME_PROBE_AFTER_HIDDEN_MS) {
+      // 離開過一陣子：連著的確認還活著；沒連著的退避從頭算（剛回來的第一次常常失敗，不要因為背景裡累積的失敗次數就等 30 秒）
+      if (connected) probeConnection();
+      else if (!connecting) attempt = 0;
+    }
+    retryNow();
   }
 
   function onOffline() {
     // 已經斷線的話把狀態列換成「離線：網路中斷」；連著的等連線自己斷
-    if (!connected && !connecting && stateName !== null) setState('offline', 'offline', retryAt);
+    if (!connected && !connecting && !redirected && stateName !== null) setState('offline', 'offline', retryAt);
   }
 
   /** 第一則 ready：開始連線、掛事件 */
@@ -831,12 +948,18 @@
     window.addEventListener('blur', scheduleClientState);
     window.addEventListener('online', retryNow);
     window.addEventListener('offline', onOffline);
+    // 從上一頁下一頁的快取還原（登入失效導向之後按返回）：頁面的狀態是離開當時的，重新檢查
+    window.addEventListener('pageshow', (e) => { if (e && e.persisted) retryNow(); });
     attemptNow();
   }
 
-  /** 取消等待中的計時器、立刻嘗試（次數不變）；連著、正在連或還沒開始時不做事 */
+  /** 取消等待中的計時器、立刻嘗試（次數不變）；連著、正在連或還沒開始時不做事。登入失效、等著回登入頁時重新檢查一次 */
   function retryNow() {
-    if (!started || connecting || connected || redirected) return;
+    if (!started || connecting || connected) return;
+    if (redirected) {
+      recheckSignedOut();
+      return;
+    }
     attemptNow();
   }
 

@@ -94,7 +94,7 @@ internal sealed partial class CookieHandler(CookieContainer container) : Delegat
 
     /// <summary>
     /// 去掉有值的 cookie 的 expires／max-age 再放進容器：伺服器以注入的時鐘（ManualTimeProvider，從 2026-10-11 起算）算到期，
-    /// CookieContainer 卻以真實時間判斷，真實日期超過「假時鐘的起點＋絕對期限 7 天」之後每個 cookie 一進容器就被丟掉、所有登入後的請求都 401。
+    /// CookieContainer 卻以真實時間判斷，真實日期超過「假時鐘的起點＋絕對期限（當時 7 天）」之後每個 cookie 一進容器就被丟掉、所有登入後的請求都 401。
     /// 到期與否交給伺服器（工作階段存放區照假時鐘驗）；值是空的（登出、刪除用的 cookie）照原樣，讓容器照舊刪掉
     /// </summary>
     internal static string WithoutExpiry(string setCookie)

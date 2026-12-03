@@ -148,8 +148,17 @@ export class FakeSignalRHub {
     else make();
   }
 
+  /**
+   * 這條連線從現在起不回任何東西、也不送 ping，socket 照樣開著：像手機把頁面凍結之後已經死掉、卻沒有 close 事件的連線
+   * （頁面送來的照樣記在 frames）
+   */
+  mute(conn) {
+    conn.muted = true;
+    clearInterval(conn.timer);
+  }
+
   sendRaw(conn, obj) {
-    if (!conn.open) return false;
+    if (!conn.open || conn.muted) return false;
     this.frames.push({ dir: 'out', at: Date.now(), conn: conn.id, obj });
     try {
       conn.ws.send(JSON.stringify(obj) + RS);

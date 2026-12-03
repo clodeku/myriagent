@@ -171,7 +171,7 @@ test('parseXfers、applyXfer：對上 uploadId 才套用', () => {
 
 test('uploadProblem、locationLabel', () => {
   assert.equal(uploadProblem({ size: 10 }), null);
-  assert.match(uploadProblem({ size: MAX_UPLOAD_BYTES + 1 }), /512 MB/);
+  assert.match(uploadProblem({ size: MAX_UPLOAD_BYTES + 1 }), /1 GB/);
   assert.match(uploadProblem({}), /大小/);
   assert.equal(locationLabel(null), '磁碟與常用資料夾');
   assert.equal(locationLabel('C:\\a'), 'C:\\a');

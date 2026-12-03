@@ -23,9 +23,6 @@ internal enum BlobPutOutcome
     /// <summary>超過上限（讀到上限＋1 個位元組就停）</summary>
     TooLarge,
 
-    /// <summary>配額到拒收門檻（507）</summary>
-    QuotaExceeded,
-
     /// <summary>磁碟可用空間低於下限或量不到（507）</summary>
     DiskLow,
 
@@ -49,7 +46,7 @@ internal static class BlobKinds
     /// <summary>320 px 縮圖</summary>
     public const string Thumb = "thumb";
 
-    /// <summary>瀏覽器上傳的檔（<c>PUT /api/v1/uploads/{uploadId}</c>，≤512 MB）</summary>
+    /// <summary>瀏覽器上傳的檔（<c>PUT /api/v1/uploads/{uploadId}</c>，≤1 GB）</summary>
     public const string Upload = "upload";
 }
 
@@ -70,9 +67,9 @@ internal static class BlobRefKinds
 /// <param name="LastRefAt">最後一次有引用被移除的時間（沒移除過＝<paramref name="CreatedAt"/>；讀取不更新，D41）</param>
 internal sealed record BlobRow(string Sha256, long Size, string Kind, long CreatedAt, long LastRefAt);
 
-/// <summary>blob 存不下（配額到拒收門檻、磁碟可用空間不足）：<see cref="IBlobStore.PutAsync"/> 的凍結語意沒有這兩種結果，所以丟例外</summary>
+/// <summary>blob 存不下（磁碟可用空間不足）：<see cref="IBlobStore.PutAsync"/> 的凍結語意沒有這種結果，所以丟例外</summary>
 internal sealed class BlobStoreFullException(BlobPutOutcome reason)
-    : IOException(reason == BlobPutOutcome.DiskLow ? "磁碟可用空間低於 blob 的下限" : "blob 配額已到拒收門檻")
+    : IOException("磁碟可用空間低於 blob 的下限")
 {
     public BlobPutOutcome Reason { get; } = reason;
 }
@@ -105,12 +102,12 @@ internal sealed class DriveSpaceProbe : IDiskSpaceProbe
 /// 檢查（DLP 等）→ <c>File.Move(overwrite:false)</c> → 經 <see cref="SyncWriter"/> 寫 <c>blobs</c> 列（INSERT OR IGNORE）。
 /// <see cref="Exists"/> 以列為準：當機留下的「有檔沒列」不算存在（同一份內容再存一次時沿用那個檔並補上列，沒人再存就由每日維護對帳清掉）。
 /// 改名與寫列一次只有一個（程序內的鎖；服務鎖保證只有一個實例），同一份內容同時存兩次時一個 Stored、一個 Exists。
-/// 存入前查配額與磁碟下限（含進行中的寫入預留的位元組），到拒收門檻或可用空間不足就不收新的 blob（事件與對話照收）。
+/// 存入前查 blob 所在磁碟區的可用空間下限（含進行中的寫入預留的位元組），不足就不收新的 blob（事件與對話照收；沒有總量配額）。
 /// 不加任何 ACL、不碰 D:
 /// </summary>
 internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubOptions> options, IDiskSpaceProbe disk, ILogger<BlobStore> log) : IBlobStore
 {
-    /// <summary>暫存檔的前綴（在 <see cref="HubPaths.TmpDir"/>，和 blobs 同一個磁碟區才能原子改名）</summary>
+    /// <summary>暫存檔的前綴（在 <see cref="HubPaths.BlobTmpDir"/>，和 blobs 同一個磁碟區才能原子改名）</summary>
     public const string TmpPrefix = "blob-";
 
     /// <summary>一次寫入的大小：WriteThrough 每次寫入都直接落盤，先填滿一塊再寫</summary>
@@ -130,7 +127,7 @@ internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubO
     /// <summary>已存的 blob 數（同 <see cref="UsedBytes"/>，ops/status 不查資料庫）</summary>
     public long Count => Interlocked.Read(ref count);
 
-    /// <summary>進行中的寫入預留的位元組（配額與磁碟下限的判斷會算進去）</summary>
+    /// <summary>進行中的寫入預留的位元組（磁碟下限的判斷會算進去）</summary>
     public long ReservedBytes
     {
         get
@@ -140,12 +137,8 @@ internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubO
         }
     }
 
-    /// <summary>目前的配額等級（ops/status 用）</summary>
-    public BlobQuotaLevel Level()
-    {
-        var o = options.Value.Media;
-        return BlobQuotaRules.Level(UsedBytes, o.QuotaBytes, o.AlertPercent, o.RefusePercent, disk.FreeBytes(paths.BlobsDir), o.MinFreeBytes);
-    }
+    /// <summary>目前的等級（ops/status 用）：blob 所在磁碟區的可用空間夠不夠</summary>
+    public BlobQuotaLevel Level() => BlobQuotaRules.Level(disk.FreeBytes(paths.BlobsDir), options.Value.Media.MinFreeBytes);
 
     /// <summary>
     /// 啟動步驟（sync.db 開好之後）：載入用量、清掉上次留在 tmp 的 <c>blob-*</c>（服務鎖保證沒有別的實例在寫）
@@ -163,7 +156,7 @@ internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubO
         }
 
         var leftovers = 0;
-        foreach (var file in Directory.EnumerateFiles(paths.TmpDir, TmpPrefix + "*"))
+        foreach (var file in Directory.EnumerateFiles(paths.BlobTmpDir, TmpPrefix + "*"))
         {
             if (TryDelete(file))
                 leftovers++;
@@ -201,7 +194,7 @@ internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubO
 
     /// <summary>
     /// <see cref="IBlobStore"/> 的凍結語意：雜湊或長度不符丟 <see cref="InvalidDataException"/>（什麼都不留）、已存在回 false（不重寫）。
-    /// 配額或磁碟下限不收時丟 <see cref="BlobStoreFullException"/>
+    /// 磁碟下限不收時丟 <see cref="BlobStoreFullException"/>
     /// </summary>
     public async Task<bool> PutAsync(string sha256, long length, string kind, string? contentType, Stream content, CancellationToken cancellationToken)
     {
@@ -214,7 +207,7 @@ internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubO
             BlobPutOutcome.Stored => true,
             BlobPutOutcome.Exists => false,
             BlobPutOutcome.Mismatch or BlobPutOutcome.TooLarge => throw new InvalidDataException($"blob 的內容和宣告的雜湊或長度（{length}）不符"),
-            BlobPutOutcome.QuotaExceeded or BlobPutOutcome.DiskLow => throw new BlobStoreFullException(result.Outcome),
+            BlobPutOutcome.DiskLow => throw new BlobStoreFullException(result.Outcome),
             _ => throw new InvalidOperationException($"不預期的結果：{result.Outcome}"),
         };
     }
@@ -246,7 +239,7 @@ internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubO
         if (Reserve(limit) is { } refused)
             return new BlobPutResult(refused, expectedSha256, 0);
 
-        var tmp = Path.Combine(paths.TmpDir, TmpPrefix + Guid.NewGuid().ToString("N"));
+        var tmp = Path.Combine(paths.BlobTmpDir, TmpPrefix + Guid.NewGuid().ToString("N"));
         var moved = false;
         try
         {
@@ -469,18 +462,17 @@ internal sealed class BlobStore(HubPaths paths, SyncWriter writer, IOptions<HubO
         }
     }
 
-    /// <summary>預留 <paramref name="incoming"/> 個位元組；配額或磁碟下限不收回原因</summary>
+    /// <summary>預留 <paramref name="incoming"/> 個位元組；磁碟下限不收回 DiskLow</summary>
     private BlobPutOutcome? Reserve(long incoming)
     {
         var o = options.Value.Media;
         var free = disk.FreeBytes(paths.BlobsDir);
         lock (gate)
         {
-            var refusal = BlobQuotaRules.Check(UsedBytes + reserved, incoming, o.QuotaBytes, o.RefusePercent, free < 0 ? free : free - reserved, o.MinFreeBytes);
-            if (refusal is { } reason)
+            if (!BlobQuotaRules.Admits(incoming, free < 0 ? free : free - reserved, o.MinFreeBytes))
             {
-                log.LogWarning("blob 不收（{Reason}）：用量 {Used}、預留 {Reserved}、可用 {Free}、要存 {Incoming}", reason, UsedBytes, reserved, free, incoming);
-                return reason == BlobQuotaRefusal.DiskLow ? BlobPutOutcome.DiskLow : BlobPutOutcome.QuotaExceeded;
+                log.LogWarning("blob 不收（磁碟可用空間不足）：用量 {Used}、預留 {Reserved}、可用 {Free}、要存 {Incoming}", UsedBytes, reserved, free, incoming);
+                return BlobPutOutcome.DiskLow;
             }
 
             reserved += incoming;

@@ -7,7 +7,7 @@ namespace MyriagentHub.Media;
 /// <summary>
 /// 瀏覽器上傳的登記（WP4.7 計畫 D21）：以上傳 id 在記憶體查（一台伺服器、單一實例），完成時寫
 /// <c>blob_refs(sha256, 'upload', '{uploadId}@{unixMs}')</c>，啟動時從那裡載回（只載還沒過期的）。過期的列由每日維護刪（步 5）。
-/// 同一個 id 同時只能有一個上傳在進行；正在上傳的以宣告的大小（不知道時以單檔上限）預留，待處理合計把它算進去。
+/// 同一個 id 同時只能有一個上傳在進行；正在上傳的以宣告的大小（不知道時以單檔上限）算進待處理合計（只回報在 ops/status，不擋）。
 /// 實作接縫檔（<c>MediaSeams.cs</c>）的 <see cref="IUploadRegistry"/>：WP4.5 的指令路由在簽 <c>addUploaded</c>、<c>conversationCreate</c> 之前呼叫
 /// </summary>
 internal sealed class UploadRegistry(SyncWriter writer, IOptions<HubOptions> options, TimeProvider time, ILogger<UploadRegistry> log) : IUploadRegistry
@@ -65,7 +65,7 @@ internal sealed class UploadRegistry(SyncWriter writer, IOptions<HubOptions> opt
         {
             Prune(now);
             UploadEntry? existing = entries.TryGetValue(uploadId, out var entry) ? entry : null;
-            var decision = UploadRules.Decide(existing, declaredLength, o.MaxUploadBytes, UploadRules.PendingBytes(entries.Values, now), o.MaxPendingUploadBytes, now);
+            var decision = UploadRules.Decide(existing, declaredLength, o.MaxUploadBytes, now);
             if (decision.Kind == UploadPutKind.New)
                 entries[uploadId] = new UploadEntry(Completed: false, null, declaredLength ?? o.MaxUploadBytes, now);
             return decision;

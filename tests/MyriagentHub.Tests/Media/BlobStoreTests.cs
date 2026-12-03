@@ -249,43 +249,27 @@ public sealed class BlobStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task 配額到拒收門檻回QuotaExceeded()
+    public async Task 沒有配額_磁碟夠就一直收()
     {
-        var store = await StartAsync(new MediaOptions { QuotaBytes = 100, AlertPercent = 50, RefusePercent = 95, MinFreeBytes = 1 });
-        var first = MediaBytes.Random(90, seed: 1);
-        (await store.PutStreamingAsync(null, first.Length, 1000, "upload", null, new MemoryStream(first), null, CancellationToken.None))
-            .Outcome.Should().Be(BlobPutOutcome.Stored, "90 位元組還沒到 95%");
-        store.Level().Should().Be(BlobQuotaLevel.Warn);
+        // 2026-12-03 擁有者決定不設配額：以前用量到 200 GB 的 95% 就 507
+        var store = await StartAsync(new MediaOptions { MinFreeBytes = 1 });
+        for (var i = 0; i < 5; i++)
+        {
+            var data = MediaBytes.Random(1000, seed: 100 + i);
+            (await store.PutStreamingAsync(null, data.Length, 1000, "upload", null, new MemoryStream(data), null, CancellationToken.None))
+                .Outcome.Should().Be(BlobPutOutcome.Stored);
+        }
 
-        var second = MediaBytes.Random(5, seed: 2);
-        (await store.PutStreamingAsync(null, second.Length, 1000, "upload", null, new ThrowingStream(), null, CancellationToken.None))
-            .Outcome.Should().Be(BlobPutOutcome.QuotaExceeded, "存了之後是 95%");
-        await FluentActions.Awaiting(() => store.PutAsync(MediaBytes.Sha(second), second.Length, "upload", null, new MemoryStream(second), CancellationToken.None))
-            .Should().ThrowAsync<BlobStoreFullException>().Where(e => e.Reason == BlobPutOutcome.QuotaExceeded);
-
-        var small = MediaBytes.Random(4, seed: 3);
-        (await store.PutStreamingAsync(null, small.Length, 1000, "upload", null, new MemoryStream(small), null, CancellationToken.None))
-            .Outcome.Should().Be(BlobPutOutcome.Stored, "94 位元組還收");
-        RowCount().Should().Be(2);
-        TmpFiles().Should().BeEmpty();
+        store.UsedBytes.Should().Be(5000);
+        store.Level().Should().Be(BlobQuotaLevel.Ok);
+        RowCount().Should().Be(5);
     }
 
     [Fact]
-    public async Task 不知道長度時以上限預留()
+    public async Task 進行中的寫入算進磁碟下限()
     {
-        var store = await StartAsync(new MediaOptions { QuotaBytes = 100, AlertPercent = 50, RefusePercent = 95, MinFreeBytes = 1 });
-        var data = MediaBytes.Random(10);
-
-        (await store.PutStreamingAsync(null, null, 95, "upload", null, new ThrowingStream(), null, CancellationToken.None))
-            .Outcome.Should().Be(BlobPutOutcome.QuotaExceeded, "長度未知時以上限 95 位元組算");
-        (await store.PutStreamingAsync(null, null, 94, "upload", null, new MemoryStream(data), null, CancellationToken.None))
-            .Outcome.Should().Be(BlobPutOutcome.Stored);
-    }
-
-    [Fact]
-    public async Task 進行中的寫入算進配額()
-    {
-        var store = await StartAsync(new MediaOptions { QuotaBytes = 100, AlertPercent = 50, RefusePercent = 95, MinFreeBytes = 1 });
+        var store = await StartAsync(new MediaOptions { MinFreeBytes = 1000 });
+        disk.Free = 1100;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var big = MediaBytes.Random(60, seed: 4);
@@ -293,14 +277,64 @@ public sealed class BlobStoreTests : IDisposable
         await reading.Task;
         store.ReservedBytes.Should().Be(60);
 
+        (await store.PutStreamingAsync(null, 50, 1000, "upload", null, new ThrowingStream(), null, CancellationToken.None))
+            .Outcome.Should().Be(BlobPutOutcome.DiskLow, "預留的 60 加上 50 會讓可用空間低於 1000");
+        (await store.PutStreamingAsync(null, null, 41, "upload", null, new ThrowingStream(), null, CancellationToken.None))
+            .Outcome.Should().Be(BlobPutOutcome.DiskLow, "長度未知時以上限 41 位元組算");
         var other = MediaBytes.Random(40, seed: 5);
-        (await store.PutStreamingAsync(null, other.Length, 1000, "upload", null, new ThrowingStream(), null, CancellationToken.None))
-            .Outcome.Should().Be(BlobPutOutcome.QuotaExceeded, "預留的 60 加上 40 超過拒收門檻");
+        (await store.PutStreamingAsync(null, other.Length, 1000, "upload", null, new MemoryStream(other), null, CancellationToken.None))
+            .Outcome.Should().Be(BlobPutOutcome.Stored, "剛好剩 1000");
 
         gate.SetResult();
         (await slow).Outcome.Should().Be(BlobPutOutcome.Stored);
         store.ReservedBytes.Should().Be(0);
-        store.UsedBytes.Should().Be(60);
+    }
+
+    [Fact]
+    public async Task StorageDir_blob與暫存檔放在另一個資料夾()
+    {
+        await StartAsync();
+        var storage = TempDir.Create();
+        try
+        {
+            var other = paths.WithStorage(storage);
+            other.EnsureCreated();
+            other.BlobsDir.Should().Be(Path.Combine(storage, "blobs"));
+            other.BlobTmpDir.Should().Be(Path.Combine(storage, "tmp"));
+            other.TmpDir.Should().Be(paths.TmpDir, "其他暫存照舊在資料根");
+            other.SyncDb.Should().Be(paths.SyncDb, "資料庫照舊在資料根");
+            var leftover = Path.Combine(other.BlobTmpDir, BlobStore.TmpPrefix + "crashed");
+            await File.WriteAllTextAsync(leftover, "x");
+
+            var probe = new RecordingDisk(disk);
+            var store = new BlobStore(other, writer!, Options.Create(new HubOptions()), probe, NullLogger<BlobStore>.Instance);
+            store.Initialize();
+            File.Exists(leftover).Should().BeFalse("啟動時清的是 StorageDir 的 tmp");
+
+            var data = MediaBytes.Random(321, seed: 31);
+            var sha = MediaBytes.Sha(data);
+            (await store.PutAsync(sha, data.Length, "upload", null, new MemoryStream(data), CancellationToken.None)).Should().BeTrue();
+            File.Exists(Path.Combine(storage, "blobs", sha[..2], sha)).Should().BeTrue();
+            Directory.EnumerateFiles(paths.Root, sha, SearchOption.AllDirectories).Should().BeEmpty("資料根裡沒有這個 blob");
+            Directory.EnumerateFiles(other.BlobTmpDir).Should().BeEmpty();
+            probe.Paths.Should().OnlyContain(x => x == other.BlobsDir, "可用空間量的是 blob 所在的磁碟區");
+        }
+        finally
+        {
+            TempDir.TryDelete(storage);
+        }
+    }
+
+    private sealed class RecordingDisk(IDiskSpaceProbe inner) : IDiskSpaceProbe
+    {
+        public List<string> Paths { get; } = [];
+
+        public long FreeBytes(string path)
+        {
+            lock (Paths)
+                Paths.Add(path);
+            return inner.FreeBytes(path);
+        }
     }
 
     [Fact]

@@ -5,8 +5,8 @@
 export const MAX_ACTIVE_DOWNLOADS = 3;
 export const MAX_ACTIVE_UPLOADS = 2;
 
-/** 單檔上傳上限（伺服器 E4 的 512 MB） */
-export const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
+/** 單檔上傳上限（伺服器 E4 的 1 GB） */
+export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
 
 /** 瀏覽器版連續交給瀏覽器下載時，每個之間隔多久（太密瀏覽器會擋「多個下載」） */
 export const BROWSER_DOWNLOAD_GAP_MS = 400;
@@ -220,7 +220,7 @@ export function uploadProblem(file) {
   if (!isObj(file) && typeof file !== 'object') return '不是檔案';
   const size = num(file && file.size);
   if (size === null) return '讀不到檔案大小';
-  if (size > MAX_UPLOAD_BYTES) return '超過 512 MB，不能經伺服器傳送（請先壓縮或分割）';
+  if (size > MAX_UPLOAD_BYTES) return '超過 1 GB，不能經伺服器傳送（請先壓縮或分割）';
   return null;
 }
 

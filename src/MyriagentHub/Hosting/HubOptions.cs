@@ -66,11 +66,11 @@ internal sealed class HubOptions
 /// <summary>瀏覽器工作階段（8.2.2）</summary>
 internal sealed class SessionSettings
 {
-    /// <summary>閒置逾時（滑動）</summary>
-    public int IdleHours { get; set; } = 12;
+    /// <summary>閒置逾時（滑動，小時；擁有者 2026-12-03 決定放寬成和協作人一樣的 30 天：12 小時讓手機每天都要重新登入）</summary>
+    public int IdleHours { get; set; } = 720;
 
-    /// <summary>絕對期限（原型的 30 天對遠端執行入口太長）</summary>
-    public int AbsoluteDays { get; set; } = 7;
+    /// <summary>絕對期限（天；2026-12-03 由 7 天放寬成 180 天）：再常用也要重登一次；cookie 本身也是這麼久。敏感操作另有近期驗證把關</summary>
+    public int AbsoluteDays { get; set; } = 180;
 
     /// <summary>敏感操作要求最近幾分鐘內輸入過密碼（登入或再驗證，8.2.3）</summary>
     public int RecentAuthMinutes { get; set; } = 5;

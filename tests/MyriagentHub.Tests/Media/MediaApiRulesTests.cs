@@ -10,7 +10,6 @@ public sealed class MediaApiRulesTests
     [Theory]
     [InlineData((int)BlobPutOutcome.Mismatch, null, 400, "mismatch")]
     [InlineData((int)BlobPutOutcome.TooLarge, null, 413, "too_large")]
-    [InlineData((int)BlobPutOutcome.QuotaExceeded, null, 507, "insufficient_storage")]
     [InlineData((int)BlobPutOutcome.DiskLow, null, 507, "insufficient_storage")]
     [InlineData((int)BlobPutOutcome.Rejected, "dlp", 422, "dlp")]
     [InlineData((int)BlobPutOutcome.Rejected, "invalid", 422, "invalid")]
@@ -34,7 +33,6 @@ public sealed class MediaApiRulesTests
     [Theory]
     [InlineData((int)UploadPutKind.Conflict, 409, "conflict")]
     [InlineData((int)UploadPutKind.TooLarge, 413, "too_large")]
-    [InlineData((int)UploadPutKind.PendingFull, 507, "pending_full")]
     public void BeginFailure_對應(int kind, int status, string code) => MediaApiRules.BeginFailure((UploadPutKind)kind).Should().Be((status, code));
 
     [Fact]

@@ -454,7 +454,9 @@ button.cc-conv:hover { background: color-mix(in srgb, var(--tone-auto) 12%, tran
 .hub-status[data-tone="warn"] .hub-status-ic { color: var(--amber); }
 .hub-status[data-tone="bad"] { background: color-mix(in srgb, var(--red) 12%, var(--bg-app)); }
 .hub-status[data-tone="bad"] .hub-status-ic { color: var(--red); }
-.hub-status-retry[hidden] { display: none; }
+.hub-status-retry[hidden], .hub-status-login[hidden], .hub-status-reload[hidden] { display: none; }
+.hub-status-login { gap: 6px; text-decoration: none; }
+.hub-status-login .ic { width: 13px; height: 13px; }
 /* 斷線或還沒收到 init：儀表板只能看（inert 擋住操作） */
 #dashboard[inert] { opacity: .55; }
 /* 瀏覽器版的彈出視窗：第 3 階段只有說明 */

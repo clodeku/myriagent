@@ -7,7 +7,6 @@ public sealed class UploadRulesTests
 {
     private const long Mb = 1024 * 1024;
     private const long Max = 512 * Mb;
-    private const long Pending = 4096 * Mb;
     private const long Now = 1_800_000_000_000;
 
     [Fact]
@@ -63,41 +62,41 @@ public sealed class UploadRulesTests
     [Fact]
     public void Decide_新的()
     {
-        UploadRules.Decide(null, 10 * Mb, Max, 0, Pending, Now).Kind.Should().Be(UploadPutKind.New);
-        UploadRules.Decide(null, Max, Max, 0, Pending, Now).Kind.Should().Be(UploadPutKind.New, "等於上限可以");
-        UploadRules.Decide(null, null, Max, Pending - Max, Pending, Now).Kind.Should().Be(UploadPutKind.New, "沒宣告長度時以上限預留，剛好放得下");
+        UploadRules.Decide(null, 10 * Mb, Max, Now).Kind.Should().Be(UploadPutKind.New);
+        UploadRules.Decide(null, Max, Max, Now).Kind.Should().Be(UploadPutKind.New, "等於上限可以");
+        UploadRules.Decide(null, null, Max, Now).Kind.Should().Be(UploadPutKind.New, "沒宣告長度時讀到上限為止");
     }
 
     [Fact]
     public void Decide_超過上限413()
-        => UploadRules.Decide(null, Max + 1, Max, 0, Pending, Now).Kind.Should().Be(UploadPutKind.TooLarge);
+        => UploadRules.Decide(null, Max + 1, Max, Now).Kind.Should().Be(UploadPutKind.TooLarge);
 
     [Fact]
-    public void Decide_待處理合計超過507()
+    public void Decide_待處理合計不設上限()
     {
-        UploadRules.Decide(null, 2 * Mb, Max, Pending - 2 * Mb, Pending, Now).Kind.Should().Be(UploadPutKind.New);
-        UploadRules.Decide(null, 2 * Mb + 1, Max, Pending - 2 * Mb, Pending, Now).Kind.Should().Be(UploadPutKind.PendingFull);
-        UploadRules.Decide(null, null, Max, Pending - Max + 1, Pending, Now).Kind.Should().Be(UploadPutKind.PendingFull, "沒宣告長度時以上限預留");
+        // 2026-12-03 擁有者決定不設配額：以前待處理合計 4 GB 起回 507 pending_full（附加進對話之後的也要 24 小時才不算）
+        Enum.GetNames<UploadPutKind>().Should().NotContain("PendingFull");
+        typeof(UploadRules).GetMethod(nameof(UploadRules.Decide))!.GetParameters().Select(p => p.Name).Should()
+            .Equal("existing", "declaredLength", "maxUploadBytes", "nowMs");
     }
 
     [Fact]
     public void Decide_同一個id正在上傳409()
-        => UploadRules.Decide(new UploadEntry(Completed: false, null, 10, Now), 10, Max, 10, Pending, Now).Kind.Should().Be(UploadPutKind.Conflict);
+        => UploadRules.Decide(new UploadEntry(Completed: false, null, 10, Now), 10, Max, Now).Kind.Should().Be(UploadPutKind.Conflict);
 
     [Fact]
     public void Decide_已上傳過的id()
     {
         var done = new UploadEntry(Completed: true, "sha", 10, Now - 1000);
-        UploadRules.Decide(done, 10, Max, 10, Pending, Now).Should().Be(new UploadPutDecision(UploadPutKind.Existing, "sha", 10));
-        UploadRules.Decide(done, null, Max, 10, Pending, Now).Should().Be(new UploadPutDecision(UploadPutKind.Existing, "sha", 10), "沒宣告長度時讀完再比");
-        UploadRules.Decide(done, 11, Max, 10, Pending, Now).Kind.Should().Be(UploadPutKind.Conflict, "宣告的大小不同：不必讀就知道內容不同");
-        UploadRules.Decide(done, 10, Max, Pending, Pending, Now).Kind.Should().Be(UploadPutKind.Existing, "重傳不另外佔待處理的額度");
+        UploadRules.Decide(done, 10, Max, Now).Should().Be(new UploadPutDecision(UploadPutKind.Existing, "sha", 10));
+        UploadRules.Decide(done, null, Max, Now).Should().Be(new UploadPutDecision(UploadPutKind.Existing, "sha", 10), "沒宣告長度時讀完再比");
+        UploadRules.Decide(done, 11, Max, Now).Kind.Should().Be(UploadPutKind.Conflict, "宣告的大小不同：不必讀就知道內容不同");
     }
 
     [Fact]
     public void Decide_過期的id當成新的()
     {
         var expired = new UploadEntry(Completed: true, "sha", 10, Now - UploadRules.LifetimeMs);
-        UploadRules.Decide(expired, 11, Max, 0, Pending, Now).Kind.Should().Be(UploadPutKind.New);
+        UploadRules.Decide(expired, 11, Max, Now).Kind.Should().Be(UploadPutKind.New);
     }
 }

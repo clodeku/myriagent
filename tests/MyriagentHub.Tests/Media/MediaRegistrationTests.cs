@@ -76,24 +76,17 @@ public class MediaRegistrationTests
     {
         var o = new MediaOptions();
 
-        o.QuotaBytes.Should().Be(200L * 1024 * 1024 * 1024);
-        o.AlertPercent.Should().Be(80);
-        o.RefusePercent.Should().Be(95);
+        o.StorageDir.Should().BeNull("沒設定時 blob 在資料根");
         o.MinFreeBytes.Should().Be(40L * 1024 * 1024 * 1024);
         o.MaxItemBlobBytes.Should().Be(4L * 1024 * 1024);
         o.MaxThumbBytes.Should().Be(512L * 1024);
-        o.MaxUploadBytes.Should().Be(512L * 1024 * 1024);
-        o.MaxPendingUploadBytes.Should().Be(4L * 1024 * 1024 * 1024);
+        o.MaxUploadBytes.Should().Be(1024L * 1024 * 1024, "2026-12-03 擁有者要求單檔 1 GB");
         o.MaxConcurrentRelays.Should().Be(64);
         MediaOptionsRules.Validate(o).Should().BeNull();
     }
 
     [Theory]
-    [InlineData(nameof(MediaOptions.QuotaBytes))]
-    [InlineData(nameof(MediaOptions.AlertPercent))]
-    [InlineData(nameof(MediaOptions.RefusePercent))]
     [InlineData(nameof(MediaOptions.MinFreeBytes))]
-    [InlineData(nameof(MediaOptions.MaxPendingUploadBytes))]
     [InlineData(nameof(MediaOptions.MaxItemBlobBytes))]
     [InlineData(nameof(MediaOptions.MaxThumbBytes))]
     [InlineData(nameof(MediaOptions.MaxUploadBytes))]
@@ -112,7 +105,32 @@ public class MediaRegistrationTests
     [Fact]
     public void Validate_每個上限都檢查()
         => MediaOptionsRules.Limits(new MediaOptions()).Select(l => l.Name).Should().BeEquivalentTo(
-            typeof(MediaOptions).GetProperties().Select(p => p.Name), "新加的上限也要驗");
+            typeof(MediaOptions).GetProperties().Where(p => p.PropertyType != typeof(string)).Select(p => p.Name), "新加的上限也要驗");
+
+    [Fact]
+    public void 沒有配額的設定()
+    {
+        // 2026-12-03 擁有者決定不設配額：blob 總量與待處理上傳的合計都不擋，只有磁碟可用空間的下限
+        typeof(MediaOptions).GetProperties().Select(p => p.Name).Should().NotContain(["QuotaBytes", "AlertPercent", "RefusePercent", "MaxPendingUploadBytes"]);
+    }
+
+    [Theory]
+    [InlineData(@"E:\MyriagentHub", true)]
+    [InlineData("E:/MyriagentHub", true)]
+    [InlineData(@"E:\", true)]
+    [InlineData("E:", false)]
+    [InlineData("E:x", false)]
+    [InlineData(@"\\server\share\x", false)]
+    [InlineData("relative", false)]
+    [InlineData("", false)]
+    public void Validate_StorageDir要是本機磁碟的完整路徑(string dir, bool ok)
+    {
+        var problem = MediaOptionsRules.Validate(new MediaOptions { StorageDir = dir });
+        if (ok)
+            problem.Should().BeNull();
+        else
+            problem.Should().Contain("Hub:Media:StorageDir");
+    }
 
     [Fact]
     public void Validate_其他規則()
@@ -120,17 +138,13 @@ public class MediaRegistrationTests
         MediaOptionsRules.Validate(null).Should().Contain("Hub:Media");
         MediaOptionsRules.Validate(new MediaOptions { MaxItemBlobBytes = (64L << 20) + 1 }).Should().Contain("MaxItemBlobBytes");
         MediaOptionsRules.Validate(new MediaOptions { MaxItemBlobBytes = 64L << 20 }).Should().BeNull("等於型別上限可以");
-        MediaOptionsRules.Validate(new MediaOptions { MaxUploadBytes = 2L << 30, MaxPendingUploadBytes = 1L << 30 }).Should().Contain("MaxPendingUploadBytes");
-        MediaOptionsRules.Validate(new MediaOptions { AlertPercent = 95, RefusePercent = 95 }).Should().Contain("RefusePercent");
-        MediaOptionsRules.Validate(new MediaOptions { RefusePercent = 101 }).Should().Contain("RefusePercent");
-        MediaOptionsRules.Validate(new MediaOptions { AlertPercent = 1, RefusePercent = 100 }).Should().BeNull();
     }
 
     [Fact]
     public async Task 啟動時不合格_AddHubMedia丟例外()
     {
-        var start = () => HubTestHost.StartAsync(settings: new Dictionary<string, string?> { ["Hub:Media:QuotaBytes"] = "0" });
-        (await start.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*Hub:Media:QuotaBytes*");
+        var start = () => HubTestHost.StartAsync(settings: new Dictionary<string, string?> { ["Hub:Media:MinFreeBytes"] = "0" });
+        (await start.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*Hub:Media:MinFreeBytes*");
 
         await using var ok = await HubTestHost.StartAsync(settings: new Dictionary<string, string?> { ["Hub:Media:MaxUploadBytes"] = "1048576" });
         ok.Services.GetRequiredService<IOptions<HubOptions>>().Value.Media.MaxUploadBytes.Should().Be(1048576, "設定綁得進 Hub:Media");

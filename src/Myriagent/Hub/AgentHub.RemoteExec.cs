@@ -134,7 +134,7 @@ internal static class RemoteExecHubRules
         "`myriagent-remote send <電腦> <對話 ID> -- <訊息>` 把訊息送進那個對話（單向；對方要回覆會用同一個指令送回來）。" +
         "這個對話自己的 ID 在環境變數 MYRIAGENT_AGENT_CONVERSATION。" +
         "在電腦之間傳檔案：`myriagent-remote push <電腦> <這台的檔案或資料夾…> --to <那台的資料夾>`、`myriagent-remote pull <電腦> <那台的檔案或資料夾…> [--to <這台的資料夾>]`" +
-        "（每個檔不超過 512 MB、同名自動改名不覆寫；那台要開「可以操作」，不需要開遠端執行指令）。";
+        "（每個檔不超過 1 GB、同名自動改名不覆寫；那台要開「可以操作」，不需要開遠端執行指令）。";
 
     /// <summary>把 <paramref name="directory"/> 放到 PATH 的最前面（已經在第一個就不重複）</summary>
     public static string PrependPath(string directory, string? path)

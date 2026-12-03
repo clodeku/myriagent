@@ -23,8 +23,8 @@ export const RELOAD_IDLE_MS = 10000;
 export const RELOAD_CHECK_MS = 2000;
 /** 重新載入前最多存幾個輸入框的草稿（D13） */
 export const MAX_RELOAD_DRAFTS = 100;
-/** 網頁上傳的單檔上限（E4 的 512 MB，D32） */
-export const UPLOAD_MAX_BYTES = 512 * MB;
+/** 網頁上傳的單檔上限（E4 的 1 GB，D32；2026-12-03 由 512 MB 改成 1 GB） */
+export const UPLOAD_MAX_BYTES = 1024 * MB;
 /** 相對網址的長度上限（D34） */
 export const MAX_URL_LENGTH = 2048;
 /** 媒體與檔案的相對網址前綴（/m/ 原圖、/t/ 縮圖、/f/ 檔案預覽） */
@@ -1075,11 +1075,11 @@ function sizeText(bytes) {
   return (Math.floor(bytes / (1024 * MB / 10)) / 10) + ' GB';
 }
 
-/** 上傳之前的本機檢查：大小要在 0～512 MB（含）之間（File 或有 size 的物件） */
+/** 上傳之前的本機檢查：大小要在 0～1 GB（含）之間（File 或有 size 的物件） */
 export function uploadCheck(file) {
   const size = file && typeof file === 'object' ? num(file.size) : null;
   if (size === null || size < 0) return { ok: false, reason: '讀不到檔案大小' };
-  if (size > UPLOAD_MAX_BYTES) return { ok: false, reason: '檔案超過 512 MB，不能從網頁上傳' };
+  if (size > UPLOAD_MAX_BYTES) return { ok: false, reason: '檔案超過 1 GB，不能從網頁上傳' };
   return { ok: true, reason: null };
 }
 
@@ -1087,8 +1087,8 @@ export function uploadCheck(file) {
 export function uploadErrorText(status) {
   switch (status) {
     case 409: return '這個檔案的上傳內容和先前不同，請重新附加';
-    case 413: return '檔案超過 512 MB，不能從網頁上傳';
-    case 507: return '伺服器的空間不足或待處理的上傳太多，請稍後再試';
+    case 413: return '檔案超過 1 GB，不能從網頁上傳';
+    case 507: return '伺服器存檔案的磁碟空間不足，請稍後再試';
     case 0: return '網路中斷，上傳沒有完成';
     default: return '上傳失敗（HTTP ' + (num(status) ?? '?') + '）';
   }

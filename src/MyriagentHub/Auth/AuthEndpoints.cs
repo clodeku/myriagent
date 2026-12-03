@@ -258,7 +258,7 @@ internal static class AuthEndpoints
 
     // ───── 共用 ─────
 
-    /// <summary>登入：持久 cookie（7 天內免登入、閒置 12 小時要重登），伺服器端工作階段記下「剛輸入過密碼」</summary>
+    /// <summary>登入：持久 cookie（180 天內免登入、閒置 30 天要重登），伺服器端工作階段記下「剛輸入過密碼」</summary>
     private static Task SignInOwnerAsync(SignInManager<IdentityUser> signIn, IdentityUser owner)
     {
         var properties = new AuthenticationProperties { IsPersistent = true, AllowRefresh = false };

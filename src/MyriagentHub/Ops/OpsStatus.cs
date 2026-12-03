@@ -61,10 +61,8 @@ internal static class HealthRules
             alerts.Add("audit_chain_broken");
         if (a.LoginFailuresLastHour >= a.LoginFailureAlertThreshold)
             alerts.Add("login_failures");
-        // WP4.7 D42：blob 用量到告警門檻；到拒收門檻（或磁碟可用空間低於 blob 的下限）時新的 blob 一律 507，只報較嚴重的那一個
-        if (a.BlobLevel == BlobQuotaLevel.Warn)
-            alerts.Add("blob_quota");
-        else if (a.BlobLevel == BlobQuotaLevel.Refuse)
+        // WP4.7 D42：blob 所在磁碟區的可用空間低於下限時新的 blob 一律 507（2026-12-03 拿掉配額與 blob_quota）
+        if (a.BlobLevel == BlobQuotaLevel.Refuse)
             alerts.Add("blob_refuse");
         return alerts;
     }

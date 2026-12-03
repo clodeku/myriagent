@@ -17,9 +17,6 @@ internal enum UploadPutKind
 
     /// <summary>413：宣告的大小超過單檔上限</summary>
     TooLarge,
-
-    /// <summary>507：待處理的上傳合計會超過上限</summary>
-    PendingFull,
 }
 
 /// <param name="Sha256">Existing 時登記的雜湊</param>
@@ -34,7 +31,8 @@ internal readonly record struct UploadPutDecision(UploadPutKind Kind, string? Sh
 internal readonly record struct UploadEntry(bool Completed, string? Sha256, long Size, long AtMs);
 
 /// <summary>
-/// 瀏覽器上傳的規則（WP4.7 計畫 D21）：一次 PUT、≤512 MB、同一個 id 同一份內容回 200、不同內容 409、待處理合計 ≤4 GB（507）、24 小時過期。
+/// 瀏覽器上傳的規則（WP4.7 計畫 D21）：一次 PUT、≤1 GB、同一個 id 同一份內容回 200、不同內容 409、24 小時過期。
+/// 待處理的合計只回報在 ops/status、不擋（2026-12-03 擁有者決定不設配額：以前合計 4 GB 起回 507，附加進對話之後的也要 24 小時才不算，一天傳幾個影片就滿了）。
 /// 登記存在 <c>blob_refs(sha256, 'upload', '{uploadId}@{unixMs}')</c>，伺服器啟動時從這裡載回記憶體。純函式
 /// </summary>
 internal static class UploadRules
@@ -86,9 +84,9 @@ internal static class UploadRules
 
     /// <summary>
     /// 開始一個 PUT 之前的判斷（在讀本文之前）。<paramref name="existing"/> 是同一個 id 目前的登記（沒有或已過期傳 null 或過期的那筆），
-    /// <paramref name="declaredLength"/> 是 Content-Length（沒帶傳 null，預留時以單檔上限計），<paramref name="pendingBytes"/> 是 <see cref="PendingBytes"/>
+    /// <paramref name="declaredLength"/> 是 Content-Length（沒帶傳 null）
     /// </summary>
-    public static UploadPutDecision Decide(UploadEntry? existing, long? declaredLength, long maxUploadBytes, long pendingBytes, long maxPendingBytes, long nowMs)
+    public static UploadPutDecision Decide(UploadEntry? existing, long? declaredLength, long maxUploadBytes, long nowMs)
     {
         if (declaredLength > maxUploadBytes)
             return new UploadPutDecision(UploadPutKind.TooLarge);
@@ -101,8 +99,6 @@ internal static class UploadRules
                 : new UploadPutDecision(UploadPutKind.Existing, done.Sha256, done.Size);
         }
 
-        return pendingBytes + (declaredLength ?? maxUploadBytes) > maxPendingBytes
-            ? new UploadPutDecision(UploadPutKind.PendingFull)
-            : new UploadPutDecision(UploadPutKind.New);
+        return new UploadPutDecision(UploadPutKind.New);
     }
 }

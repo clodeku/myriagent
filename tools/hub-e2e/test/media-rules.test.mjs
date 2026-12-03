@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
-import { mp4Bytes, parseContentRange, PNG_SIGNATURE, pngImage, pngSize, quotaPlan, seededBytes, statusOf } from '../lib/media-rules.mjs';
+import { mp4Bytes, parseContentRange, PNG_SIGNATURE, pngImage, pngSize, seededBytes, statusOf } from '../lib/media-rules.mjs';
 
 /** PNG 的每個區塊（長度、型別、資料、CRC 對不對） */
 function chunks(buf) {
@@ -70,17 +70,4 @@ test('statusOf_回應的status_主控台的status_of_N_其他是null', () => {
   assert.equal(statusOf({ type: 'error', text: 'Failed to load resource: the server responded with a status of 416 (Range Not Satisfiable)' }), 416);
   assert.equal(statusOf({ type: 'error', text: 'WebSocket connection failed' }), null);
   assert.equal(statusOf(null), null);
-});
-
-test('quotaPlan_補到告警與拒收之間_再傳就超過拒收門檻_調低的配額讓用量是98%', () => {
-  const quota = 16 * 1024 * 1024;
-  const p = quotaPlan({ used: 400_000, quota });
-  assert.equal(p.afterFill, Math.ceil(quota * 0.85));
-  assert.equal(p.fill, p.afterFill - 400_000);
-  assert.ok(p.afterFill * 100 >= quota * 80 && p.afterFill * 100 < quota * 95, '補完是 warn');
-  assert.ok((p.afterFill + p.refused) * 100 >= quota * 95, '再傳 refused 個位元組就到拒收門檻（507）');
-  assert.ok(p.lowered < quota && p.afterFill * 100 >= p.lowered * 95, '調低之後用量已經到拒收門檻（refuse）');
-  assert.throws(() => quotaPlan({ used: Math.ceil(quota * 0.8), quota }), /告警門檻/);
-  assert.throws(() => quotaPlan({ used: 1, quota, target: 96 }), /target/);
-  assert.throws(() => quotaPlan({ used: 1, quota: 0 }), /配額/);
 });

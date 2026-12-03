@@ -169,9 +169,16 @@ function buildHubStatus() {
   const text = h('span', { class: 'hub-status-text' });
   const retry = h('button', { type: 'button', class: 'btn sm hub-status-retry' }, icon('refresh'), h('span', { text: '立即重試' }));
   retry.addEventListener('click', () => retryNow());
-  const el = h('div', { class: 'hub-status', role: 'status', 'aria-live': 'polite' }, icon('info', 'hub-status-ic'), text, retry);
+  // 登入失效：真的連結（傳輸層自己的導向沒有發生時，使用者點得過去）
+  const login = h('a', { href: '/', class: 'btn sm hub-status-login' }, icon('shield'), h('span', { text: '重新登入' }));
+  // 一直連不上：整頁重新載入（主畫面的網頁 app 沒有重新整理鈕，以前只能把 app 滑掉重開）
+  const reload = h('button', { type: 'button', class: 'btn sm ghost hub-status-reload' }, h('span', { text: '重新載入' }));
+  reload.addEventListener('click', () => window.location.reload());
+  const el = h('div', { class: 'hub-status', role: 'status', 'aria-live': 'polite' }, icon('info', 'hub-status-ic'), text, retry, login, reload);
   el.hidden = true;
-  return { el, text, retry };
+  login.hidden = true;
+  reload.hidden = true;
+  return { el, text, retry, login, reload };
 }
 
 /** 連線狀態列（connectionBanner）：已連線而且收到 init 時隱藏；倒數只改文字節點 */
@@ -188,6 +195,8 @@ function renderHubStatus(now = Date.now()) {
   hubStatus.el.dataset.kind = b.kind;
   if (hubStatus.text.textContent !== b.text) hubStatus.text.textContent = b.text;
   hubStatus.retry.hidden = !b.retry;
+  hubStatus.login.hidden = b.login !== true;
+  hubStatus.reload.hidden = b.reload !== true;
 }
 
 /**

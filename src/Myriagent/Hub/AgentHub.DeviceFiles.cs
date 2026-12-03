@@ -622,7 +622,7 @@ internal sealed partial class AgentHub
                                 || u.Size is < 0 or > DeviceTransferRules.MaxPutFileBytes)
             || uploads.Select(u => u.UploadId).Distinct(StringComparer.Ordinal).Count() != uploads.Count)
         {
-            context.Reject(RemoteResultCodes.Invalid, $"上傳的檔案資料不合格（一次 1～{DeviceTransferRules.MaxPutFiles} 個、每個不超過 512 MB）", RemoteGateSteps.Handler);
+            context.Reject(RemoteResultCodes.Invalid, $"上傳的檔案資料不合格（一次 1～{DeviceTransferRules.MaxPutFiles} 個、每個不超過 1 GB）", RemoteGateSteps.Handler);
             return;
         }
 

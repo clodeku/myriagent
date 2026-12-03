@@ -98,19 +98,3 @@ export function statusOf(m) {
   const hit = /status of (\d{3})\b/u.exec(String(m?.text ?? ''));
   return hit ? Number(hit[1]) : null;
 }
-
-/**
- * blob 配額的上傳計畫（BlobQuotaRules：用量 ≥ 配額×告警% 是 warn、≥ 配額×拒收% 是 refuse；新的 blob 存了之後會到拒收門檻就 507）：
- * fill＝補到 target%（要在告警與拒收之間）的位元組；refused＝之後再傳就會超過拒收門檻的位元組（補到 overshoot%）；
- * lowered＝重啟時調低的配額（用量剛好是它的 98%，已經到拒收門檻）。用量已經到告警門檻、或百分比的順序不對時丟例外
- */
-export function quotaPlan({ used, quota, alertPercent = 80, refusePercent = 95, target = 85, overshoot = 97 }) {
-  if (![used, quota].every((v) => Number.isSafeInteger(v) && v >= 0) || quota === 0) throw new Error('用量與配額要是非負整數、配額大於 0');
-  if (!(alertPercent < target && target < refusePercent && refusePercent < overshoot && overshoot <= 100)) throw new Error('要 告警% < target% < 拒收% < overshoot% ≤ 100');
-  if (used * 100 >= quota * alertPercent) throw new Error(`用量（${used}）已經到告警門檻（配額 ${quota} 的 ${alertPercent}%）`);
-  const fill = Math.ceil((quota * target) / 100) - used;
-  const afterFill = used + fill;
-  const refused = Math.ceil((quota * overshoot) / 100) - afterFill;
-  const lowered = Math.floor((afterFill * 100) / 98);
-  return { fill, afterFill, refused, lowered, warnAt: Math.ceil((quota * alertPercent) / 100), refuseAt: Math.ceil((quota * refusePercent) / 100) };
-}

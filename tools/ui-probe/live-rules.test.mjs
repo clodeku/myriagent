@@ -892,9 +892,9 @@ test('filterFolder與folderCounts_照folderKeyOf_副本只在全部', () => {
 
 // ───── 上傳、晶片、檔案預覽 ─────
 
-test('uploadCheck_512MB邊界', () => {
-  assert.deepEqual(L.uploadCheck({ size: 536870912 }), { ok: true, reason: null });
-  assert.deepEqual(L.uploadCheck({ size: 536870913 }), { ok: false, reason: '檔案超過 512 MB，不能從網頁上傳' });
+test('uploadCheck_1GB邊界', () => {
+  assert.deepEqual(L.uploadCheck({ size: 1073741824 }), { ok: true, reason: null });
+  assert.deepEqual(L.uploadCheck({ size: 1073741825 }), { ok: false, reason: '檔案超過 1 GB，不能從網頁上傳' });
   assert.equal(L.uploadCheck({ size: 0 }).ok, true);
   assert.equal(L.uploadCheck({ size: -1 }).ok, false);
   assert.equal(L.uploadCheck({}).reason, '讀不到檔案大小');
@@ -903,8 +903,8 @@ test('uploadCheck_512MB邊界', () => {
 
 test('uploadErrorText_409_413_507_0與其他', () => {
   assert.equal(L.uploadErrorText(409), '這個檔案的上傳內容和先前不同，請重新附加');
-  assert.equal(L.uploadErrorText(413), '檔案超過 512 MB，不能從網頁上傳');
-  assert.equal(L.uploadErrorText(507), '伺服器的空間不足或待處理的上傳太多，請稍後再試');
+  assert.equal(L.uploadErrorText(413), '檔案超過 1 GB，不能從網頁上傳');
+  assert.equal(L.uploadErrorText(507), '伺服器存檔案的磁碟空間不足，請稍後再試');
   assert.equal(L.uploadErrorText(0), '網路中斷，上傳沒有完成');
   assert.equal(L.uploadErrorText(500), '上傳失敗（HTTP 500）');
   assert.equal(L.uploadErrorText(undefined), '上傳失敗（HTTP ?）');
@@ -934,9 +934,9 @@ test('fileRefView_有error一律固定文字_url不是相對網址當錯誤', ()
 
 test('uploadBatch_太大的不收_超過每則20個的不收', () => {
   const f = (name, size) => ({ name, size });
-  const r = L.uploadBatch([f('a', 1), f('big', 536870913), f('b', 2)], 0);
+  const r = L.uploadBatch([f('a', 1), f('big', 1073741825), f('b', 2)], 0);
   assert.deepEqual(r.accept.map((x) => x.name), ['a', 'b']);
-  assert.deepEqual(r.tooLarge.map((x) => [x.file.name, x.reason]), [['big', '檔案超過 512 MB，不能從網頁上傳']]);
+  assert.deepEqual(r.tooLarge.map((x) => [x.file.name, x.reason]), [['big', '檔案超過 1 GB，不能從網頁上傳']]);
   assert.equal(r.overLimit, 0);
   const many = Array.from({ length: 5 }, (_, i) => f('m' + i, 1));
   const r2 = L.uploadBatch(many, 17);
@@ -976,8 +976,8 @@ test('uploadResult_201與200用伺服器回的雜湊_其他回錯誤文字', () 
   assert.deepEqual(L.uploadResult(201, { uploadId: id, sha256: sha, size: 10 }, id, 'a.png'), { ok: true, entry: { uploadId: id, name: 'a.png', size: 10, sha256: sha } });
   assert.deepEqual(L.uploadResult(200, { uploadId: id, sha256: sha, size: 0 }, id, 'a.png').entry.size, 0);
   assert.deepEqual(L.uploadResult(409, { error: 'conflict' }, id, 'a.png'), { ok: false, error: '這個檔案的上傳內容和先前不同，請重新附加' });
-  assert.equal(L.uploadResult(413, null, id, 'a').error, '檔案超過 512 MB，不能從網頁上傳');
-  assert.equal(L.uploadResult(507, null, id, 'a').error, '伺服器的空間不足或待處理的上傳太多，請稍後再試');
+  assert.equal(L.uploadResult(413, null, id, 'a').error, '檔案超過 1 GB，不能從網頁上傳');
+  assert.equal(L.uploadResult(507, null, id, 'a').error, '伺服器存檔案的磁碟空間不足，請稍後再試');
   assert.equal(L.uploadResult(0, null, id, 'a').error, '網路中斷，上傳沒有完成');
   assert.equal(L.uploadResult(503, null, id, 'a').error, '上傳失敗（HTTP 503）');
   const bad = '伺服器的回應不正確，上傳沒有完成';

@@ -4439,23 +4439,23 @@ async function runUploadErrors() {
   await dismiss('空間不足.txt');
   const adds0 = hub.cmds('addUploaded').length;
   check('hubUpload409', !!e409.chip && e409.chip.sub === '這個檔案的上傳內容和先前不同，請重新附加' && e409.chip.x && e409.puts === 1 && !!gone409 && adds0 === 0, { e409, gone: !!gone409, adds: adds0 });
-  check('hubUpload413', !!e413.chip && e413.chip.sub === '檔案超過 512 MB，不能從網頁上傳' && e413.chip.x && e413.puts === 1, e413);
+  check('hubUpload413', !!e413.chip && e413.chip.sub === '檔案超過 1 GB，不能從網頁上傳' && e413.chip.x && e413.puts === 1, e413);
   // 同一批一個 507、一個成功：失敗的留著說明，成功的照樣送 addUploaded（只有它）
   api.uploads({ statusFor: (uid, n) => (n === 0 ? 507 : null) });
   await chooseFiles(app, id, [fileOf('甲.txt', '甲的內容'), fileOf('乙.txt', '乙的內容')]);
   const mixed = await untilChips(app, id, (x) => x.chips.length === 2 && x.chips.some((c) => c.state === 'error') && x.chips.some((c) => c.state === 'attached'), 5000);
   const madd = hub.cmds('addUploaded').slice(adds0);
   const okChip = mixed ? mixed.chips.find((c) => c.state === 'attached') : null;
-  check('hubUpload507', !!e507.chip && e507.chip.sub === '伺服器的空間不足或待處理的上傳太多，請稍後再試' && e507.chip.x && e507.puts === 1
+  check('hubUpload507', !!e507.chip && e507.chip.sub === '伺服器存檔案的磁碟空間不足，請稍後再試' && e507.chip.x && e507.puts === 1
     && !!mixed && madd.length === 1 && madd[0].cmd.uploads.length === 1 && !!okChip && madd[0].cmd.uploads[0].name === okChip.name
-    && mixed.chips.find((c) => c.state === 'error').sub === '伺服器的空間不足或待處理的上傳太多，請稍後再試',
+    && mixed.chips.find((c) => c.state === 'error').sub === '伺服器存檔案的磁碟空間不足，請稍後再試',
   { e507, mixed: mixed && mixed.chips, addUploaded: madd.map((a) => a.cmd.uploads) });
-  // 超過 512 MB：本機就擋（沒有發出 PUT、沒有 addUploaded），晶片說明原因
+  // 超過 1 GB：本機就擋（沒有發出 PUT、沒有 addUploaded），晶片說明原因
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'myriagent-upload-'));
   const big = path.join(dir, '太大的影片.mp4');
   try {
     const fd = fs.openSync(big, 'w');
-    fs.ftruncateSync(fd, 512 * 1024 * 1024 + 1);
+    fs.ftruncateSync(fd, 1024 * 1024 * 1024 + 1);
     fs.closeSync(fd);
     api.uploads();
     const n0 = uploadReqs(api).length;
@@ -4464,7 +4464,7 @@ async function runUploadErrors() {
     const s = await untilChips(app, id, (x) => x.chips.some((c) => c.name === '太大的影片.mp4'), 4000);
     await sleep(500);
     const chip = s ? s.chips.find((c) => c.name === '太大的影片.mp4') : null;
-    check('hubUploadTooLargeLocal', !!chip && chip.state === 'error' && chip.sub === '檔案超過 512 MB，不能從網頁上傳' && uploadReqs(api).length === n0 && hub.cmds('addUploaded').length === a0,
+    check('hubUploadTooLargeLocal', !!chip && chip.state === 'error' && chip.sub === '檔案超過 1 GB，不能從網頁上傳' && uploadReqs(api).length === n0 && hub.cmds('addUploaded').length === a0,
       { chip, puts: uploadReqs(api).length - n0, adds: hub.cmds('addUploaded').length - a0 });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -5326,7 +5326,7 @@ async function screensAt(vp, results) {
   app.api.uploads({ status: 507 });
   await chooseFiles(app, LF.CONV.idle, [fileOf('空間不足時的檔案.txt', '507')]);
   const uerr = await untilChips(app, LF.CONV.idle, (s) => s.chips.some((c) => c.state === 'error'), 4000);
-  await snap('upload-error', !!uerr && uerr.chips.find((c) => c.state === 'error').sub === '伺服器的空間不足或待處理的上傳太多，請稍後再試', uerr);
+  await snap('upload-error', !!uerr && uerr.chips.find((c) => c.state === 'error').sub === '伺服器存檔案的磁碟空間不足，請稍後再試', uerr);
   serveListFiles(hub);
   await page.click(convSel(LF.CONV.idle) + ' .ch-folder');
   await page.waitForSelector('.menu');

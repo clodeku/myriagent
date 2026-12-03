@@ -17,7 +17,7 @@ internal static class AuthServiceCollectionExtensions
 
     /// <summary>
     /// 認證與授權（8.2、設計 14.4）：Identity 10（Version3 結構）、單一擁有者帳號 admin 以密碼登入（PBKDF2，Identity 預設的雜湊）、
-    /// 伺服器端工作階段（__Host- cookie、SameSite=Strict、閒置 12 小時／絕對 7 天）、裝置權杖（只收 Authorization 標頭）、
+    /// 伺服器端工作階段（__Host- cookie、SameSite=Strict、閒置 30 天／絕對 180 天）、裝置權杖（只收 Authorization 標頭）、
     /// 所有端點預設要求認證（FallbackPolicy），匿名的只有允許清單上的端點。
     /// </summary>
     public static IServiceCollection AddHubAuth(this IServiceCollection services, HubOptions options, HubPaths paths)

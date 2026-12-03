@@ -8,7 +8,7 @@ using MyriagentHub.Tests.TestSupport;
 namespace MyriagentHub.Tests.Media;
 
 /// <summary>
-/// 瀏覽器上傳（WP4.7 計畫 E4；D13、D21）：真的 Kestrel、擁有者 cookie＋本站 Origin＋CSRF、≤512 MB、同 id 同內容 200、不同內容 409、
+/// 瀏覽器上傳（WP4.7 計畫 E4；D13、D21）：真的 Kestrel、擁有者 cookie＋本站 Origin＋CSRF、≤1 GB、同 id 同內容 200、不同內容 409、
 /// 待處理合計 507，以及給 WP4.5 的上傳檢查 TryVerify
 /// </summary>
 public sealed class UploadEndpointsTests
@@ -102,12 +102,12 @@ public sealed class UploadEndpointsTests
     }
 
     [Fact]
-    public async Task E4_宣告513MB回413不讀本文()
+    public async Task E4_宣告超過1GB回413不讀本文()
     {
         await using var host = await MediaHost.StartAsync();
         using var owner = await host.OwnerAsync();
 
-        using var response = await owner.SendAsync(MediaHost.Unread(MediaHost.Owner(HttpMethod.Put, Path + "huge"), 513L * Mb));
+        using var response = await owner.SendAsync(MediaHost.Unread(MediaHost.Owner(HttpMethod.Put, Path + "huge"), 1024L * Mb + 1));
 
         response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
         (await MediaHost.ErrorAsync(response)).Should().Be("too_large");
@@ -115,31 +115,28 @@ public sealed class UploadEndpointsTests
     }
 
     [Fact]
-    public async Task E4_待處理合計超過上限回507()
+    public async Task E4_待處理合計不設上限()
     {
+        // 2026-12-03 擁有者決定不設配額：以前待處理合計 4 GB 起回 507 pending_full，一天傳幾個影片就再也傳不上去
         await using var host = await MediaHost.StartAsync(new Dictionary<string, string?>
         {
             ["Hub:Media:MaxUploadBytes"] = (2 * Mb).ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["Hub:Media:MaxPendingUploadBytes"] = (3 * Mb).ToString(System.Globalization.CultureInfo.InvariantCulture),
         });
         using var owner = await host.OwnerAsync();
-        using (var first = await owner.SendAsync(MediaHost.Owner(HttpMethod.Put, Path + "a", MediaHost.Bytes(MediaBytes.Random(2 * Mb, seed: 3)))))
-            first.StatusCode.Should().Be(HttpStatusCode.Created);
-
-        using (var full = await owner.SendAsync(MediaHost.Unread(MediaHost.Owner(HttpMethod.Put, Path + "b"), 2 * Mb)))
+        for (var i = 0; i < 3; i++)
         {
-            full.StatusCode.Should().Be(HttpStatusCode.InsufficientStorage, "2 MB＋2 MB 超過 3 MB：讀本文之前就回");
-            (await MediaHost.ErrorAsync(full)).Should().Be("pending_full");
+            using var put = await owner.SendAsync(MediaHost.Owner(HttpMethod.Put, Path + "p" + i, MediaHost.Bytes(MediaBytes.Random(2 * Mb, seed: 3 + i))));
+            put.StatusCode.Should().Be(HttpStatusCode.Created, "舊的設定鍵 MaxPendingUploadBytes 留在設定檔裡也不再有作用");
         }
 
-        using (var fits = await owner.SendAsync(MediaHost.Owner(HttpMethod.Put, Path + "c", MediaHost.Bytes(MediaBytes.Random(Mb, seed: 4)))))
-            fits.StatusCode.Should().Be(HttpStatusCode.Created, "2 MB＋1 MB 剛好 3 MB");
+        host.Services.GetRequiredService<UploadRegistry>().PendingBytes.Should().Be(6 * Mb, "合計照樣回報在 ops/status");
         using (var tooLarge = await owner.SendAsync(MediaHost.Unread(MediaHost.Owner(HttpMethod.Put, Path + "d"), 2 * Mb + 1)))
             tooLarge.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge, "單檔上限照設定");
     }
 
     [Fact]
-    public async Task E4_blob配額或磁碟下限回507_登記收回()
+    public async Task E4_磁碟下限回507_登記收回()
     {
         await using var host = await MediaHost.StartAsync(freeBytes: 39L << 30);
         using var owner = await host.OwnerAsync();

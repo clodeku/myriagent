@@ -123,8 +123,8 @@ internal sealed partial class AgentHub
 /// <summary>桌面遠端操作的附件規則（sync-protocol 14.7、web-protocol 的 peerUpload）</summary>
 internal static class PeerUploadRules
 {
-    /// <summary>同瀏覽器 E4 的單檔上限</summary>
-    public const long MaxUploadBytes = 512L * 1024 * 1024;
+    /// <summary>同瀏覽器 E4 的單檔上限（1 GB；2026-12-03 由 512 MB 改）</summary>
+    public const long MaxUploadBytes = 1024L * 1024 * 1024;
 
     /// <summary>不能上傳（不是副本、桌面遠端操作不能用、同一個 id 已經在上傳）：同伺服器的 503 unavailable</summary>
     public static readonly PeerUploadResult Unavailable = new(503, """{"error":"unavailable"}""");
@@ -143,7 +143,7 @@ internal static class PeerUploadRules
 
     /// <summary>
     /// 來源合不合格（在 UI 執行緒，碰檔案系統的只有本機磁碟上的路徑）：有路徑時要是本機磁碟（不認 UNC，檢查存在就會對外送 SMB 雜湊）、
-    /// 存在、≤512 MB；沒有路徑時要有 <c>data:</c> 開頭的 dataUrl。合格回 null
+    /// 存在、≤1 GB；沒有路徑時要有 <c>data:</c> 開頭的 dataUrl。合格回 null
     /// </summary>
     public static PeerUploadResult? CheckSource(string? path, string? dataUrl)
     {

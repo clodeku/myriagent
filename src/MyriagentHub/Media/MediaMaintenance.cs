@@ -117,7 +117,9 @@ internal sealed class MediaMaintenance(
     {
         var now = time.GetUtcNow();
         var deleted = 0;
-        foreach (var file in new DirectoryInfo(paths.TmpDir).EnumerateFiles())
+        // blob 的暫存檔在 StorageDir 時另在那裡（縮圖的一直在資料根的 tmp）
+        var dirs = string.Equals(paths.BlobTmpDir, paths.TmpDir, StringComparison.OrdinalIgnoreCase) ? [paths.TmpDir] : new[] { paths.TmpDir, paths.BlobTmpDir };
+        foreach (var file in dirs.Where(Directory.Exists).SelectMany(d => new DirectoryInfo(d).EnumerateFiles()))
         {
             if (!MediaMaintenanceRules.TmpExpired(file.Name, file.LastWriteTimeUtc, now))
                 continue;

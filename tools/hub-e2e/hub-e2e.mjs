@@ -216,7 +216,7 @@ try {
   const sessionsAtLogin = await listSessions(pageA);
   const preexisting = sessionsAtLogin.filter((s) => !s.current).map((s) => s.id);
   step('以預設密碼登入', login.ok === true && afterLogin === 'account' && meA.name === OWNER && meA.session?.recentAuth === true && factUser === OWNER
-    && cookieA?.httpOnly === true && cookieA?.secure === true && cookieA?.sameSite === 'Strict' && cookieA?.path === '/' && persistentDays > 6.9 && persistentDays < 7.01
+    && cookieA?.httpOnly === true && cookieA?.secure === true && cookieA?.sameSite === 'Strict' && cookieA?.path === '/' && persistentDays > 179.9 && persistentDays < 180.01
     && sessionsAtLogin.filter((s) => s.current).length === 1 && (external || preexisting.length === 0),
     `登入${login.ok ? '成功' : '失敗：' + login.message}、畫面 ${afterLogin}、me().name ${meA.name}、近期驗證 ${meA.session?.recentAuth}、頁面顯示帳號 ${factUser}；`
       + `cookie ${cookieA?.name ?? '（沒有）'} HttpOnly ${cookieA?.httpOnly}、Secure ${cookieA?.secure}、SameSite ${cookieA?.sameSite}、${persistentDays?.toFixed(2) ?? '—'} 天後到期；`

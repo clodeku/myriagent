@@ -234,7 +234,7 @@ public sealed class BrowserShutdownTests
         {
             await monitor.Awaiting(m => m.SweepAsync()).Should().ThrowAsync<SqliteException>("這段期間巡檢讀不到工作階段");
             // 閒置到期：巡檢一恢復就會中斷；讀取失敗的那幾輪不做判斷
-            host.Clock.Advance(TimeSpan.FromHours(12) + TimeSpan.FromMinutes(1));
+            host.Clock.Advance(TimeSpan.FromDays(30) + TimeSpan.FromMinutes(1));
             await Task.Delay(TimeSpan.FromMilliseconds(2500));
             monitor.ExecuteTask!.IsCompleted.Should().BeFalse("巡檢的迴圈沒有結束");
             host.App.Lifetime.ApplicationStopping.IsCancellationRequested.Should().BeFalse("主機沒有停止");

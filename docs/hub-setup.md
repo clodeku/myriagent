@@ -200,12 +200,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\hub\Install-HubDesk.ps
     "HttpsPort": 443,
     "Acme": { "Enabled": true, "Directory": "https://acme-v02.api.letsencrypt.org/directory", "Email": "" },
     "Backup": { "DailyAt": "03:30", "MinFreeBytes": 42949672960 },
-    "Media": { "QuotaBytes": 214748364800, "MinFreeBytes": 42949672960 }
+    "Media": { "MinFreeBytes": 42949672960 },
+    "Session": { "IdleHours": 720, "AbsoluteDays": 180 }
   }
 }
 ```
 
-磁碟比較小的話，可以調低 `Backup:MinFreeBytes` 與 `Media:MinFreeBytes`（單位是位元組；預設 40 GB），以及附件的總配額 `Media:QuotaBytes`（預設 200 GB）。
+磁碟比較小的話，可以調低 `Backup:MinFreeBytes` 與 `Media:MinFreeBytes`（單位是位元組；預設 40 GB）。附件（blob）沒有總量的配額，唯一的把關是它所在磁碟區的可用空間下限；網頁上傳的單檔上限是 1 GB（`Media:MaxUploadBytes`）。
+
+系統磁碟不夠大時，可以把附件放到另一個本機磁碟：`Media:StorageDir` 設成那個磁碟上的資料夾（例 `"StorageDir": "E:\\MyriagentHub"`），附件就放在它底下的 `blobs\`、收到一半的暫存檔在 `tmp\`。資料夾要先建好，並讓服務帳戶（`NT SERVICE\MyriagentHub`）能修改；已經有附件時，停止服務、把資料根的 `blobs\` 整個複製過去、再加設定並啟動。
+
+擁有者登入之後閒置 30 天、或登入滿 180 天要重新登入（`Session:IdleHours` 預設 720、`Session:AbsoluteDays` 預設 180）；想縮短就在這裡改小。已登入的瀏覽器可以在帳號頁逐一撤銷。
 
 ## 9. 安全模型
 

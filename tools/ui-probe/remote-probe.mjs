@@ -169,6 +169,8 @@ async function serveHub(route, o, api, seen) {
     if (p === '/healthz') return route.fulfill({ status: 200, headers: { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' }, body: JSON.stringify({ status: 'ok', build: 'probe00' }) });
   }
   if (p.startsWith('/hubs/')) return route.fulfill({ status: 404, headers: { 'Cache-Control': 'no-store' }, body: '' }); // negotiate：skipNegotiation 時不該有
+  // 導向登入頁「沒有發生」：204 的回應讓瀏覽器留在原本的頁面（o.loginStuck 是 { on } 的物件，執行中可以改）
+  if (p === '/' && o.loginStuck && o.loginStuck.on) return route.fulfill({ status: 204, headers: { 'Cache-Control': 'no-store' }, body: '' });
   if (p === '/') return route.fulfill({ status: 200, headers: { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store', 'Content-Security-Policy': HUB_CSP }, body: AUTH_PAGE });
   if (p === '/transport-hub.js') return fileResponse(route, path.join(WWWROOT, 'transport-hub.js'));
   if (p === '/probe-early-sub.js' && o.earlySub) return route.fulfill({ status: 200, headers: { 'Content-Type': MIME['.js'], 'Cache-Control': 'no-store' }, body: EARLY_SUB[o.earlySub] });
@@ -733,6 +735,79 @@ async function runHubVisibility() {
   const ms = live ? Date.now() - t0 : null;
   check('hubVisibilityRetry', !!st && !!live && ms < 1500 && st.retryAt - t0 > 1500 && app.api.count('/api/v1/auth/me') === n0 + 1,
     { status: st, reconnectMs: ms, waitLeftMs: st ? st.retryAt - t0 : null, hiddenTriggered: n0 !== app.api.count('/api/v1/auth/me') - 1 });
+  await closePage(app);
+}
+
+/**
+ * 登入失效而導向登入頁沒有發生（2026-12-03 手機的主畫面 app：停在「重新連線中」、只能把 app 滑掉重開）：
+ * 狀態列改成「登入已失效」與到 / 的連結；這一頁還在的話自己隔一陣子重新檢查、頁面回到前景時也檢查；別處登入之後照常連上
+ */
+async function runHubSignedOutStuck() {
+  const loginStuck = { on: true };
+  const app = await openHub('hub-signed-out', { loginStuck, vp: { w: 390, h: 844 }, hasTouch: true });
+  app.expect((m) => /Failed to load resource/.test(m.text) && /status of 401/.test(m.text) && /\/api\/v1\/auth\/me/.test(m.url), '登入失效：auth/me 401（刻意）');
+  await waitLive(app);
+  const bannerOf = () => app.page.evaluate(() => {
+    const bar = document.querySelector('.hub-status');
+    const vis = (el) => !!el && !el.hidden && el.getClientRects().length > 0;
+    const login = bar && bar.querySelector('.hub-status-login');
+    return { path: location.pathname, kind: bar && !bar.hidden ? bar.dataset.kind : null, text: bar && !bar.hidden ? bar.querySelector('.hub-status-text').textContent : null,
+      login: vis(login), href: login ? login.getAttribute('href') : null, retry: vis(bar && bar.querySelector('.hub-status-retry')), reload: vis(bar && bar.querySelector('.hub-status-reload')) };
+  });
+  const rootHits = () => app.seen.filter((x) => x === '/').length;
+  app.api.set('/api/v1/auth/me', { status: 401, body: { error: 'unauthorized' } });
+  const n0 = app.api.count('/api/v1/auth/me');
+  const t0 = Date.now();
+  app.hub.drop();
+  const stuck = await until(async () => { const b = await bannerOf(); return b.kind === 'signedOut' ? b : null; }, 4000, 50);
+  const st1 = await tstatus(app.page);
+  const hits1 = rootHits();
+  check('hubSignedOutBanner', !!stuck && stuck.path === '/app/' && stuck.text === '登入已失效，請重新登入' && stuck.login && stuck.href === '/' && !stuck.retry && !stuck.reload
+    && hits1 >= 1 && st1 && st1.state === 'offline' && st1.reason === 'signedOut',
+    { banner: stuck, status: st1, navigationsToRoot: hits1, ms: Date.now() - t0 });
+  await shot(app.page, 'hub-signed-out-390');
+  // 自己重新檢查（第一次約 8 秒後）：還是 401 → 再導向一次
+  const again = await until(() => (app.api.count('/api/v1/auth/me') >= n0 + 2 && rootHits() > hits1 ? { at: Date.now() } : null), 12000, 100);
+  const afterMs = again ? again.at - t0 : null;
+  check('hubSignedOutRecheck', !!again && afterMs >= 6500 && afterMs <= 11000, { recheckAfterMs: afterMs, authMe: app.api.count('/api/v1/auth/me') - n0, navigationsToRoot: rootHits() });
+  // 在別處登入了（auth/me 200）：頁面回到前景時馬上檢查、照常連上
+  app.api.set('/api/v1/auth/me', { status: 200, body: { name: 'admin' } });
+  await app.page.evaluate(() => { window.__probeHidden = true; document.dispatchEvent(new Event('visibilitychange')); });
+  await sleep(150);
+  const t1 = Date.now();
+  await app.page.evaluate(() => { window.__probeHidden = false; document.dispatchEvent(new Event('visibilitychange')); });
+  const live = await waitLive(app, 4000);
+  check('hubSignedOutRecovers', !!live && Date.now() - t1 < 3000 && app.hub.connections.length === 2, { ms: Date.now() - t1, connections: app.hub.connections.length, bar: live && live.bar });
+  await closePage(app);
+}
+
+/**
+ * 頁面回到前景時連線已經死了卻沒有 close 事件（手機凍結頁面之後）：藏起來 5 秒以上再回來時送 ClientState 確認，
+ * 8 秒沒有回應就關掉重連——不必等程式庫 30 秒的逾時
+ */
+async function runHubResumeProbe() {
+  const app = await openHub('hub-resume-probe');
+  await waitLive(app);
+  const first = app.hub.connections[0];
+  // 活著的連線：回來時確認一次（多一則 ClientState）、不重連
+  await app.page.evaluate(() => { window.__probeHidden = true; document.dispatchEvent(new Event('visibilitychange')); });
+  await sleep(5300);
+  const cs0 = app.hub.frames.filter((f) => f.dir === 'in' && f.conn === first.id && f.obj && f.obj.target === 'ClientState').length;
+  await app.page.evaluate(() => { window.__probeHidden = false; document.dispatchEvent(new Event('visibilitychange')); });
+  await sleep(9500);
+  const cs1 = app.hub.frames.filter((f) => f.dir === 'in' && f.conn === first.id && f.obj && f.obj.target === 'ClientState').length;
+  const aliveOk = first.open && app.hub.connections.length === 1 && cs1 > cs0;
+  // 死掉的連線：伺服器不再回任何東西
+  await app.page.evaluate(() => { window.__probeHidden = true; document.dispatchEvent(new Event('visibilitychange')); });
+  app.hub.mute(first);
+  await sleep(5300);
+  const t0 = Date.now();
+  await app.page.evaluate(() => { window.__probeHidden = false; document.dispatchEvent(new Event('visibilitychange')); });
+  const second = await until(() => (app.hub.connections.length >= 2 ? app.hub.connections[1] : null), 14000, 50);
+  const reconnectMs = second ? second.openedAt - t0 : null;
+  const live = await waitLive(app, 6000);
+  check('hubResumeProbe', aliveOk && reconnectMs !== null && reconnectMs >= 7000 && reconnectMs <= 12500 && !!live,
+    { aliveKept: aliveOk, clientStatesOnResume: cs1 - cs0, reconnectAfterVisibleMs: reconnectMs, live: !!live, connections: app.hub.connections.length });
   await closePage(app);
 }
 
@@ -2470,6 +2545,8 @@ const SCENARIOS = [
   { checks: ['hubServerDownBackoff'], run: runHubServerDown },
   { checks: ['hubOfflineEvents'], run: runHubOffline },
   { checks: ['hubVisibilityRetry'], run: runHubVisibility },
+  { checks: ['hubSignedOutBanner', 'hubSignedOutRecheck', 'hubSignedOutRecovers'], run: runHubSignedOutStuck },
+  { checks: ['hubResumeProbe'], run: runHubResumeProbe },
   { checks: ['hubInitWatchdog'], run: runHubWatchdog },
   { checks: ['hubPopoutConversation', 'hubPopoutLayoutNotStored'], run: runHubPopout },
   { checks: ['hubRateLimitedRetry', 'hubRateLimitedGiveUp', 'hubCmdUlid'], run: runHubCommands },

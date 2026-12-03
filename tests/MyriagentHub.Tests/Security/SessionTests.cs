@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MyriagentHub.Tests.Security;
 
-/// <summary>SEC-04：cookie 旗標；伺服器端工作階段閒置 12 小時、絕對 7 天、撤銷即生效；每次登入換 key；登出刪列</summary>
+/// <summary>SEC-04：cookie 旗標；伺服器端工作階段閒置 30 天、絕對 180 天（2026-12-03 由 12 小時、7 天放寬）、撤銷即生效；每次登入換 key；登出刪列</summary>
 public sealed class SessionTests
 {
     [Fact]
@@ -21,7 +21,7 @@ public sealed class SessionTests
         var parts = setCookie.Split(';').Select(p => p.Trim().ToLowerInvariant()).ToList();
         parts.Should().Contain("secure").And.Contain("httponly").And.Contain("samesite=strict").And.Contain("path=/");
         parts.Should().NotContain(p => p.StartsWith("domain=", StringComparison.Ordinal));
-        parts.Should().Contain(p => p.StartsWith("expires=", StringComparison.Ordinal), "持久 cookie：7 天內免登入");
+        parts.Should().Contain(p => p.StartsWith("expires=", StringComparison.Ordinal), "持久 cookie：180 天內免登入");
 
         // 其他 Identity cookie（如果有）也一樣
         foreach (var other in client.Cookies.SetCookieHeaders.Where(h => h.StartsWith("__Host-myriagenthub-", StringComparison.Ordinal)))
@@ -48,35 +48,37 @@ public sealed class SessionTests
     }
 
     [Fact]
-    public async Task 閒置12小時後失效_持續使用則延長()
+    public async Task 閒置30天後失效_持續使用則延長()
     {
         await using var owner = await OwnerHost.StartAsync();
         using var client = owner.Host.CreateClient();
         using (var login = await OwnerFlows.LoginAsync(client))
             login.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        owner.Host.Clock.Advance(TimeSpan.FromHours(11));
-        (await StatusAsync(client)).Should().Be(HttpStatusCode.OK, "11 小時內有使用");
-        owner.Host.Clock.Advance(TimeSpan.FromHours(11));
-        (await StatusAsync(client)).Should().Be(HttpStatusCode.OK, "上次使用後 11 小時，閒置期限已滑動延長");
-        owner.Host.Clock.Advance(TimeSpan.FromHours(12) + TimeSpan.FromMinutes(1));
-        (await StatusAsync(client)).Should().Be(HttpStatusCode.Unauthorized, "閒置超過 12 小時");
+        owner.Host.Clock.Advance(TimeSpan.FromHours(13));
+        (await StatusAsync(client)).Should().Be(HttpStatusCode.OK, "13 小時沒用（放寬之前的 12 小時已過）");
+        owner.Host.Clock.Advance(TimeSpan.FromDays(29));
+        (await StatusAsync(client)).Should().Be(HttpStatusCode.OK, "29 天內有使用");
+        owner.Host.Clock.Advance(TimeSpan.FromDays(29));
+        (await StatusAsync(client)).Should().Be(HttpStatusCode.OK, "上次使用後 29 天，閒置期限已滑動延長");
+        owner.Host.Clock.Advance(TimeSpan.FromDays(30) + TimeSpan.FromMinutes(1));
+        (await StatusAsync(client)).Should().Be(HttpStatusCode.Unauthorized, "閒置超過 30 天");
     }
 
     [Fact]
-    public async Task 絕對期限7天_持續使用也要重新登入()
+    public async Task 絕對期限180天_持續使用也要重新登入()
     {
         await using var owner = await OwnerHost.StartAsync();
         using var client = owner.Host.CreateClient();
         using (var login = await OwnerFlows.LoginAsync(client))
             login.StatusCode.Should().Be(HttpStatusCode.OK);
-        for (var hour = 6; hour < 7 * 24; hour += 6)
+        for (var day = 5; day < 180; day += 5)
         {
-            owner.Host.Clock.Advance(TimeSpan.FromHours(6));
-            (await StatusAsync(client)).Should().Be(HttpStatusCode.OK, $"第 {hour} 小時，每 6 小時用一次");
+            owner.Host.Clock.Advance(TimeSpan.FromDays(5));
+            (await StatusAsync(client)).Should().Be(HttpStatusCode.OK, $"第 {day} 天，每 5 天用一次");
         }
-        owner.Host.Clock.Advance(TimeSpan.FromHours(6) + TimeSpan.FromMinutes(1));
-        (await StatusAsync(client)).Should().Be(HttpStatusCode.Unauthorized, "滿 7 天");
+        owner.Host.Clock.Advance(TimeSpan.FromDays(5) + TimeSpan.FromMinutes(1));
+        (await StatusAsync(client)).Should().Be(HttpStatusCode.Unauthorized, "滿 180 天");
     }
 
     [Fact]

@@ -1,26 +1,28 @@
-// FF6 媒體與檔案（多裝置、離線、配額；WP4.9 步 16，計畫塊 13）：OFFICE 一個對話，網頁送出一則，那一輪回一張 PNG、一段「看起來像 MP4」的影片
-// 與一則超過 128 KB 的回覆（夾具在工作資料夾的 media\，不在任何資料根裡）。伺服器以 Development 的參數把 blob 配額調低（Hub:Media:QuotaBytes）。
+// FF6 媒體與檔案（多裝置、離線、磁碟下限；WP4.9 步 16，計畫塊 13）：OFFICE 一個對話，網頁送出一則，那一輪回一張 PNG、一段「看起來像 MP4」的影片
+// 與一則超過 128 KB 的回覆（夾具在工作資料夾的 media\，不在任何資料根裡）。伺服器以 Development 的參數把磁碟下限調低（Hub:Media:MinFreeBytes）。
 // 斷言：/m/ 的圖片 200、內容等於原檔（SHA-256）、CSP 是 MediaCsp；影片 Range 206（Content-Range 與內容對得上）與超出檔尾的 416；/t/ 回 PNG 縮圖
 // （電腦上傳的縮圖 blob，E8）；超過 128 KB 的項目走 blob（blob_refs 的 item）、網頁顯示得出來（結尾還在）；OFFICE 離線（暫停同步）後 /m/ 的圖片回縮圖
-// （X-Myriagent-Fallback: thumb、no-store）、影片回 503、對話照樣讀得到（P47:1265）；範圍外的路徑（listFiles、fileFetch）被拒（policy）並寫進 OFFICE 的
-// 遠端紀錄；上傳補到告警門檻 → blob_quota；再傳會超過拒收門檻 → 507；以更低的配額重啟同一個資料根 → blob_refuse、任何上傳 507，事件與對話照收
-// （P47:1266、:1268）。上傳的 SHA-256 與 SEC-23 由 remote-control.mjs 第 11 段守。
+// （X-Myriagent-Fallback: thumb、no-store）、影片回 503、對話照樣讀得到（P47:1265）；範圍外的路徑（listFiles、fileFetch）不給內容（policy，或只回「不在對話的資料夾裡」）並寫進 OFFICE 的
+// 遠端紀錄；沒有配額（2026-12-03）：上傳兩個 8 MiB 都 201、level ok；以比可用空間還大的磁碟下限重啟同一個資料根 → blob_refuse、任何上傳 507，
+// 事件與對話照收（P47:1266、:1268）。上傳的 SHA-256 與 SEC-23 由 remote-control.mjs 第 11 段守。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { appLayout, openApp, waitFor } from '../lib/harness.mjs';
 import { countBy } from '../lib/flow-rules.mjs';
-import { MEDIA_CSP, mp4Bytes, parseContentRange, pngImage, quotaPlan, statusOf } from '../lib/media-rules.mjs';
+import { MEDIA_CSP, mp4Bytes, parseContentRange, pngImage, statusOf } from '../lib/media-rules.mjs';
 import {
   ffSnapshot, ffWaitResult, flowRecorder, opsStatus, pageGet, pageUpload, rawClose, rawCmd, rawConnect, rawMark, rawWait, trackHubFrames,
 } from '../lib/flow-page.mjs';
 import { tstatus, waitLive } from '../../ui-probe/hub-page.mjs';
 import { control, deviceStatus, localCommand, newConversation, pageCleanStep, serverConversation, waitSnapshots } from './common.mjs';
 
-/** 調低的 blob 配額（16 MiB）與磁碟下限（1 MiB：配額的判斷不受開發機的可用空間影響） */
-const QUOTA = 16 * 1024 * 1024;
+/** 調低的磁碟下限（1 MiB：判斷不受開發機的可用空間影響）；重啟時改成 1 EiB（比任何磁碟的可用空間都大＝refuse） */
 const MIN_FREE = 1024 * 1024;
-const mediaArgs = (quota) => [`--Hub:Media:QuotaBytes=${quota}`, `--Hub:Media:MinFreeBytes=${MIN_FREE}`];
+const NO_ROOM = 2 ** 60;
+const mediaArgs = (minFree) => [`--Hub:Media:MinFreeBytes=${minFree}`];
+/** 以前 16 MiB 配額時會被擋的上傳量（兩個 8 MiB） */
+const BIG_UPLOAD = 8 * 1024 * 1024;
 
 /** 影片夾具的大小 */
 const VIDEO_BYTES = 1024 * 1024;
@@ -34,11 +36,11 @@ const PLACEHOLDERS = ['內容太大，暫時無法在瀏覽器顯示', '這一�
 const convSel = (id) => '.conv[data-conv="' + id + '"]';
 const taSel = (id) => convSel(id) + ' textarea.cinput';
 
-/** startEnv 的選項：預設的兩台；頁面記錄器；調低的 blob 配額 */
+/** startEnv 的選項：預設的兩台；頁面記錄器；調低的磁碟下限 */
 export const env = {
   initOpts: { lightMessages: true },
   initScripts: [{ fn: flowRecorder }],
-  hubArgs: mediaArgs(QUOTA),
+  hubArgs: mediaArgs(MIN_FREE),
 };
 
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
@@ -86,8 +88,8 @@ async function rawResult(app, cmd) {
 async function quotaState(app) {
   const s = await opsStatus(app);
   const b = s.json?.blobs ?? null;
-  return { status: s.status, bytes: b?.bytes ?? null, quotaBytes: b?.quotaBytes ?? null, level: b?.level ?? null, count: b?.count ?? null,
-    alerts: (s.json?.alerts ?? []).filter((a) => a === 'blob_quota' || a === 'blob_refuse') };
+  return { status: s.status, bytes: b?.bytes ?? null, freeBytes: b?.freeBytes ?? null, quotaBytes: b?.quotaBytes ?? null, level: b?.level ?? null,
+    count: b?.count ?? null, alerts: (s.json?.alerts ?? []).filter((a) => a === 'blob_quota' || a === 'blob_refuse') };
 }
 
 export async function run(env) {
@@ -96,16 +98,16 @@ export async function run(env) {
   const nonce = crypto.randomBytes(4).toString('hex');
   const tail = `長回覆的最後一行 ${nonce}`;
 
-  // 預期的錯誤：故意的 416、到配額的 507；OFFICE 離線期間的媒體（影片 503）；重啟伺服器的停機期間（連線失敗、重連）
+  // 預期的錯誤：故意的 416、磁碟下限的 507；OFFICE 離線期間的媒體（影片 503）；重啟伺服器的停機期間（連線失敗、重連）
   const windows = { offline: null, downtime: null };
   const inWindow = (w, at) => !!w && typeof at === 'number' && at >= w[0] && at <= (w[1] ?? Number.POSITIVE_INFINITY);
   env.expected.push((m) => {
     const status = statusOf(m);
     const p = m.path ?? '';
     if (p.startsWith('/m/') && status === 416) return 'FF6：故意要超出檔尾的 Range（416）';
-    if (p.startsWith('/api/v1/uploads/') && status === 507) return 'FF6：blob 用量會到拒收門檻的上傳（507）';
+    if (p.startsWith('/api/v1/uploads/') && status === 507) return 'FF6：磁碟可用空間低於下限的上傳（507）';
     if ((p.startsWith('/m/') || p.startsWith('/t/')) && inWindow(windows.offline, m.at)) return 'FF6：OFFICE 離線期間的媒體（影片 503）';
-    if (inWindow(windows.downtime, m.at)) return 'FF6：以較低的配額重啟伺服器的停機期間（連線失敗、重連）';
+    if (inWindow(windows.downtime, m.at)) return 'FF6：以較高的磁碟下限重啟伺服器的停機期間（連線失敗、重連）';
     return null;
   });
 
@@ -124,9 +126,10 @@ export async function run(env) {
   const ready = P.live && (await waitSnapshots(P, [conv]));
   const raw = await rawConnect(P);
   const before = { remote: ((await control(office, 'remoteAudit', { limit: 1 })).rows ?? [])[0]?.seq ?? 0, quota: await quotaState(P) };
-  env.step('FF6：頁面開著 OFFICE 的對話；伺服器的 blob 配額調低', !!ready && raw.ok && before.quota.quotaBytes === QUOTA,
+  env.step('FF6：頁面開著 OFFICE 的對話；伺服器沒有 blob 配額', !!ready && raw.ok && before.quota.quotaBytes === null && before.quota.level === 'ok'
+    && Number.isSafeInteger(before.quota.freeBytes),
     `P ${P.live ? '連上' : '沒連上'}、快照${ready ? '收到' : '沒收到'}、原始連線${raw.ok ? '連上' : `沒連上：${raw.error}`}；夾具 PNG ${png.length} 位元組、影片 ${mp4.length} 位元組；`
-      + `ops/status 的 blobs：配額 ${before.quota.quotaBytes ?? '—'}（Hub:Media:QuotaBytes=${QUOTA}）、用量 ${before.quota.bytes ?? '—'}、等級 ${before.quota.level ?? '—'}`,
+      + `ops/status 的 blobs：配額 ${before.quota.quotaBytes ?? '沒有'}、可用 ${before.quota.freeBytes ?? '—'}、用量 ${before.quota.bytes ?? '—'}、等級 ${before.quota.level ?? '—'}`,
     { conv, quota: before.quota, png: { bytes: png.length, sha256: sha256(png) }, mp4: { bytes: mp4.length, sha256: sha256(mp4) } });
   if (!ready || !raw.ok) throw new Error('頁面沒有開著 OFFICE 的對話');
 
@@ -219,52 +222,57 @@ export async function run(env) {
       + `恢復同步後 OFFICE ${resumed ? '回到 Live' : '60 秒內沒有回到 Live'}`,
     { pause, fallback: fallback && { status: fallback.status, headers: fallback.headers, size: fallback.size }, video: videoOffline && { status: videoOffline.status, headers: videoOffline.headers }, readable });
 
-  // 6. 範圍外的路徑：listFiles、fileFetch 被拒（policy）並寫進 OFFICE 的遠端紀錄（UNC 不測：檢查存在就會對外送 SMB 雜湊）
+  // 6. 範圍外的路徑（UNC 不測：檢查存在就會對外送 SMB 雜湊）：listFiles 與對話資料夾裡 app 自己的檔被拒（policy）；fileFetch 對話範圍以外的檔
+  // 不讀內容，回只帶「這個檔案不在對話的資料夾裡」的 fileRef（2026-11-25 起：網頁給擁有者「用檔案傳輸下載」，指令本身是 done）；都寫進 OFFICE 的遠端紀錄
+  const OUTSIDE = '這個檔案不在對話的資料夾裡';
   const workspace = path.join(office.data, 'conversations', conv, 'workspace');
   const winIni = path.join(process.env.SystemRoot || path.win32.resolve('C:/Windows'), 'win.ini');
   const probes = [
-    { label: 'listFiles 系統資料夾', cmd: { cmd: 'listFiles', conversationId: conv, requestId: 'ff6-l1', path: path.dirname(winIni) } },
-    { label: 'fileFetch win.ini', cmd: { cmd: 'fileFetch', conversationId: conv, requestId: 'ff6-f1', path: winIni } },
-    { label: 'fileFetch 這台的 device.json（資料根）', cmd: { cmd: 'fileFetch', conversationId: conv, requestId: 'ff6-f2', path: path.join(office.data, 'sync', 'device.json') } },
-    { label: 'fileFetch 工作資料夾上一層（..）的 items.json', cmd: { cmd: 'fileFetch', conversationId: conv, requestId: 'ff6-f3', path: workspace + path.sep + '..' + path.sep + 'items.json' } },
+    { label: 'listFiles 系統資料夾', want: 'rejected/policy', cmd: { cmd: 'listFiles', conversationId: conv, requestId: 'ff6-l1', path: path.dirname(winIni) } },
+    { label: 'fileFetch win.ini', want: 'outside', cmd: { cmd: 'fileFetch', conversationId: conv, requestId: 'ff6-f1', path: winIni } },
+    { label: 'fileFetch 這台的 device.json（資料根）', want: 'outside', cmd: { cmd: 'fileFetch', conversationId: conv, requestId: 'ff6-f2', path: path.join(office.data, 'sync', 'device.json') } },
+    { label: 'fileFetch 工作資料夾上一層（..）的 items.json', want: 'rejected/policy', cmd: { cmd: 'fileFetch', conversationId: conv, requestId: 'ff6-f3', path: workspace + path.sep + '..' + path.sep + 'items.json' } },
   ];
   const rejected = [];
-  for (const p of probes) rejected.push({ label: p.label, ...(await rawResult(P, p.cmd)) });
+  for (const p of probes) {
+    const r = await rawResult(P, p.cmd);
+    // 範圍以外的：fileRef 只有說明、沒有網址（內容沒有離開那台）
+    const ref = p.want === 'outside' ? (await rawWait(P, { type: 'fileRef', requestId: p.cmd.requestId }, { ms: 5000 }))?.m ?? null : null;
+    const got = r.state === 'rejected' ? `rejected/${r.code}` : r.state === 'done' && ref && ref.error === OUTSIDE && !ref.url ? 'outside' : `${r.state ?? '沒有結果'}${ref ? `（fileRef：${ref.error ?? '有內容'}）` : ''}`;
+    rejected.push({ label: p.label, want: p.want, got, ...r });
+  }
   const audit = await waitFor(async () => {
     const r = await control(office, 'remoteAudit', { limit: 50 });
     const rows = (r.rows ?? []).filter((x) => x.seq > before.remote && (x.cmd === 'listFiles' || x.cmd === 'fileFetch'));
     return rows.length >= probes.length ? rows : null;
   }, 15000, 300);
-  const auditOk = !!audit && audit.length === probes.length && audit.every((r) => r.state === 'rejected' && r.code === 'policy');
-  outcome.files = { results: rejected.map((r) => `${r.state}/${r.code}`), audit: audit ? audit.map((r) => `${r.cmd}:${r.state}/${r.code}`).sort() : null };
-  env.step('FF6：範圍外的路徑被拒（policy）並寫進 OFFICE 的遠端紀錄', rejected.every((r) => r.state === 'rejected' && r.code === 'policy') && auditOk,
-    rejected.map((r) => `${r.label}：${r.state ?? '沒有結果'}${r.code ? `／${r.code}` : ''}`).join('；')
+  const wantAudit = probes.map((p) => `${p.cmd.cmd}:${p.want === 'outside' ? 'done/null' : p.want}`).sort();
+  const gotAudit = audit ? audit.map((r) => `${r.cmd}:${r.state}/${r.code}`).sort() : null;
+  const auditOk = !!gotAudit && JSON.stringify(gotAudit) === JSON.stringify(wantAudit);
+  outcome.files = { results: rejected.map((r) => r.got), audit: gotAudit };
+  env.step('FF6：範圍外的路徑不給內容（policy 或「不在對話的資料夾裡」）並寫進 OFFICE 的遠端紀錄', rejected.every((r) => r.got === r.want) && auditOk,
+    rejected.map((r) => `${r.label}：${r.got}`).join('；')
       + `；OFFICE 的遠端紀錄 ${audit?.length ?? 0} 列（${audit ? JSON.stringify(countBy(audit.map((r) => ({ k: `${r.cmd} ${r.state}/${r.code}` })), 'k')) : '—'}）`,
     { rejected, audit: audit?.map((r) => ({ cmd: r.cmd, state: r.state, code: r.code, step: r.step, tier: r.tier })) ?? null });
 
-  // 7. blob 配額：補到告警門檻（blob_quota）→ 再傳會超過拒收門檻（507）→ 以更低的配額重啟（blob_refuse、任何上傳 507）→ 事件與對話照收
+  // 7. 沒有配額（2026-12-03）：以前 16 MiB 配額時會 507 的兩個 8 MiB 都收 → 以比可用空間還大的磁碟下限重啟（blob_refuse、任何上傳 507）→ 事件與對話照收
   const q0 = await quotaState(P);
-  const plan = quotaPlan({ used: q0.bytes, quota: q0.quotaBytes });
-  const fill = await pageUpload(P, `ff6-fill-${nonce}`, plan.fill, 1);
-  const q1 = await quotaState(P);
-  const over = await pageUpload(P, `ff6-over-${nonce}`, plan.refused, 2);
+  const fill = await pageUpload(P, `ff6-fill-${nonce}`, BIG_UPLOAD, 1);
+  const over = await pageUpload(P, `ff6-over-${nonce}`, BIG_UPLOAD, 2);
   const q2 = await quotaState(P);
-  const warnOk = fill.status === 201 && q1.level === 'warn' && q1.alerts.includes('blob_quota') && over.status === 507 && over.json?.error === 'insufficient_storage'
-    && q2.bytes === q1.bytes && q2.level === 'warn';
-  outcome.quotaWarn = { fill: fill.status, level: q1.level, alerts: q1.alerts, over: over.status, error: over.json?.error ?? null, unchanged: q2.bytes === q1.bytes };
-  env.step('FF6：上傳補到告警門檻 → blob_quota；再傳會超過拒收門檻 → 507', warnOk,
-    `用量 ${q0.bytes}／配額 ${q0.quotaBytes}（${q0.level}）；補 ${plan.fill} 位元組：${fill.status}、用量 ${q1.bytes}（${q1.level}、告警 ${q1.alerts.join('、') || '沒有'}）；`
-      + `再傳 ${plan.refused} 位元組（會到 ${Math.round(((q1.bytes + plan.refused) * 100) / q1.quotaBytes)}%）：${over.status} ${over.json?.error ?? ''}、用量${q2.bytes === q1.bytes ? '沒變' : `變成 ${q2.bytes}`}`,
-    { plan, q0, q1, q2, fill: { status: fill.status, json: fill.json }, over: { status: over.status, json: over.json } });
+  const noQuotaOk = fill.status === 201 && over.status === 201 && q2.level === 'ok' && q2.alerts.length === 0 && q2.bytes >= q0.bytes + 2 * BIG_UPLOAD;
+  outcome.noQuota = { fill: fill.status, over: over.status, level: q2.level, alerts: q2.alerts, grew: q2.bytes - q0.bytes };
+  env.step('FF6：沒有配額 → 兩個 8 MiB 的上傳都收、level 是 ok', noQuotaOk,
+    `用量 ${q0.bytes}（${q0.level}）；上傳 ${BIG_UPLOAD} 位元組兩次：${fill.status}、${over.status}；用量 ${q2.bytes}（${q2.level}、告警 ${q2.alerts.join('、') || '沒有'}）`,
+    { q0, q2, fill: { status: fill.status, json: fill.json }, over: { status: over.status, json: over.json } });
 
-  // 以更低的配額（現在的用量是它的 98%）重啟同一個資料根：用量從 blobs 表載入
+  // 以比可用空間還大的磁碟下限重啟同一個資料根：用量從 blobs 表載入
   await rawClose(P);
   const snapBefore = (await ffSnapshot(P, conv))?.t ?? 0;
-  const lowered = Math.floor((q2.bytes * 100) / 98);
   windows.downtime = [Date.now(), null];
   const stop = await env.hub.stop();
   const offline = await waitFor(async () => ((await tstatus(P))?.state !== 'online' ? true : null), 20000, 200);
-  await env.hub.restart({ extraArgs: mediaArgs(lowered) });
+  await env.hub.restart({ extraArgs: mediaArgs(NO_ROOM) });
   const live = await waitLive(P, 60000);
   const devicesLive = await waitFor(async () => {
     for (const d of env.devices.values()) if ((await deviceStatus(d, 10000))?.state !== 'Live') return null;
@@ -275,29 +283,29 @@ export async function run(env) {
   const q3 = await quotaState(P);
   const after = await pageUpload(P, `ff6-after-${nonce}`, 4096, 3);
   outcome.restart = { stopForced: stop.forced, pageOffline: !!offline, pageLive: !!live, devicesLive: !!devicesLive };
-  outcome.quotaRefuse = { quotaLowered: q3.quotaBytes === lowered, level: q3.level, alerts: q3.alerts, upload: after.status, error: after.json?.error ?? null };
-  env.step('FF6：以更低的配額重啟 → blob_refuse、任何上傳 507（P47:1266、:1268）',
-    !stop.forced && !!live && !!devicesLive && raw2.ok && q3.quotaBytes === lowered && q3.bytes === q2.bytes && q3.level === 'refuse' && q3.alerts.includes('blob_refuse')
+  outcome.diskRefuse = { level: q3.level, alerts: q3.alerts, upload: after.status, error: after.json?.error ?? null };
+  env.step('FF6：磁碟可用空間低於下限 → blob_refuse、任何上傳 507（P47:1266、:1268）',
+    !stop.forced && !!live && !!devicesLive && raw2.ok && q3.bytes === q2.bytes && q3.level === 'refuse' && q3.alerts.includes('blob_refuse')
       && after.status === 507 && after.json?.error === 'insufficient_storage',
-    `admin stop ${stop.forced ? '逾時（強制結束）' : `結束碼 ${stop.adminCode}`}、頁面${offline ? '看到斷線' : '沒看到斷線'}；以 Hub:Media:QuotaBytes=${lowered} 重啟：頁面${live ? '重新連上' : '60 秒內沒有連上'}、兩台假裝置${devicesLive ? '都回到 Live' : '沒有都回到 Live'}；`
-      + `ops/status 的 blobs：配額 ${q3.quotaBytes}、用量 ${q3.bytes}（${q3.bytes === q2.bytes ? '照 blobs 表載入' : '和重啟前不同'}）、等級 ${q3.level}、告警 ${q3.alerts.join('、') || '沒有'}；`
+    `admin stop ${stop.forced ? '逾時（強制結束）' : `結束碼 ${stop.adminCode}`}、頁面${offline ? '看到斷線' : '沒看到斷線'}；以 Hub:Media:MinFreeBytes=${NO_ROOM} 重啟：頁面${live ? '重新連上' : '60 秒內沒有連上'}、兩台假裝置${devicesLive ? '都回到 Live' : '沒有都回到 Live'}；`
+      + `ops/status 的 blobs：用量 ${q3.bytes}（${q3.bytes === q2.bytes ? '照 blobs 表載入' : '和重啟前不同'}）、等級 ${q3.level}、告警 ${q3.alerts.join('、') || '沒有'}；`
       + `再傳 4096 位元組：${after.status} ${after.json?.error ?? ''}`,
     { stop, q3, after: { status: after.status, json: after.json } });
 
   // 事件與對話照收：網頁再送一則，那一輪的回覆到了、伺服器的項目增加
-  await control(office, 'nextRemoteTurn', { turn: { steps: [{ text: `配額滿了也照收 ${nonce}` }], outcome: 'completed' } });
+  await control(office, 'nextRemoteTurn', { turn: { steps: [{ text: `磁碟滿了也照收 ${nonce}` }], outcome: 'completed' } });
   const srvBefore = await serverConversation(env, conv);
   // 重新連上之後網頁照版面再 open 一次（新的 conversation 快照）才打字
   const snapBack = await waitFor(async () => (((await ffSnapshot(P, conv))?.t ?? 0) > snapBefore ? true : null), 20000, 200);
-  const send2 = snapBack ? await typeSend(P, conv, 'FF6 配額滿了還能聊天嗎') : null;
+  const send2 = snapBack ? await typeSend(P, conv, 'FF6 磁碟滿了還能聊天嗎') : null;
   const send2Res = send2 ? await ffWaitResult(P, send2.commandId, 20000) : null;
   const grown = await waitFor(async () => {
     const c = await serverConversation(env, conv);
     return c && srvBefore && c.items >= srvBefore.items + 2 ? c : null;
   }, 30000, 500);
-  const replied = raw2.ok ? await waitFor(async () => ((await openItems(P, conv)) ?? []).some((i) => textOf(i).includes(`配額滿了也照收 ${nonce}`)) || null, 30000, 1000) : null;
+  const replied = raw2.ok ? await waitFor(async () => ((await openItems(P, conv)) ?? []).some((i) => textOf(i).includes(`磁碟滿了也照收 ${nonce}`)) || null, 30000, 1000) : null;
   outcome.stillChats = { send: send2Res?.state ?? null, serverGrew: !!grown, replied: !!replied };
-  env.step('FF6：配額到拒收門檻時事件與對話照收', send2Res?.state === 'done' && !!grown && !!replied,
+  env.step('FF6：磁碟到下限時事件與對話照收', send2Res?.state === 'done' && !!grown && !!replied,
     `送出 ${send2 ? send2Res?.state ?? '沒有結果' : '沒送'}；伺服器的項目 ${srvBefore?.items ?? '—'} → ${grown?.items ?? '沒有增加'}；回覆${replied ? '到了' : '沒到'}`, { send: send2, result: send2Res });
   await rawClose(P);
 

@@ -43,7 +43,7 @@ internal static class CliFileRules
             {
                 var info = new FileInfo(path);
                 if (info.Length > DeviceTransferRules.MaxPutFileBytes)
-                    return (null, $"「{path}」超過 512 MB，不能經伺服器傳送（請先壓縮或分割）");
+                    return (null, $"「{path}」超過 1 GB，不能經伺服器傳送（請先壓縮或分割）");
                 files.Add(new CliPushFile(info.FullName, info.Name, string.Empty, info.Length));
             }
             else if (Directory.Exists(path))
@@ -53,7 +53,7 @@ internal static class CliFileRules
                 foreach (var info in root.EnumerateFiles("*", options))
                 {
                     if (info.Length > DeviceTransferRules.MaxPutFileBytes)
-                        return (null, $"「{info.FullName}」超過 512 MB，不能經伺服器傳送（請先壓縮或分割）");
+                        return (null, $"「{info.FullName}」超過 1 GB，不能經伺服器傳送（請先壓縮或分割）");
                     var relative = Path.GetRelativePath(root.FullName, info.DirectoryName ?? root.FullName);
                     var sub = relative == "." ? root.Name : root.Name + "\\" + relative.Replace('/', '\\');
                     files.Add(new CliPushFile(info.FullName, info.Name, sub, info.Length));

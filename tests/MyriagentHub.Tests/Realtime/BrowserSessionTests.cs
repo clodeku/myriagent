@@ -189,7 +189,9 @@ public sealed class BrowserSessionTests
         var monitor = host.Services.GetRequiredService<BrowserSessionMonitor>();
         var connection = Connections(host).Snapshot().Single();
         (await monitor.SweepAsync()).Should().Be(0, "還沒到期");
-        host.Clock.Advance(TimeSpan.FromHours(12) + TimeSpan.FromMinutes(1));
+        host.Clock.Advance(TimeSpan.FromDays(29));
+        (await monitor.SweepAsync()).Should().Be(0, "閒置 29 天：還沒到 30 天");
+        host.Clock.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(1));
         (await monitor.SweepAsync()).Should().Be(1);
         await ClosedWithinAsync(owner.Hub, TimeSpan.FromSeconds(5));
         connection.AbortReason.Should().Be(BrowserSessionMonitor.ExpiredReason);
@@ -205,17 +207,17 @@ public sealed class BrowserSessionTests
         var monitor = host.Services.GetRequiredService<BrowserSessionMonitor>();
         var before = (await sessions.FindAsync(sid))!;
 
-        host.Clock.Advance(TimeSpan.FromHours(11));
+        host.Clock.Advance(TimeSpan.FromDays(29));
         (await owner.Hub.CmdAsync(new { cmd = "layout" }))["accepted"]!.Value<bool>().Should().BeTrue();
         (await monitor.SweepAsync()).Should().Be(0);
         var after = (await sessions.FindAsync(sid))!;
         after.IdleExpiresAt.Should().BeGreaterThan(before.IdleExpiresAt);
-        after.IdleExpiresAt.Should().Be(host.Clock.NowMs + TimeSpan.FromHours(12).Ticks / TimeSpan.TicksPerMillisecond);
+        after.IdleExpiresAt.Should().Be(host.Clock.NowMs + TimeSpan.FromDays(30).Ticks / TimeSpan.TicksPerMillisecond);
         after.LastSeenAt.Should().Be(host.Clock.NowMs);
         after.IpLast.Should().Be("198.51.100.37");
 
-        host.Clock.Advance(TimeSpan.FromHours(2));
-        (await monitor.SweepAsync()).Should().Be(0, "登入後 13 小時，但 2 小時前有活動");
+        host.Clock.Advance(TimeSpan.FromDays(2));
+        (await monitor.SweepAsync()).Should().Be(0, "登入後 31 天，但 2 天前有活動");
         owner.Hub.Connection.State.Should().Be(HubConnectionState.Connected);
         owner.Hub.Closed.IsCompleted.Should().BeFalse();
     }
@@ -242,19 +244,19 @@ public sealed class BrowserSessionTests
         await using var owner = await LoginAndConnectAsync(host);
         var monitor = host.Services.GetRequiredService<BrowserSessionMonitor>();
         var elapsed = TimeSpan.Zero;
-        var absolute = TimeSpan.FromDays(7);
+        var absolute = TimeSpan.FromDays(180);
         while (true)
         {
-            host.Clock.Advance(TimeSpan.FromHours(11));
-            elapsed += TimeSpan.FromHours(11);
+            host.Clock.Advance(TimeSpan.FromDays(29));
+            elapsed += TimeSpan.FromDays(29);
             (await owner.Hub.CmdAsync(new { cmd = "layout" }))["accepted"]!.Value<bool>().Should().BeTrue();
             var aborted = await monitor.SweepAsync();
             if (elapsed < absolute)
             {
-                aborted.Should().Be(0, $"登入後 {elapsed.TotalHours} 小時、一直有活動");
+                aborted.Should().Be(0, $"登入後 {elapsed.TotalDays} 天、一直有活動");
                 continue;
             }
-            aborted.Should().Be(1, "超過 7 天的絕對期限，活動也不能延長");
+            aborted.Should().Be(1, "超過 180 天的絕對期限，活動也不能延長");
             break;
         }
         await ClosedWithinAsync(owner.Hub, TimeSpan.FromSeconds(5));

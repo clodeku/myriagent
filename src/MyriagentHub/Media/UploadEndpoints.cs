@@ -13,7 +13,7 @@ namespace MyriagentHub.Media;
 /// 上傳的檔只成為附件、永不執行，所以不做文字 DLP、不解壓。
 /// <list type="bullet">
 /// <item>新的 201、同一個 id 同一份內容 200（重傳冪等，讀完本文比對雜湊、不再存一份）、不同內容 409，都回 <c>{uploadId, sha256, size}</c> 或 <c>{error}</c>。</item>
-/// <item>宣告的大小超過上限 413、待處理合計超過上限 507 <c>pending_full</c>（都在讀本文之前）；blob 配額或磁碟下限 507 <c>insufficient_storage</c>。</item>
+/// <item>宣告的大小超過上限 413（讀本文之前）；blob 所在磁碟區低於可用空間的下限 507 <c>insufficient_storage</c>。</item>
 /// <item>上傳 id 照 <see cref="UploadIdRules"/>（和遠端指令的 <c>uploads</c> 同一份），不合格 400 <c>invalid</c>。</item>
 /// </list>
 /// </summary>

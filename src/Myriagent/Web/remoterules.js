@@ -399,7 +399,8 @@ export function syncDot(sync) {
 /**
  * 狀態列：null＝隱藏（已連線而且這條連線收到過 init）。conn 是 null（還沒開始連）→「連線中…」；
  * online 但還沒 init →「載入中…」；斷線依 reason 給文字與倒數（retryAt 減現在、無條件進位到秒）。
- * 回傳 { kind, text, tone, retry, retryAt }；retry＝顯示「立即重試」
+ * 回傳 { kind, text, tone, retry, retryAt }；retry＝顯示「立即重試」。登入失效（reason 是 signedOut：傳輸層正在導向登入頁，導向沒發生時這一列一直在）
+ * 另帶 login:true（顯示「重新登入」的連結）；連不上伺服器（退避已到最長）另帶 reload:true（顯示「重新載入」：主畫面的網頁 app 沒有重新整理鈕）
  */
 export function connectionBanner(conn, hubInit, nowMs) {
   if (!isObj(conn)) return { kind: 'connecting', text: '連線中…', tone: 'info', retry: false, retryAt: null };
@@ -410,12 +411,13 @@ export function connectionBanner(conn, hubInit, nowMs) {
   const now = num(nowMs);
   const secs = retryAt !== null && now !== null ? Math.max(0, Math.ceil((retryAt - now) / 1000)) : null;
   const after = secs ? `（${secs} 秒後重試）` : '';
+  if (conn.reason === 'signedOut') return { kind: 'signedOut', text: '登入已失效，請重新登入', tone: 'warn', retry: false, retryAt: null, login: true };
   if (conn.reason === 'tooManyConnections') {
     return { kind: 'tooMany', text: `這個瀏覽器開了太多分頁（每個登入最多 8 個），關掉一些後會自動重新連線${after}`, tone: 'warn', retry: true, retryAt };
   }
   if (conn.state === 'offline') {
     if (conn.reason === 'offline') return { kind: 'offline', text: '離線：網路中斷', tone: 'warn', retry: false, retryAt };
-    return { kind: 'server', text: `連不上伺服器${after}`, tone: 'bad', retry: true, retryAt };
+    return { kind: 'server', text: `連不上伺服器${after}`, tone: 'bad', retry: true, retryAt, reload: true };
   }
   return { kind: 'reconnecting', text: `重新連線中…${after}`, tone: 'warn', retry: true, retryAt };
 }

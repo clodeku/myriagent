@@ -20,8 +20,8 @@ namespace Myriagent.Sync;
 /// </summary>
 internal sealed class ReplicaMediaSource : IReplicaMediaSource, IPeerUploader, IPeerFileSource, IDisposable
 {
-    /// <summary>上傳一個檔最多等多久（512 MB 在慢速上傳也要送得完）</summary>
-    public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(60);
+    /// <summary>上傳一個檔最多等多久（1 GB 在慢速上傳也要送得完）</summary>
+    public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(120);
 
     /// <summary>上傳回應的本文最多讀多少（JSON 只有 id、雜湊與大小）</summary>
     private const int MaxUploadReplyBytes = 64 * 1024;

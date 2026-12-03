@@ -62,6 +62,10 @@ internal static class HubApplication
         DrainRules.ValidateDeployDrainMaxSeconds(options.Deploy.DrainMaxSeconds);
         if (AppReleaseRules.ValidateSettings(options.Releases) is { } releaseSettingsError)
             throw new InvalidOperationException(releaseSettingsError);
+        // blob 放的資料夾（Hub:Media:StorageDir）在資料根的設定檔裡，讀完設定才定得下來；建資料夾之前先驗（AddHubMedia 會再驗一次）
+        if (MediaOptionsRules.Validate(options.Media) is { } mediaSettingsError)
+            throw new InvalidOperationException(mediaSettingsError);
+        paths = paths.WithStorage(options.Media.StorageDir);
         paths.EnsureCreated();
 
         builder.Services.AddWindowsService(o => o.ServiceName = "MyriagentHub");

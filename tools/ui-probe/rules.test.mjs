@@ -425,6 +425,15 @@ test('connectionBanner_每個情境', () => {
   const srv = b({ state: 'offline', reason: 'server', retryAt: NOW + 29001 }, true);
   assert.deepEqual([srv.kind, srv.text, srv.retry], ['server', '連不上伺服器（30 秒後重試）', true]);
   assert.equal(b({ state: 'offline', reason: null, retryAt: null }, true).text, '連不上伺服器');
+  // 一直連不上：多一顆「重新載入」（主畫面的網頁 app 沒有重新整理鈕）；重新連線中、離線不給
+  assert.equal(srv.reload, true);
+  assert.equal(rec.reload, undefined);
+  assert.equal(net.reload, undefined);
+  // 登入失效（傳輸層正在導向登入頁，導向沒發生時這一列一直在）：給「重新登入」的連結、不給「立即重試」
+  const out = b({ state: 'offline', reason: 'signedOut', retryAt: null }, true);
+  assert.deepEqual([out.kind, out.text, out.retry, out.login, out.tone], ['signedOut', '登入已失效，請重新登入', false, true, 'warn']);
+  assert.equal(b({ state: 'offline', reason: 'signedOut', retryAt: NOW + 5000 }, false).text, '登入已失效，請重新登入', '不寫倒數');
+  assert.equal(srv.login, undefined);
 });
 
 // ───── 擁有者操作的錯誤文字 ─────

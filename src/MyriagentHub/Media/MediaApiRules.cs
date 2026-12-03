@@ -18,11 +18,8 @@ internal static class MediaApiErrors
     /// <summary>411：項目 blob 必須宣告 Content-Length</summary>
     public const string LengthRequired = "length_required";
 
-    /// <summary>507：blob 配額到拒收門檻，或伺服器磁碟的可用空間低於下限</summary>
+    /// <summary>507：伺服器存 blob 的磁碟可用空間低於下限</summary>
     public const string InsufficientStorage = "insufficient_storage";
-
-    /// <summary>507：待處理（還沒成為附件）的上傳合計會超過上限</summary>
-    public const string PendingFull = "pending_full";
 
     /// <summary>409：同一個上傳 id 正在上傳，或已上傳過不同的內容</summary>
     public const string Conflict = "conflict";
@@ -67,7 +64,7 @@ internal static class MediaApiRules
         BlobPutOutcome.Stored or BlobPutOutcome.Exists => null,
         BlobPutOutcome.Mismatch => (StatusCodes.Status400BadRequest, MediaApiErrors.Mismatch),
         BlobPutOutcome.TooLarge => (StatusCodes.Status413PayloadTooLarge, MediaApiErrors.TooLarge),
-        BlobPutOutcome.QuotaExceeded or BlobPutOutcome.DiskLow => (StatusCodes.Status507InsufficientStorage, MediaApiErrors.InsufficientStorage),
+        BlobPutOutcome.DiskLow => (StatusCodes.Status507InsufficientStorage, MediaApiErrors.InsufficientStorage),
         BlobPutOutcome.Rejected => (StatusCodes.Status422UnprocessableEntity, string.IsNullOrEmpty(rejection) ? MediaApiErrors.Invalid : rejection),
         _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "不認得的結果"),
     };
@@ -78,7 +75,6 @@ internal static class MediaApiRules
         UploadPutKind.New or UploadPutKind.Existing => null,
         UploadPutKind.Conflict => (StatusCodes.Status409Conflict, MediaApiErrors.Conflict),
         UploadPutKind.TooLarge => (StatusCodes.Status413PayloadTooLarge, MediaApiErrors.TooLarge),
-        UploadPutKind.PendingFull => (StatusCodes.Status507InsufficientStorage, MediaApiErrors.PendingFull),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "不認得的判斷"),
     };
 

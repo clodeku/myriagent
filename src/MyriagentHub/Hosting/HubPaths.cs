@@ -6,12 +6,21 @@ namespace MyriagentHub.Hosting;
 /// </summary>
 internal sealed class HubPaths
 {
-    public HubPaths(string root)
+    /// <param name="root">資料根</param>
+    /// <param name="storageRoot">blob 與它的暫存檔放的資料夾（<c>Hub:Media:StorageDir</c>）；null 是資料根</param>
+    public HubPaths(string root, string? storageRoot = null)
     {
         Root = Path.GetFullPath(root);
+        StorageRoot = storageRoot is null ? Root : Path.GetFullPath(storageRoot);
     }
 
     public string Root { get; }
+
+    /// <summary>blob 與它的暫存檔放的資料夾（沒設定時同 <see cref="Root"/>）</summary>
+    public string StorageRoot { get; }
+
+    /// <summary>同一個資料根、blob 放在 <paramref name="storageRoot"/>（null 是資料根）</summary>
+    public HubPaths WithStorage(string? storageRoot) => new(Root, storageRoot);
 
     public string ConfigDir => Path.Combine(Root, "config");
 
@@ -80,19 +89,25 @@ internal sealed class HubPaths
 
     public string TmpDir => Path.Combine(Root, "tmp");
 
-    /// <summary>內容定址的 blob（WP4.7 D16）：<c>blobs\{sha 前 2 碼}\{sha}</c>；和 <see cref="TmpDir"/> 同一個磁碟區（資料根，C:），才能原子改名</summary>
-    public string BlobsDir => Path.Combine(Root, "blobs");
+    /// <summary>
+    /// 內容定址的 blob（WP4.7 D16）：<c>{StorageRoot}\blobs\{sha 前 2 碼}\{sha}</c>；和 <see cref="BlobTmpDir"/> 同一個磁碟區才能原子改名
+    /// （可以用 <c>Hub:Media:StorageDir</c> 放到另一個磁碟）
+    /// </summary>
+    public string BlobsDir => Path.Combine(StorageRoot, "blobs");
+
+    /// <summary>blob 與上傳收到一半的暫存檔（<c>blob-*</c>）：和 <see cref="BlobsDir"/> 同一個資料夾底下；沒設定 StorageDir 時就是 <see cref="TmpDir"/></summary>
+    public string BlobTmpDir => Path.Combine(StorageRoot, "tmp");
 
     /// <summary>媒體轉送得到的縮圖快取（WP4.7 D30，LRU，可以整個刪掉）</summary>
     public string ThumbCacheDir => Path.Combine(Root, "cache", "thumbs");
 
     /// <summary>
-    /// 伺服器執行時需要的資料夾（不存在就建立；已存在不做任何事；只建資料夾，不碰 ACL）。blob 與上傳收到一半的暫存檔直接放 <see cref="TmpDir"/>（<c>blob-*</c>），
-    /// 不另開子資料夾
+    /// 伺服器執行時需要的資料夾（不存在就建立；已存在不做任何事；只建資料夾，不碰 ACL）。blob 與上傳收到一半的暫存檔直接放 <see cref="BlobTmpDir"/>（<c>blob-*</c>），
+    /// 不另開子資料夾。StorageDir 在別的磁碟時那個資料夾的 ACL 由管理員事先設好（服務帳戶要能修改）
     /// </summary>
     public void EnsureCreated()
     {
-        foreach (var dir in new[] { Root, ConfigDir, DbDir, SecretsDir, DataProtectionKeysDir, StatusDir, AdminInboxDir, AdminResultsDir, AdminInboxDeployDir, AdminInboxAppReleaseDir, AppReleasesDir, PublicDownloadsDir, BackupsDir, DailyBackupsDir, DiagDir, TmpDir, BlobsDir, ThumbCacheDir })
+        foreach (var dir in new[] { Root, ConfigDir, DbDir, SecretsDir, DataProtectionKeysDir, StatusDir, AdminInboxDir, AdminResultsDir, AdminInboxDeployDir, AdminInboxAppReleaseDir, AppReleasesDir, PublicDownloadsDir, BackupsDir, DailyBackupsDir, DiagDir, TmpDir, BlobsDir, BlobTmpDir, ThumbCacheDir })
             Directory.CreateDirectory(dir);
     }
 }

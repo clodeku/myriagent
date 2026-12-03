@@ -15,7 +15,7 @@ internal static class DeviceTransferRules
     /// <summary>一次 devicePut 最多幾個檔（網頁照這個分批）</summary>
     public const int MaxPutFiles = 20;
 
-    /// <summary>單檔上限：同伺服器 E4 的 512 MB（網頁上傳的上限）</summary>
+    /// <summary>單檔上限：同伺服器 E4 的 1 GB（網頁上傳的上限）</summary>
     public const long MaxPutFileBytes = PeerUploadRules.MaxUploadBytes;
 
     /// <summary>接收中的暫存檔副檔名（下載完才改名成真正的檔名；同一個資料夾，改名不必再複製）</summary>
