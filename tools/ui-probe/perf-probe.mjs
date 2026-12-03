@@ -676,6 +676,7 @@ const INACTIVE_STEPPED = [
   ['.macct-bar', '::after'], ['.macct-run', '::after'], ['.mmeter', '::before'], ['.mmeter', '::after'], ['.mtok-n', '::after'],
   ['.acard', '::before'], ['.acard-mark', '::before'], ['.ring-sweep', ''], ['.ring-wrap', '::before'], ['.ring-wrap', '::after'], ['.spark-end', '::after'],
   ['.sch-row > .led', ''], ['.sch-row', '::after'], // 第九批：排程頁執行中的那幾列（狀態指示）
+  ['.acard-scan', ''], ['.ring-cd > i', '::after'], // 第十六批：怠速的待命掃描線、鎖住的圓環倒數條的滑光
 ];
 const INACTIVE_MAX_STEPS_PER_SEC = 12;
 

@@ -27,6 +27,8 @@
    第十二批（2026-12-03）：只在互動或事件發生的那一下才有、平常不多任何動畫與合成圖層的做法——點按準星（整頁共用一個平常透明的元素）、
    里程碑的碎片（待辦全部完成、做了一分鐘以上的一輪正常結束；暫時的元素播完移除）、離開一分鐘以上再回來的喚醒掃描、
    空白頁的全像視差與程式碼框的行準星（滑鼠在上面才動）、滑過品牌圖示轉一圈；沒有新增持續的動畫。
+   第十六批（2026-12-04）：儀表板的帳戶卡——怠速多了色條呼吸、待命掃描線、圓環的待命光束與外弧慢轉；額度用完的圓環有紅色追逐、鎖定脈衝、倒數條滑光
+   （持續動畫，只在儀表板開著時有；側欄的小卡沒有加）。
    第十三批（同日）：暫時的元素（fxburst.js 的 tempFx）——送出時光束繞輸入框一圈、到頂到底的界線光、遠端桌面第一張畫面的開機、連線恢復的綠光；
    打字時角落的燈、分割出來的新窗格進場、輸入框聚焦時角框收進來；靜態與滑過才有的：對話框背後的點狀網格、差異的行準星；同樣沒有新增持續的動畫。 */
 
@@ -145,6 +147,12 @@
     linear-gradient(90deg, var(--hud-dot) 1px, transparent 1px) 0 0 / 16px 100%;
 }
 .acard.remote-only .acard-fx { display: none; }
+/* 待命掃描線（dashboard.js 建在 .acard-fx 裡；只在怠速的卡顯示，動畫在下面）：高度是卡片的 42%，底邊一條帳戶色的細線、上面拖著淡淡的光 */
+.acard-scan {
+  display: none; position: absolute; left: 0; right: 0; top: 0; height: 42%; opacity: 0; pointer-events: none;
+  background: linear-gradient(transparent, color-mix(in srgb, var(--acc) 6%, transparent) 70%,
+    color-mix(in srgb, var(--acc) 34%, transparent) calc(100% - 1px), color-mix(in srgb, var(--acc) 80%, transparent) calc(100% - 1px));
+}
 /* 左右兩側中段的刻度尺 */
 .acard-fx::after {
   content: ""; position: absolute; left: 3px; right: 3px; top: 36%; bottom: 36%;
@@ -730,6 +738,41 @@
     content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--sev-color, var(--acc)) 60%, transparent);
     animation: fx-ping-rest 5.2s var(--ease-out) calc(var(--fx-phase, 0) * -5.2s) infinite;
   }
+  /* 第十六批（2026-12-04 使用者要求：沒有在執行的帳戶、額度用完的帳戶也要有動態）。怠速再加四樣，一樣慢而淡（一圈都在 5 秒以上）：
+     頂端色條慢慢呼吸、一道待命掃描線約每 10 秒由上往下掃過卡片一次（掃 2.7 秒、其餘時間不動）、圓環裡一道很淡的待命光束 12 秒繞一圈
+     （一格 3.75°、每秒 8 格）、外面那兩段弧 60 秒反方向轉一圈。都只動 transform／opacity，各張卡依帳戶錯開 */
+  .acard[data-pulse="idle"]::before { animation: fx-idle-bar 5.2s steps(10) calc(var(--fx-phase, 0) * -5.2s) infinite; }
+  .acard[data-pulse="idle"] .acard-scan { display: block; animation: fx-standby-scan 10.4s linear calc(var(--fx-phase, 0) * -10.4s) infinite; }
+  .acard[data-pulse="idle"] .ring-sweep {
+    display: block;
+    background: conic-gradient(transparent 0 80%, color-mix(in srgb, var(--sev-color, var(--acc)) 5%, transparent) 90%,
+      color-mix(in srgb, var(--sev-color, var(--acc)) 26%, transparent) 99.4%, color-mix(in srgb, var(--sev-color, var(--acc)) 60%, transparent) 99.4%);
+    animation: fx-rot 12s steps(96) calc(var(--fx-phase, 0) * -12s) infinite;
+  }
+  .acard[data-pulse="idle"] .ring-wrap::after { animation: fx-rot 60s steps(240) calc(var(--fx-phase, 0) * -60s) infinite reverse; }
+  /* 額度用完（鎖住）的圓環：不管這張卡在不在執行，都換成紅色的警示——外圈兩段對稱的紅色亮格反方向一格一格追逐、外弧慢轉、
+     圈內一圈紅光由內往外擴散（鎖定的脈衝，2.6 秒一次）、重置倒數條亮著的那一段有一道光滑過。寫在怠速與執行中之後、選擇器多一層，蓋過那兩組 */
+  .acard:not(.remote-only) .ring-col.locked .ring-wrap::before {
+    background:
+      conic-gradient(transparent 0 30%, color-mix(in srgb, var(--red) 30%, transparent) 42%, var(--red) 48%, transparent 48% 80%,
+        color-mix(in srgb, var(--red) 30%, transparent) 92%, var(--red) 98%, transparent 98%),
+      var(--hud-line);
+    animation: fx-rot 9.6s steps(48) calc(var(--fx-phase, 0) * -9.6s) infinite reverse;
+  }
+  .acard:not(.remote-only) .ring-col.locked .ring-wrap::after {
+    border-top-color: color-mix(in srgb, var(--red) 70%, transparent); border-bottom-color: color-mix(in srgb, var(--red) 70%, transparent);
+    animation: fx-rot 24s steps(96) calc(var(--fx-phase, 0) * -24s) infinite;
+  }
+  .acard:not(.remote-only) .ring-col.locked .ring-sweep {
+    display: block; inset: 12%;
+    background: radial-gradient(closest-side, transparent 80%, color-mix(in srgb, var(--red) 55%, transparent) 90%, transparent);
+    animation: fx-lock-pulse 2.6s var(--ease-out) calc(var(--fx-phase, 0) * -2.6s) infinite;
+  }
+  .acard:not(.remote-only) .ring-col.locked .ring-cd > i::after {
+    content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 25%; pointer-events: none; opacity: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--red), #fff 70%) 75%, transparent);
+    animation: fx-glide 2.6s linear calc(var(--fx-phase, 0) * -2.6s) infinite;
+  }
 }
 
 /* ───── 視窗沒有焦點時（theme.js 在 blur 時設 data-window="inactive"）：裝飾性的持續動畫停下，狀態指示照常 ─────
@@ -775,6 +818,16 @@
 :root[data-window="inactive"] .acard:has(.sess.run) .ring-wrap::before { animation-timing-function: steps(16) !important; }
 :root[data-window="inactive"] .acard:has(.sess.run) .ring-wrap::after { animation-timing-function: steps(36) !important; }
 :root[data-window="inactive"] .acard[data-pulse="idle"] .spark-end::after { animation-timing-function: steps(8) !important; }
+/* 第十六批：怠速新增的四樣與鎖住的圓環，視窗沒有焦點時都降到每秒 1～3 格（平滑的待命掃描線、鎖定脈衝、倒數條滑光改成一格一格；
+   本來就一格一格的色條、待命光束、外弧、紅色追逐減少格數）。2026-12-04 以 perf-probe 量儀表板、視窗沒有焦點：不降時渲染 42 → 69、GPU 83 → 122 ms／秒 */
+:root[data-window="inactive"] .acard[data-pulse="idle"]::before { animation-timing-function: steps(3) !important; }
+:root[data-window="inactive"] .acard[data-pulse="idle"] .acard-scan { animation-timing-function: steps(4) !important; }
+:root[data-window="inactive"] .acard[data-pulse="idle"] .ring-sweep { animation-timing-function: steps(24) !important; }
+:root[data-window="inactive"] .acard[data-pulse="idle"] .ring-wrap::after { animation-timing-function: steps(60) !important; }
+:root[data-window="inactive"] .acard .ring-col.locked .ring-wrap::before { animation-timing-function: steps(24) !important; }
+:root[data-window="inactive"] .acard .ring-col.locked .ring-wrap::after { animation-timing-function: steps(24) !important; }
+:root[data-window="inactive"] .acard .ring-col.locked .ring-sweep { animation-timing-function: steps(4) !important; }
+:root[data-window="inactive"] .acard .ring-col.locked .ring-cd > i::after { animation-timing-function: steps(3) !important; }
 /* 第九批：排程頁執行中的那幾列（燈一明一暗、左緣的光）也是狀態指示，同帳戶卡一格一格 */
 :root[data-window="inactive"] .sch-row[data-led="run"] > .led { animation-timing-function: steps(3) !important; }
 :root[data-window="inactive"] .sch-row[data-led="run"]::after { animation-timing-function: steps(6) !important; }
@@ -960,6 +1013,10 @@
 @keyframes fx-ping { 0% { transform: scale(.45); opacity: 1; } 100% { transform: scale(1.7); opacity: 0; } }
 /* 怠速的擴散：前四成擴散一圈、後面休息 */
 @keyframes fx-ping-rest { 0% { transform: scale(.45); opacity: .8; } 40%, 100% { transform: scale(1.7); opacity: 0; } }
+/* 第十六批：怠速的色條呼吸；待命掃描線（前 26% 的時間由上掃到下〔同開場掃描：高度 42%、移到 240%＝卡片底部〕、之後不動）；鎖定的脈衝（由內往外擴散、後三成休息） */
+@keyframes fx-idle-bar { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@keyframes fx-standby-scan { 0% { transform: translateY(-100%); opacity: 0; } 2%, 22% { opacity: .75; } 26%, 100% { transform: translateY(240%); opacity: 0; } }
+@keyframes fx-lock-pulse { 0% { transform: scale(.5); opacity: .95; } 70%, 100% { transform: scale(1.14); opacity: 0; } }
 /* 對話框的一次性動畫：進場、一輪結束的燈、卡片的括號收進來與閃爍、工具結束的擴散與淡出、複製的閃爍 */
 @keyframes fx-in { from { opacity: 0; transform: translateY(5px); } }
 @keyframes fx-turn-end { 0% { opacity: 1; } 12% { opacity: .15; } 24% { opacity: 1; } 36% { opacity: .15; } 48% { opacity: 1; } 100% { opacity: 0; } }

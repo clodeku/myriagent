@@ -350,7 +350,8 @@ function createCard(a) {
   }
   const foot = h('div', { class: 'acard-foot' }, sessions, h('span', { class: 'grow' }), loginBtn, refBtn, newBtn, hereBtn);
   // HUD 的背景層（帳戶色的光暈、網格、側邊刻度、開場的掃描線；fx.css）：畫在內容底下，不接收滑鼠
-  card.append(h('div', { class: 'acard-fx', 'aria-hidden': 'true' }), head, rings, notes, health, mcp, doctor, login, foot);
+  // 背景層裡的待命掃描線（第十六批：怠速的卡約每 10 秒掃過一次，fx.css 的 .acard-scan；平常不顯示）
+  card.append(h('div', { class: 'acard-fx', 'aria-hidden': 'true' }, h('i', { class: 'acard-scan' })), head, rings, notes, health, mcp, doctor, login, foot);
   card._els = { mark, name, sub, path, pill, strip, rings, notes, health, mcp, doctor, login, sessions, newBtn, refBtn, loginBtn, hereBtn, provider: null };
   updateCard(card, a, true);
   return card;

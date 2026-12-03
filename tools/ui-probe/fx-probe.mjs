@@ -1727,6 +1727,9 @@ export async function runFx(ctx, vp) {
   await host.pushItem(C, tool('fx7e2', 'Done', { toolKind: 'edit', toolName: '修改檔案', title: 'src/A.cs', filePath: 'C:\\repo\\src\\A.cs', time: t7 + 40_000, diffStats: { add: 2, del: 1 } }));
   await host.pushItem(C, tool('fx7r', 'Done', { time: t7 + 60_000 }));
   await host.pushItem(C, item('fx7a', { time: t7 + 130_000, html: '<p>做好了。</p>' }));
+  // 等頁面真的套用了「執行中」再送結束：固定等 150 ms 在機器忙的時候不夠——兩則標頭在同一個影格一起套用，頁面看不到「執行中→結束」，
+  // 結算單就不會出現（2026-12-04：CPU 被別的工作佔到八成時這一項連續失敗，和當時的改動無關）
+  await until(() => page.evaluate((s) => document.querySelector(s).classList.contains('running') || null, SEL), 3000, 15);
   await sleep(150);
   await pushHeader(host, { running: false, status: null, startedAt: null, lastTurn: '輸入 18,249・輸出 2,100 tokens', turnLive: false });
   const sum7 = await until(() => page.evaluate((s) => {
@@ -1757,8 +1760,8 @@ export async function runFx(ctx, vp) {
   }, SEL).catch(() => null);
   if (sumClip) await page.screenshot({ path: outFile('fx-turn-sum-dark.png'), clip: sumClip }).catch(() => {});
   const sum7Gone = await until(() => page.evaluate((s) => document.querySelector(s + ' .turn-sum').hidden || null, SEL), 6000, 100);
-  // 花了多久從 134 秒前起算，探針自己的動作會多出一點
-  check('fxTurnSummary', !!sum7 && sum7.state === 'ok' && sum7.box.above && sum7.visible && sum7.clearOfJump && sumTop && /^ts-dur:2 分 1[45] 秒$/.test(sum7.parts[1])
+  // 花了多久從 134 秒前起算，探針自己的動作會多出一點（機器忙時等「執行中」套用會再多一兩秒）
+  check('fxTurnSummary', !!sum7 && sum7.state === 'ok' && sum7.box.above && sum7.visible && sum7.clearOfJump && sumTop && /^ts-dur:2 分 1[4-7] 秒$/.test(sum7.parts[1])
     && sum7.parts.filter((_, i) => i !== 1).join('|') === 'ts-state:完成|ts-tools:工具 3 次|ts-files:1 個檔案 +14 −4|ts-tok:輸入 18.2K・輸出 2.1K|ts-ttft:首次回應 1.8 秒'
     && sum7.anims.includes('fx-sum') && !!sum7Gone, { sum7, sumTop, sum7Gone });
 
@@ -2402,6 +2405,29 @@ export async function runFx(ctx, vp) {
       side: !!document.querySelector('.macct .mmeter.locked') };
   }, accQ.id), 2500, 20);
   await page.locator(`.acard[data-key="${accQ.id}"] .rings`).screenshot({ path: outFile('fx-quota-lock-dark.png') }).catch(() => {});
+  // 第十六批（2026-12-04）：鎖住的圓環一直有動態——外圈紅色亮格反方向追逐、外弧慢轉、圈內的鎖定脈衝、倒數條的滑光；都只動 transform／opacity。
+  // 怠速的卡另有色條呼吸、待命掃描線、圓環的待命光束（沒鎖的圓環）
+  await sleep(1000);
+  const qAlive = await page.evaluate((id) => {
+    const card = document.querySelector('.acard[data-key="' + id + '"]');
+    const col = card.querySelector('.ring-col.locked');
+    const loops = (root) => document.getAnimations().filter((a) => a instanceof CSSAnimation && a.playState === 'running' && a.effect && root.contains(a.effect.target)
+      && a.effect.getComputedTiming().iterations === Infinity).map((a) => ({ name: a.effect.target.className.split(' ')[0] + (a.effect.pseudoElement || '') + ':' + a.animationName,
+      props: [...new Set(a.effect.getKeyframes().flatMap((k) => Object.keys(k)))].filter((k) => !['offset', 'computedOffset', 'easing', 'composite'].includes(k)).sort().join('+'),
+      dir: a.effect.getComputedTiming().direction }));
+    const open = card.querySelector('.ring-col:not(.locked)');
+    return { pulse: card.dataset.pulse, locked: loops(col), open: open ? loops(open).map((l) => l.name) : null, card: loops(card).filter((l) => /^acard/.test(l.name)).map((l) => l.name),
+      sweep: getComputedStyle(col.querySelector('.ring-sweep')).display, scan: getComputedStyle(card.querySelector('.acard-scan')).display };
+  }, accQ.id);
+  await page.locator(`.acard[data-key="${accQ.id}"]`).screenshot({ path: outFile('fx-quota-lock-alive-dark.png') }).catch(() => {});
+  {
+    const by = Object.fromEntries(qAlive.locked.map((l) => [l.name, l]));
+    const idle = qAlive.pulse === 'idle';
+    check('fxQuotaLockAlive', by['ring-wrap::before:fx-rot']?.dir === 'reverse' && !!by['ring-wrap::after:fx-rot'] && !!by['ring-sweep:fx-lock-pulse'] && !!by['::after:fx-glide']
+      && qAlive.locked.every((l) => /^(opacity|transform|opacity\+transform)$/.test(l.props)) && qAlive.sweep === 'block'
+      && (!idle || (qAlive.scan === 'block' && qAlive.card.includes('acard::before:fx-idle-bar') && qAlive.card.includes('acard-scan:fx-standby-scan')
+        && (!qAlive.open || qAlive.open.includes('ring-sweep:fx-rot')))), qAlive);
+  }
   accQ.usage = usage0;
   host.pushAccounts();
   const qUnlock = await until(() => page.evaluate((id) => !document.querySelector('.acard[data-key="' + id + '"] .ring-col.locked') || null, accQ.id), 2000, 20);

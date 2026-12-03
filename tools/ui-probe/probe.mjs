@@ -3284,10 +3284,15 @@ function cardPulsesOf(sel) {
 
 /** 怠速的循環動畫：只能是這幾個（慢、淡，fx.css 的 data-pulse="idle"），一圈至少 5 秒 */
 const IDLE_LOOPS = {
-  acard: ['acard-mark::before:fx-idle-glow', 'ring-wrap::before:fx-rot', 'spark-end::after:fx-ping-rest'],
+  // 第十六批（2026-12-04）：色條呼吸、待命掃描線、圓環的待命光束、外弧慢轉
+  acard: ['acard-mark::before:fx-idle-glow', 'ring-wrap::before:fx-rot', 'spark-end::after:fx-ping-rest',
+    'acard::before:fx-idle-bar', 'acard-scan:fx-standby-scan', 'ring-sweep:fx-rot', 'ring-wrap::after:fx-rot'],
   macct: ['macct-bar::after:fx-idle-glow', 'mmeter::before:fx-rot'],
 };
-const idleOk = (card, kind) => card.loops.length > 0 && card.loops.every((l) => IDLE_LOOPS[kind].includes(l.name) && l.ms >= 5000);
+/** 儀表板的大卡另外要有第十六批的那幾樣（有圓環的才有光束與外弧） */
+const IDLE_NEED = { acard: ['acard::before:fx-idle-bar', 'acard-scan:fx-standby-scan'], macct: [] };
+const idleOk = (card, kind) => card.loops.length > 0 && card.loops.every((l) => IDLE_LOOPS[kind].includes(l.name) && l.ms >= 5000)
+  && IDLE_NEED[kind].every((n) => card.loops.some((l) => l.name === n));
 /** 執行中的卡：同一個動畫在 b（執行量較多）的一圈時間是 a 的 1／ratio（容許 2 ms 的進位） */
 const tempoOk = (a, b, ratio) => {
   const both = a.loops.filter((l) => b.loops.some((m) => m.name === l.name));
@@ -3398,6 +3403,48 @@ async function runDashGrid() {
   check('dashLoopsPulse', running.loops.length > 0 && calm.all.length === 0 && verify(dashCards, 'acard'),
     { running: running.loops.length, calm: calm.all, cards: dashCards });
   check('sidebarLoopsPulse', verify(sideCards, 'macct') && calmSide.every((c) => c.loops.length === 0), { cards: sideCards, calm: calmSide });
+  // 第十六批（2026-12-04 使用者要求：沒有在執行的帳戶、額度用完的帳戶也要有動態）：全部閒置、a1 的第一個時間窗用完——
+  // 閒置的卡有色條呼吸與待命掃描線、沒鎖的圓環有待命光束；鎖住的圓環是紅色追逐、鎖定脈衝、倒數條的滑光；都只動 transform／opacity。
+  // 沒登入的（a4）照舊不動；要求減少動態時都沒有。隔 1.3 秒截四張（掃描線約 10 秒一趟、各張卡錯開）
+  {
+    const idleLockedSetup = (host) => {
+      for (const a of host.accounts) a.sessions = Object.assign({}, a.sessions, { running: 0, waiting: 0 });
+      const a1 = host.accounts.find((a) => a.id === 'a1');
+      a1.usage = Object.assign({}, a1.usage, { windows: a1.usage.windows.map((w, i) => (i === 0 ? Object.assign({}, w, { key: 'session', label: '5 小時', percent: 100, severity: 'max', resetsAt: Date.now() + 2 * 3600e3 }) : w)) });
+    };
+    const read = () => {
+      const loops = document.getAnimations().filter((a) => a instanceof CSSAnimation && a.playState === 'running' && a.effect && a.effect.target && a.effect.getComputedTiming().iterations === Infinity);
+      const of = (root) => loops.filter((a) => root.contains(a.effect.target)).map((a) => ({
+        name: String(a.effect.target.className).split(' ')[0] + (a.effect.pseudoElement || '') + ':' + a.animationName,
+        props: [...new Set(a.effect.getKeyframes().flatMap((k) => Object.keys(k)))].filter((k) => !['offset', 'computedOffset', 'easing', 'composite'].includes(k)).sort().join('+') }));
+      const card = (id) => document.querySelector('#dashboard .acard[data-key="' + id + '"]');
+      const a1 = card('a1');
+      const locked = a1.querySelector('.ring-col.locked'), open = a1.querySelector('.ring-col:not(.locked)');
+      return { pulse: a1.dataset.pulse, locked: locked ? of(locked) : null, open: open ? of(open).map((l) => l.name) : null,
+        card: of(a1).filter((l) => /^acard/.test(l.name)), off: of(card('a4')).length, all: of(document.getElementById('dashboard')).length,
+        lockedCount: document.querySelectorAll('#dashboard .ring-col.locked').length };
+    };
+    const app = await openApp('dash-idle-locked', { vp: { w: 1920, h: 1080 }, hostSetup: idleLockedSetup, layout: onePane('c1', 'dashboard') });
+    await settle(app.page, 1500);
+    const il = await app.page.evaluate(read);
+    for (let i = 0; i < 4; i++) {
+      await app.page.locator('#dashboard .acard[data-key="a1"]').screenshot({ path: path.join(OUT, 'dash-idle-locked-' + i + '.png') }).catch(() => {});
+      await sleep(1300);
+    }
+    await shot(app.page, 'dash-idle-locked');
+    await closeApp(app);
+    const calmApp = await openApp('dash-idle-locked-calm', { vp: { w: 1920, h: 1080 }, hostSetup: idleLockedSetup, layout: onePane('c1', 'dashboard'), reducedMotion: 'reduce' });
+    await settle(calmApp.page, 300);
+    const ilCalm = await calmApp.page.evaluate(read);
+    await closeApp(calmApp);
+    const names = (il.locked || []).map((l) => l.name);
+    check('dashIdleLockedAlive', il.pulse === 'idle' && il.lockedCount === 1
+      && ['ring-wrap::before:fx-rot', 'ring-wrap::after:fx-rot', 'ring-sweep:fx-lock-pulse', '::after:fx-glide'].every((n) => names.includes(n))
+      && il.locked.every((l) => /^(opacity|transform|opacity\+transform)$/.test(l.props))
+      && il.open.includes('ring-sweep:fx-rot') && il.open.includes('ring-wrap::after:fx-rot') && !il.open.includes('ring-sweep:fx-lock-pulse')
+      && ['acard::before:fx-idle-bar', 'acard-scan:fx-standby-scan'].every((n) => il.card.some((l) => l.name === n)) && il.card.every((l) => /^(opacity|transform|opacity\+transform)$/.test(l.props))
+      && il.off === 0 && ilCalm.all === 0, { il, calm: ilCalm.all });
+  }
   // 全部帳戶的執行量（2026-10-25 使用者要求：同時跑很多代理時轉得更快）：a1 一個、a2 三個＝四個在跑，頂部品牌圖示的方塊環與儀表板摘要底下的光都是 2.5 倍
   {
     const app = await openApp('dash-total-tempo', { vp: { w: 1920, h: 1080 }, hostSetup: pulseSetup, layout: onePane('c1', 'dashboard') });
