@@ -60,7 +60,7 @@ export function openCodexMenu(composer, anchor) {
       onSelect: () => sendOperation(composer, '/compact') },
     { type: 'sep' },
     { type: 'header', label: '子代理的任務與過程會顯示在對話的「子代理」卡片' },
-  ], { placement: 'top-start', minWidth: 290, restoreFocus: composer.ta });
+  ], { placement: 'top-start', minWidth: 290, restoreFocus: composer.menuRestore() });
 }
 
 export function refreshCodexPanel(composer) {

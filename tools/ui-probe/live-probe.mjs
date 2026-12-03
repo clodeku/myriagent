@@ -478,7 +478,9 @@ const clientStates = (hub) => hub.invocations('ClientState').map((f) => f.obj.ar
 /** 水平捲動：文件與工作區都不超出視窗寬 */
 const hScroll = (app) => app.page.evaluate(() => {
   const w = window.innerWidth;
-  const wide = [...document.querySelectorAll('#app *')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > w + 1 && getComputedStyle(el).position !== 'fixed'; })
+  // 被畫面內的祖先裁掉的不算（overflow 不是 visible、祖先自己在畫面內）：例如輸入框聚焦時滑過邊緣的流光（.fx-runners > i）：滑出去的部分畫不出來、也不會讓頁面變寬
+  const clipped = (el) => { for (let p = el.parentElement; p && p.id !== 'app'; p = p.parentElement) { if (getComputedStyle(p).overflowX !== 'visible' && p.getBoundingClientRect().right <= w + 1) return true; } return false; };
+  const wide = [...document.querySelectorAll('#app *')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > w + 1 && getComputedStyle(el).position !== 'fixed' && !clipped(el); })
     .slice(0, 5).map((el) => el.tagName.toLowerCase() + '.' + String(el.className).split(' ').join('.'));
   return { docScroll: document.documentElement.scrollWidth, bodyScroll: document.body.scrollWidth, innerWidth: w, wide };
 });
@@ -1032,6 +1034,56 @@ async function runMobileComposer() {
   const afterSend = await composerOf();
   check('hubMobileEnterNewline', afterEnter.value === '手機輸入測試' + String.fromCharCode(10) + '第二行' && afterEnter.sendTitle === '送出' && afterSend.value === '',
     { afterEnter, afterSend });
+
+  // 麥克風鈕和送出鈕分在輸入列的兩頭（2026-12-03 使用者回報：按送出很容易誤按到旁邊的麥克風）：觸控裝置的麥克風在左邊迴紋針的旁邊，
+  // 送出、停止鈕加大（至少 40×34）、兩顆之間留寬；執行中多了停止鈕時送出鈕照樣在窗格裡
+  const bar = await page.evaluate((c) => {
+    const conv = document.querySelector(c);
+    const rect = (s) => { const e = conv.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), height: Math.round(r.height) } : null; };
+    const out = { mic: rect('.cbtn.mic'), send: rect('.cbtn.send'), attach: rect('.cbar > [data-field="attach"]'), perm: rect('.cbar > .perm'),
+      boxRight: Math.round(conv.querySelector('.cbox').getBoundingClientRect().right) };
+    const stop = conv.querySelector('.cbtn.stop');
+    const was = stop.hidden;
+    stop.hidden = false; // 執行中的樣子：停止鈕也在
+    out.running = { stop: rect('.cbtn.stop'), send: rect('.cbtn.send'), mic: rect('.cbtn.mic') };
+    stop.hidden = was;
+    return out;
+  }, convSel(id));
+  await shot(app, 'hub-mobile-composer-bar');
+  const big = (r) => !!r && r.width >= 40 && r.height >= 34;
+  check('hubMobileSendApart', !!bar.mic && !!bar.attach && !!bar.perm && big(bar.send)
+    && bar.mic.left >= bar.attach.right && bar.mic.right <= bar.perm.left // 麥克風在迴紋針與權限鈕之間（輸入列的左邊）
+    && bar.send.left - bar.mic.right >= 150 && bar.send.right <= bar.boxRight
+    && big(bar.running.stop) && big(bar.running.send) && bar.running.send.left - bar.running.stop.right >= 10
+    && bar.running.send.right <= bar.boxRight && bar.running.stop.left - bar.running.mic.right >= 100, bar);
+
+  // 換權限模式、模型不會跳出螢幕鍵盤（同日使用者回報：只是要換模型、推理強度、權限模式，輸入法卻跳出來）：以前選單關掉之後焦點一律放回輸入框，
+  // 手機上焦點進了輸入框鍵盤就跳出來。沒在打字時焦點留在那顆按鈕（選了、點外面關掉都一樣）；本來就在打字（鍵盤開著）的照舊放回輸入框
+  const activeIs = () => page.evaluate((t) => { const a = document.activeElement; return a === document.querySelector(t) ? 'input' : !a || a === document.body ? 'body' : a.className; }, taSel(id));
+  const permSel = convSel(id) + ' .cbar > .perm', modelSel = convSel(id) + ' .cbar > .pick:not(.codex-tools):not([hidden])';
+  const pick = async (btn) => {
+    await page.tap(btn);
+    await page.waitForSelector('.menu .menu-item.checked', { timeout: 3000 });
+    await page.tap('.menu .menu-item.checked');
+    await sleep(200);
+    return { active: await activeIs(), menu: await page.evaluate(() => !!document.querySelector('.menu')) };
+  };
+  await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+  const idlePerm = await pick(permSel);
+  const idleModel = await pick(modelSel);
+  await page.tap(permSel);
+  await page.waitForSelector('.menu .menu-item', { timeout: 3000 });
+  await page.touchscreen.tap(195, 220); // 點選單外面關掉
+  await sleep(200);
+  const idleDismiss = { active: await activeIs(), menu: await page.evaluate(() => !!document.querySelector('.menu')) };
+  await page.tap(taSel(id)); // 正在打字
+  const typingPerm = await pick(permSel);
+  await page.tap(taSel(id));
+  const typingModel = await pick(modelSel);
+  check('hubMobileMenuNoKeyboard', idlePerm.active !== 'input' && !idlePerm.menu && idleModel.active !== 'input' && !idleModel.menu
+    && idleDismiss.active !== 'input' && !idleDismiss.menu && typingPerm.active === 'input' && typingModel.active === 'input',
+    { idlePerm, idleModel, idleDismiss, typingPerm, typingModel });
   await HP.closePage(app);
 }
 
@@ -5191,11 +5243,12 @@ async function runLoadChunked() {
 
 /**
  * 兩種寬度截圖的水平捲動：文件與 body 的 scrollWidth 不超過 clientWidth；body 底下（含對話框、燈箱、提示）沒有超出視窗右緣的元素。
- * position:fixed 的元素本身不算；在可以橫向捲動的容器（overflow-x auto／scroll，例如分頁列）裡、而且容器本身在視窗內的不算（捲得到）
+ * position:fixed 的元素本身不算；在可以橫向捲動的容器（overflow-x auto／scroll，例如分頁列）裡、而且容器本身在視窗內的不算（捲得到）；
+ * 被視窗內的容器裁掉的（overflow-x hidden／clip，例如輸入框聚焦時滑過邊緣的流光 .fx-runners > i）也不算（畫不出來、不會讓頁面變寬）
  */
 const screenScroll = (app) => app.page.evaluate(() => {
   const w = document.documentElement.clientWidth;
-  const scrolls = (el) => { const x = getComputedStyle(el).overflowX; return x === 'auto' || x === 'scroll'; };
+  const scrolls = (el) => getComputedStyle(el).overflowX !== 'visible';
   const wide = [];
   for (const el of document.body.querySelectorAll('*')) {
     const r = el.getBoundingClientRect();
@@ -6608,7 +6661,7 @@ const SCENARIOS = [
   { checks: ['hubDraftRecreatedAfterServerRestart'], run: runDraftRecreate },
   { checks: ['hubConversationClosedClosesPane'], run: runClosedClosesPane },
   { checks: ['hubChat390NoHScroll', 'hubPhoneNoPageZoom'], run: runChat390 },
-  { checks: ['hubMobileComposer', 'hubMobileDeviceName', 'hubMobileEnterNewline'], run: runMobileComposer },
+  { checks: ['hubMobileComposer', 'hubMobileDeviceName', 'hubMobileEnterNewline', 'hubMobileSendApart', 'hubMobileMenuNoKeyboard'], run: runMobileComposer },
   { checks: ['hubMobileLightboxTouch'], run: runMobileLightbox },
   { checks: ['hubTabletLightboxTouch'], run: runTabletLightbox },
   { checks: ['hubTabletAcctsFolded', 'hubTabletSwipePanels'], run: runTabletPanels },

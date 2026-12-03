@@ -3,8 +3,11 @@
 // 沒有 import、不碰 DOM、不讀時鐘：現在時間一律由呼叫端傳入（tools/ui-probe/monitorrules.test.mjs 以 data: URL 直接匯入測試）。
 // 樣本時間只拿來顯示「幾秒前」與走勢圖的橫軸，不拿來排序；新舊只看每台各自的 seq（同一份資料會在別台更新時重送）。
 
-/** 每台留幾個樣本（本機約每秒一個、其他電腦約每 2 秒一個：走勢圖約一到三分鐘） */
-export const HISTORY_MAX = 90;
+/**
+ * 每台留幾個樣本（本機約每秒一個、其他電腦約每 2 秒一個）：要比走勢圖的視窗（WINDOW_MS）多留一段——圖滑動時左緣外要有點可以畫
+ * （SLIDE_LEAD_MS；2026-12-03 以前是 90，本機的圖只有 90 秒而且每一筆都丟掉最左邊的一點）
+ */
+export const HISTORY_MAX = 135;
 /** 走勢圖的橫軸：最新樣本往前最多多久 */
 export const WINDOW_MS = 120000;
 /** 歷史還不到 WINDOW_MS 時橫軸拉滿現有的長度，但至少這麼長（剛開始的兩三點不會被拉成整片） */
@@ -430,11 +433,13 @@ export function spanOf(list) {
  * 一條線的 SVG 路徑（座標系 w × h，y 往下）：x 依時間（最新一點在右緣、往前 spanOf 在左緣），y 依 max；值是 null 的點斷開。
  * 回 { line, area }：area 是線往下封到底的填色（每一段各自封）；沒有任何點回空字串
  */
-export function sparkPaths(points, key, w, h, max) {
-  const list = windowPoints(points);
+export function sparkPaths(points, key, w, h, max, leadMs = 0) {
+  let list = windowPoints(points);
   if (!list.length || !(max > 0)) return { line: '', area: '' };
   const t1 = list[list.length - 1].t;
   const span = spanOf(list);
+  // 滑動用的前導（leadMs）：視窗左緣外再多畫一小段——整張圖往右偏再滑回來時（chartShift）左邊才不會露出空白
+  if (leadMs > 0 && Array.isArray(points)) list = points.filter((p) => p.t >= t1 - WINDOW_MS - leadMs && p.t <= t1);
   const x = (t) => (w * (1 - (t1 - t) / span));
   const y = (v) => h - Math.min(1, Math.max(0, v / max)) * h;
   const f = (n) => (Math.round(n * 10) / 10).toString();
@@ -454,6 +459,122 @@ export function sparkPaths(points, key, w, h, max) {
   }
   close();
   return { line, area };
+}
+
+// ───── 平滑更新（2026-12-03 使用者要求：數據與圖表的更新要無縫流暢，不要一跳一跳）─────
+// 取樣是一筆一筆來的（這台每秒、其他電腦與主機約每 2 秒）：兩筆之間由畫面補間——量表的弧、走勢圖、圖右緣的光點都以 transform 的
+// Web Animations 線性走完一個取樣間隔（合成器在跑，主執行緒只在取樣到的那一下排一次），數字一格一格滾動（CSS 轉場，同樣只動 transform）
+
+/** 取樣間隔（毫秒）夾在這個範圍：間隔太短當成半秒，太長（那台很久沒回報）不拖著慢慢走 */
+export const TWEEN_MIN_MS = 500;
+export const TWEEN_MAX_MS = 3000;
+/**
+ * 補間比取樣間隔長這麼多倍：下一筆到的時候這一段還沒走完，由下一段從走到的地方接手（tweenNow、shiftNow）。
+ * 剛好等於間隔的話，取樣晚幾毫秒到畫面就停一下再走；而且每一段走完瀏覽器都要多出一格主執行緒的畫面來收尾
+ * （2026-12-03 實測：面板開著、沒有串流時主執行緒每秒 9 → 13.5 格）。畫面因此比數據晚四分之一個間隔，換來不停頓
+ */
+export const TWEEN_STRETCH = 1.25;
+
+/** 補間的長度：最後兩點的時間差（夾在 TWEEN_MIN_MS～TWEEN_MAX_MS）× TWEEN_STRETCH；不到兩點當成間隔 1000 */
+export function sampleGap(points) {
+  const list = Array.isArray(points) ? points : [];
+  let dt = list.length < 2 ? 1000 : list[list.length - 1].t - list[list.length - 2].t;
+  dt = Number.isFinite(dt) ? Math.min(TWEEN_MAX_MS, Math.max(TWEEN_MIN_MS, dt)) : 1000;
+  return Math.round(dt * TWEEN_STRETCH);
+}
+
+/** 補間現在走到哪裡（線性）。tw 是 { from, to, t0, dur }；沒有補間回 null */
+export function tweenNow(tw, now) {
+  if (!tw || !Number.isFinite(tw.to)) return null;
+  if (!Number.isFinite(tw.from) || !(tw.dur > 0) || !Number.isFinite(tw.t0)) return tw.to;
+  const k = Math.min(1, Math.max(0, (now - tw.t0) / tw.dur));
+  return tw.from + (tw.to - tw.from) * k;
+}
+
+/** 往新的值補間：從現在顯示到的地方接著走（上一段還沒走完也不跳）；沒有上一段就直接在新的值 */
+export function tweenTo(tw, to, now, dur) {
+  const cur = tweenNow(tw, now);
+  return { from: cur === null ? to : cur, to, t0: now, dur };
+}
+
+/**
+ * 量表的弧分成兩個半圓環、各自只轉 0～180 度（monitor.js 的 arcTo）：百分比 p（0～100）→ 右半（a，0～50%）與左半（b，50～100%）各轉幾度
+ */
+export function arcHalves(p) {
+  const v = Math.min(100, Math.max(0, num(p) ?? 0));
+  const r = (n) => Math.round(n * 10) / 10;
+  return { a: r(Math.min(v, 50) * 3.6), b: r(Math.max(v - 50, 0) * 3.6) };
+}
+
+/**
+ * 弧從 from 補間到 to 的關鍵影格（兩半各一組 [{ deg, offset }]）：中間經過 50% 時在那個時間點轉折——右半轉滿了左半才開始轉
+ * （各自線性地轉到底的話，跨過 50% 的那一段兩半會同時在動、弧中間斷開）
+ */
+export function arcFrames(from, to) {
+  const A = arcHalves(from), B = arcHalves(to);
+  const a = [{ deg: A.a, offset: 0 }], b = [{ deg: A.b, offset: 0 }];
+  if ((from - 50) * (to - 50) < 0) {
+    const k = Math.round(((50 - from) / (to - from)) * 10000) / 10000;
+    a.push({ deg: 180, offset: k });
+    b.push({ deg: 0, offset: k });
+  }
+  a.push({ deg: B.a, offset: 1 });
+  b.push({ deg: B.b, offset: 1 });
+  return { a, b };
+}
+
+/** 走勢圖滑動時左緣外多畫多久的點（sparkPaths 的 leadMs） */
+export const SLIDE_LEAD_MS = 10000;
+/** 整張圖偏移超過寬度的這個比例（分頁藏了很久、一次來了很多點）就不滑，直接換成新的 */
+export const SLIDE_MAX_SHIFT = 0.15;
+
+/**
+ * 新的一點進來、走勢圖重畫之後，「新的圖要怎麼擺才和重畫前一模一樣」：x_old = a × x_new + b × 寬度（以左緣為原點）。
+ * prev、next 是重畫前後的 { t1（最新一點的時間）, span（橫軸的長度） }。橫軸長度固定時（還不到 MIN_SPAN_MS、已經滿 WINDOW_MS）是純平移
+ * （b＝這一步佔寬度的比例）；橫軸還在變長時是以左緣為原點的縮放（a＝新舊長度的比例、b＝0）。從這個擺法線性走回 a＝1、b＝0，圖就連續往左流
+ */
+export function chartShift(prev, next) {
+  if (!prev || !next || !(prev.span > 0) || !(next.span > 0) || !(next.t1 > prev.t1)) return null;
+  const dt = next.t1 - prev.t1;
+  const r = (n) => Math.round(n * 100000) / 100000;
+  return { a: r(next.span / prev.span), b: r(1 - (next.span - dt) / prev.span) };
+}
+
+/** 滑動現在走到哪裡。tw 是 { a, b, t0, dur }（從 a、b 線性走到 1、0）；沒有或走完了回 { a: 1, b: 0 } */
+export function shiftNow(tw, now) {
+  if (!tw || !(tw.dur > 0)) return { a: 1, b: 0 };
+  const k = Math.min(1, Math.max(0, (now - tw.t0) / tw.dur));
+  return { a: 1 + (tw.a - 1) * (1 - k), b: tw.b * (1 - k) };
+}
+
+/**
+ * 上一段還沒滑完（cur）又來了新的一點（step）：接起來的起點——先照 step 擺回重畫前的樣子，再套上還沒滑完的那一段。
+ * 偏移或縮放太大（SLIDE_MAX_SHIFT）回 null：不滑
+ */
+export function shiftCompose(cur, step) {
+  if (!step) return null;
+  const c = cur || { a: 1, b: 0 };
+  const a = c.a * step.a, b = c.a * step.b + c.b;
+  if (!(a > 0) || Math.abs(a - 1) > SLIDE_MAX_SHIFT * 2 || Math.abs(b) > SLIDE_MAX_SHIFT) return null;
+  const r = (n) => Math.round(n * 100000) / 100000;
+  return { a: r(a), b: r(b) };
+}
+
+/**
+ * 會滾動的數字（monitor.js 的 setRoll）：字串拆成一段一段——數字一個字一格 { d }（0～9），其他的字連在一起 { t }。
+ * 形狀（rollShape：數字都換成 0）沒變時只改那幾格的數字（滾過去），變了（位數不同、單位換了）就整個重建
+ */
+export function rollParts(text) {
+  const out = [];
+  for (const ch of String(text ?? '')) {
+    if (ch >= '0' && ch <= '9') out.push({ d: ch.charCodeAt(0) - 48 });
+    else if (out.length && out[out.length - 1].t !== undefined) out[out.length - 1].t += ch;
+    else out.push({ t: ch });
+  }
+  return out;
+}
+export function rollShape(text) {
+  return String(text ?? '').replace(/[0-9]/g, '0');
 }
 
 /** 滑過的位置（0～1，左緣到右緣）最接近的點（視窗內）；沒有點回 null */

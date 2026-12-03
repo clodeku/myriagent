@@ -1977,3 +1977,161 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
   background-image: linear-gradient(color-mix(in srgb, var(--acc) 10%, transparent) 0 0);
   box-shadow: inset 2px 0 0 var(--acc);
 }
+
+/* ───── 第十四批（2026-12-03）：輸入框的光影——同前兩批的原則，平常零成本 ─────
+   靜態的：玻璃的上緣高光、聚焦時底下的環境光。滑鼠在上面才有的：游標光。事件的那一下：聚焦的流光、資料進來的掃描光、
+   送出鈕上膛、選了模型或推理強度的晶片光。暫時的元素由 tempFx 加、播完移除；動畫只動 transform／opacity */
+
+/* 玻璃的上緣高光（靜態）：底色上疊一層由上往下淡掉的光；聚焦時底下多一圈帳戶色的環境光（陰影換的那一下才轉場一次） */
+.cbox { background-image: linear-gradient(color-mix(in srgb, var(--text-hi) 3.5%, transparent), transparent 46%); }
+.cbox:focus-within {
+  box-shadow: var(--edge-hi), var(--shadow-1), 0 0 0 3px color-mix(in srgb, var(--acc) 13%, transparent),
+    0 14px 32px -18px color-mix(in srgb, var(--acc) var(--fx-glow), transparent);
+}
+/* 游標光（hoverfx.js→.cbox-lume）：一團淡淡的帳戶色光（.lume-fill）與邊框上一段亮光（.lume-rim：遮罩只露出 1px 的邊）跟著滑鼠，
+   兩個圓只以 transform 移動；平常透明、沒有圖層（will-change 只在滑鼠在上面時給） */
+.cbox-lume { position: absolute; inset: -1px; pointer-events: none; border-radius: 11px; opacity: 0; transition: opacity 240ms ease; }
+.cbox-lume.on { opacity: 1; }
+.cbox-lume > span { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; }
+.cbox-lume > .lume-rim { padding: 1px; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.cbox-lume i { position: absolute; left: 0; top: 0; border-radius: 50%; }
+.cbox-lume > .lume-fill > i {
+  width: 440px; height: 440px; margin: -220px 0 0 -220px;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--acc) 9%, transparent), transparent);
+}
+.cbox-lume > .lume-rim > i {
+  width: 300px; height: 300px; margin: -150px 0 0 -150px;
+  background: radial-gradient(closest-side, var(--acc), color-mix(in srgb, var(--acc) 45%, transparent) 40%, transparent);
+}
+.cbox-lume.on i { will-change: transform; }
+@supports not (mask-composite: exclude) { .cbox-lume > .lume-rim { display: none; } }
+/* 聚焦的流光（composer.js 的 focusFx→.fx-runners）：上緣一道由左往右、下緣一道由右往左，各滑過一次 */
+.fx-runners { position: absolute; inset: -1px; z-index: 3; pointer-events: none; border-radius: 11px; overflow: hidden; }
+.fx-runners > i { position: absolute; left: 0; width: 34%; height: 2px; opacity: 0; }
+.fx-runners > i:first-child { top: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--acc) 75%, transparent) 72%, var(--text-hi)); }
+.fx-runners > i:last-child { bottom: 0; background: linear-gradient(270deg, transparent, color-mix(in srgb, var(--acc) 75%, transparent) 72%, var(--text-hi)); }
+/* 資料進來的掃描光（injectFx→.fx-inject）：一片淡淡的帳戶色、前緣一條亮線，由左往右掃過一次 */
+.fx-inject { position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: 10px; overflow: hidden; }
+.fx-inject > i {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 25%; opacity: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--acc) 13%, transparent) 82%,
+    color-mix(in srgb, var(--acc) 80%, transparent) calc(100% - 2px), var(--text-hi) calc(100% - 1px));
+}
+/* 送出鈕上膛（updateSend→.fx-armed）：外面一圈方框收進來一次 */
+.cbtn.send.fx-armed::before {
+  content: ""; position: absolute; inset: -4px; border-radius: 12px; border: 1px solid var(--acc); pointer-events: none; opacity: 0;
+}
+/* 選了模型、推理強度（setOption→.fx-chip-set）：晶片上一道斜光掃過一次（晶片本來就裁切；沒有動畫時停在左邊外面、看不到） */
+.pick.fx-chip-set { position: relative; }
+.pick.fx-chip-set::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; transform: translateX(-101%);
+  background: linear-gradient(100deg, transparent 28%, color-mix(in srgb, var(--acc) 50%, transparent) 50%, transparent 72%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fx-runners > i:first-child { animation: fx-run-r 560ms var(--ease-out) both; }
+  .fx-runners > i:last-child { animation: fx-run-l 560ms var(--ease-out) both; }
+  .fx-inject > i { animation: fx-inject 520ms var(--ease-out) both; }
+  .cbtn.send.fx-armed::before { animation: fx-armed 480ms var(--ease-out) both; }
+  .pick.fx-chip-set::after { animation: fx-chip-set 520ms var(--ease-out) both; }
+}
+@keyframes fx-run-r { 0% { transform: translateX(-100%); opacity: 0; } 15%, 70% { opacity: 1; } 100% { transform: translateX(300%); opacity: 0; } }
+@keyframes fx-run-l { 0% { transform: translateX(300%); opacity: 0; } 15%, 70% { opacity: 1; } 100% { transform: translateX(-100%); opacity: 0; } }
+@keyframes fx-inject { 0% { transform: translateX(-100%); opacity: 0; } 12%, 75% { opacity: 1; } 100% { transform: translateX(400%); opacity: 0; } }
+@keyframes fx-armed { 0% { transform: scale(1.45); opacity: 0; } 45% { opacity: .9; } 100% { transform: scale(1); opacity: 0; } }
+@keyframes fx-chip-set { from { transform: translateX(-101%); } to { transform: translateX(101%); } }
+
+/* ═════ 第十五批（2026-12-03）：儀表板的用量圓環——使用者要求「使用量特效比現在更酷炫科技感 3 倍」、不影響效能 ═════
+   靜態的（平常零成本）：弧線中間的亮芯（霓虹燈管）、圈內的時間弧與指針（這個額度週期的時間過了多少，和用量對照）、四個斜角的準星刻度、
+   數字由上往下的漸層、圓心的玻璃高光、走勢線的每日分格、標籤前的小燈。
+   播一次的：打開儀表板時圓環開機（整圈轉進來、數字浮上來、一道光掃一圈）；用量變了的那一下差額浮出來、弧線末端閃一下；重置了一道綠光倒著掃；
+   嚴重度升級兩圈衝擊波——都是暫時的元素（fxburst.tempFx）或暫時的 class（replayClass），只動 transform／opacity。
+   滑鼠在上面才動的：圓環朝滑鼠傾斜、靠滑鼠那一側的高光（hoverfx.js）。沒有新增任何持續的動畫與常駐的合成圖層 */
+.ring-arc-core {
+  fill: none; stroke: color-mix(in srgb, var(--sev-color, var(--acc)), #fff 64%); stroke-width: 2; stroke-linecap: round; opacity: .88;
+  transition: stroke-dashoffset 900ms var(--ease-out), stroke 300ms ease, opacity 300ms ease;
+}
+.ring-pace { fill: none; stroke: color-mix(in srgb, var(--text-2) 75%, transparent); stroke-width: 1.5; }
+.ring-pace-tip { stroke: var(--text-hi); stroke-width: 1.6; stroke-linecap: round; }
+.ring-col.ahead .ring-pace { stroke: color-mix(in srgb, var(--amber) 85%, transparent); }
+.ring-col.ahead .ring-pace-tip { stroke: var(--amber); }
+.ring-reticle { fill: none; stroke: color-mix(in srgb, var(--sev-color, var(--acc)) 50%, var(--hud-line)); stroke-width: 1.1; stroke-linecap: round; }
+/* 數字：由上往下從字色漸層到帶一點帳戶色（接近上限時整個是警示色）。文字的光暈（text-shadow）照舊 */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .ring-num {
+    --num-a: var(--text-hi); --num-b: color-mix(in srgb, var(--text-hi), var(--sev-color, var(--acc)) 55%);
+    background: linear-gradient(180deg, var(--num-a) 38%, var(--num-b)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .ring-col[data-sev="high"] .ring-num, .ring-col[data-sev="max"] .ring-num, .ring-col.locked .ring-num {
+    --num-a: color-mix(in srgb, var(--sev-color), var(--text-hi) 35%); --num-b: var(--sev-color);
+  }
+}
+/* 圓心的玻璃高光（靜態） */
+.ring-center::before {
+  content: ""; position: absolute; inset: 21%; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle at 50% 22%, color-mix(in srgb, var(--text-hi) 9%, transparent), transparent 64%);
+}
+.ring-val { position: relative; }
+/* 標籤前的小燈 */
+.ring-label::before {
+  content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 5px; vertical-align: 1px; border-radius: 1px;
+  background: var(--sev-color, var(--acc)); box-shadow: 0 0 6px color-mix(in srgb, var(--sev-color, var(--acc)) var(--fx-glow), transparent);
+}
+/* 走勢線的每日分格（橫軸是最近 7 天：每 1/7 一條淡淡的直線，往上淡出；靜態） */
+.spark:has(.spark-svg)::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .7;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(100% / 7 - 1px), var(--hud-line) calc(100% / 7 - 1px) calc(100% / 7));
+  mask: linear-gradient(0deg, #000, transparent 85%);
+}
+/* 滑鼠傾斜（hoverfx.js）：只在滑鼠在上面時寫 transform；離開以轉場回正。高光是圓環那一圈上靠滑鼠的一段 */
+.ring-wrap, .ring-center { transition: transform 420ms var(--ease-out); }
+.ring-wrap.tilt, .ring-wrap.tilt .ring-center { transition-duration: 90ms; }
+.ring-glint {
+  position: absolute; inset: 0; border-radius: 50%; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity 240ms ease;
+  mask: radial-gradient(closest-side, transparent 77%, #000 79% 94%, transparent 96%);
+}
+.ring-glint > i {
+  position: absolute; left: 15%; top: 15%; width: 70%; height: 70%; border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, #fff 60%, transparent), transparent);
+}
+.ring-wrap.tilt .ring-glint { opacity: 1; }
+/* 暫時的元素（平常不存在） */
+.fx-ring-scan, .fx-ring-flare, .fx-ring-shock { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; }
+.fx-ring-scan {
+  --scan: var(--sev-color, var(--acc)); opacity: 0;
+  background: conic-gradient(transparent 0 68%, color-mix(in srgb, var(--scan) 45%, transparent) 90%, color-mix(in srgb, var(--scan), #fff 60%) 99%, transparent 99.6%);
+  mask: radial-gradient(closest-side, transparent 77%, #000 79% 95%, transparent 97%);
+}
+.fx-ring-scan.recharge { --scan: var(--green); }
+.fx-ring-flare > i {
+  position: absolute; left: 50%; top: 6.67%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; opacity: 0;
+  border: 1.5px solid color-mix(in srgb, var(--sev-color, var(--acc)), #fff 35%);
+}
+.fx-ring-flare > b {
+  position: absolute; left: 50%; top: 6.67%; width: 34px; height: 2px; margin: -1px 0 0 -17px; border-radius: 1px; opacity: 0;
+  background: linear-gradient(90deg, transparent, #fff, transparent);
+}
+.fx-ring-shock > i { position: absolute; inset: 1px; border-radius: 50%; border: 1.5px solid var(--sev-color, var(--acc)); opacity: 0; }
+.fx-ring-delta {
+  position: absolute; left: 50%; top: 17%; z-index: 2; pointer-events: none; white-space: nowrap; opacity: 0; transform: translateX(-50%);
+  font: 600 11px/1 var(--font-display); font-variant-numeric: tabular-nums; color: var(--sev-color, var(--acc));
+  text-shadow: 0 0 8px color-mix(in srgb, currentColor var(--fx-glow), transparent), 0 0 2px var(--bg-raised);
+}
+.fx-ring-delta.down { color: var(--green); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-fx="off"]) .ring-col.fx-ring-boot:not(.fx-q-lock) .ring { animation: fx-ring-boot 760ms var(--ease-out) both; animation-delay: calc(var(--fx-i, 0) * 60ms); }
+  :root:not([data-fx="off"]) .ring-col.fx-ring-boot .ring-val { animation: fx-ring-val 520ms var(--ease-out) both; animation-delay: calc(260ms + var(--fx-i, 0) * 60ms); }
+  .fx-ring-scan { animation: fx-ring-scan 900ms var(--ease-io) forwards; animation-delay: calc(var(--fx-i, 0) * 60ms); }
+  .fx-ring-scan.recharge { animation-direction: reverse; }
+  .fx-ring-flare > i { animation: fx-ring-flare 620ms var(--ease-out) 700ms forwards; }
+  .fx-ring-flare > b { animation: fx-ring-streak 460ms var(--ease-out) 700ms forwards; }
+  .fx-ring-shock > i { animation: fx-ring-shock 860ms var(--ease-out) forwards; }
+  .fx-ring-shock > i:nth-child(2) { animation-delay: 160ms; }
+  .fx-ring-delta { animation: fx-ring-delta 1600ms var(--ease-out) forwards; }
+}
+@keyframes fx-ring-boot { from { transform: scale(.88) rotate(-24deg); opacity: .2; } }
+@keyframes fx-ring-val { from { transform: translateY(7px); opacity: 0; } }
+@keyframes fx-ring-scan { 0% { transform: rotate(-90deg); opacity: 0; } 14% { opacity: 1; } 78% { opacity: 1; } 100% { transform: rotate(270deg); opacity: 0; } }
+@keyframes fx-ring-flare { 0% { transform: scale(.5); opacity: 1; } 100% { transform: scale(2.6); opacity: 0; } }
+@keyframes fx-ring-streak { 0% { transform: scaleX(.2); opacity: 0; } 30% { opacity: 1; } 100% { transform: scaleX(1.5); opacity: 0; } }
+@keyframes fx-ring-shock { 0% { transform: scale(.94); opacity: .95; } 100% { transform: scale(1.42); opacity: 0; } }
+@keyframes fx-ring-delta { 0% { transform: translate(-50%, 9px); opacity: 0; } 14% { transform: translate(-50%, 0); opacity: 1; } 68% { transform: translate(-50%, -3px); opacity: 1; } 100% { transform: translate(-50%, -14px); opacity: 0; } }

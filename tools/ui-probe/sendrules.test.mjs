@@ -194,6 +194,17 @@ test('enterSends：手機、平板的 Enter 換行，其他依設定', () => {
   assert.equal(E({ handheld: true, ctrlKey: true, altKey: true }), false);
 });
 
+test('menuRefocusesInput：手機、平板只有本來就在打字才把焦點放回輸入框', () => {
+  const M = (o) => S.menuRefocusesInput(o);
+  assert.equal(M({ handheld: false, typing: false }), true, '電腦：選完接著打字');
+  assert.equal(M({ handheld: false, typing: true }), true);
+  assert.equal(M({}), true);
+  assert.equal(M(), true);
+  assert.equal(M({ handheld: true, typing: false }), false, '手機沒在打字：放回輸入框會跳出螢幕鍵盤');
+  assert.equal(M({ handheld: true }), false);
+  assert.equal(M({ handheld: true, typing: true }), true, '本來就在打字：鍵盤本來就開著');
+});
+
 test('sendrules.js 沒有 import、沒有 HTML 寫入點', () => {
   assert.ok(!/^\s*import\s/m.test(source));
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|setHtml|patchHtml/.test(source));

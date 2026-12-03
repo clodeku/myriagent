@@ -25,11 +25,16 @@ import { createDoctorStrip, updateDoctorStrip } from './codexdoctor.js';
 import { requestUsageSegments, createUsageSegmentsSection, renderUsageSegmentsSection } from './usageseg.js';
 import { loginExpiry, loginExpiryText } from './loginrules.js';
 import { tokenCounter } from './tokenfx.js';
-import { quotaLocked, resetCountdown, countdownCells, accountPulse, pulsePhase, burnForecast, resetCreditsInfo, resetCreditAction, creditPips, creditExpiryCells, creditUsed, CREDIT_EXPIRY_CELLS } from './fxrules.js';
+import { tempFx } from './fxburst.js';
+import { ringPace, ringDelta, sevEscalated, quotaLocked, resetCountdown, countdownCells, accountPulse, pulsePhase, burnForecast, resetCreditsInfo, resetCreditAction, creditPips, creditExpiryCells, creditUsed, CREDIT_EXPIRY_CELLS } from './fxrules.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const RING_R = 52;
 const RING_SCALE_R = 44;
+const RING_PACE_R = 39;    // 圈內的時間弧（刻度的內側、數字的外側）
+// 四個斜角的準星刻度（半徑 30～34.5）
+const RETICLE_D = 'M81.2 81.2L84.4 84.4M38.8 81.2L35.6 84.4M38.8 38.8L35.6 35.6M81.2 38.8L84.4 35.6';
+const RING_BOOT_MS = 1100;  // 打開儀表板時圓環開機一次（fx.css 的 .ring-col.fx-ring-boot、.fx-ring-scan）
 const Q_LOCK_FX_MS = 900; // 額度用完那一下圓環鎖上（fx.css 的 .ring-col.fx-q-lock）
 const CD_CELLS = 20;      // 重置倒數條的格數（fx.css 的 .ring-cd 同樣 20 格）
 
@@ -169,6 +174,16 @@ function revealSparks() {
     b.style.setProperty('--fx-i', k);
     replayClass(b, 'fx-wipe', SPARK_FX_MS + k * 40);
   }
+  // 第十五批：圓環跟著開機一次——整圈從小一點轉進來、數字浮上來、一道光沿著圓環掃一圈（各圓環錯開）。
+  // 動畫由 fx.css 給（減少動態、關掉動態效果時不播）；掃光是暫時的元素（tempFx，播完移除），平常沒有任何元素與動畫
+  let j = 0;
+  for (const col of els.container.querySelectorAll('.ring-col')) {
+    if (!col._els) continue;
+    const k = Math.min(j++, 10);
+    col.style.setProperty('--fx-i', k);
+    replayClass(col, 'fx-ring-boot', RING_BOOT_MS + k * 60);
+    tempFx(col._els.wrap, 'fx-ring-scan', RING_BOOT_MS + k * 60);
+  }
 }
 
 /** mcp 訊息到了：帳戶卡的 MCP 一行、開著的明細對話框 */
@@ -224,7 +239,7 @@ export function tickMinute(now) {
   if (!els || state.view !== 'dashboard') return;
   for (const t of els.container.querySelectorAll('[data-reset-at]')) t.textContent = fmtReset(Number(t.dataset.resetAt), now);
   for (const col of els.container.querySelectorAll('.ring-col.locked')) setRingCountdown(col, now);
-  for (const col of els.container.querySelectorAll('.ring-col')) if (col._els) setRingBurn(col, now);
+  for (const col of els.container.querySelectorAll('.ring-col')) if (col._els) { setRingBurn(col, now); setRingPace(col, now); }
   for (const t of els.container.querySelectorAll('[data-rel-at]')) t.textContent = (t.dataset.relPrefix || '') + fmtRelative(Number(t.dataset.relAt), now);
   for (const t of els.container.querySelectorAll('[data-code-exp]')) t.textContent = codeExpiryText(Number(t.dataset.codeExp), now);
   renderSummary(now);
@@ -613,7 +628,12 @@ function createRingCol(w, color, animateIn) {
   // 弧線末端的光點：繞圓心轉到目前的百分比，和弧線同一個轉場一起長
   const tip = svgEl('g', { class: 'ring-tip' });
   tip.append(svgEl('circle', { cx: 60, cy: 60 - RING_R, r: 6.5, class: 'ring-tip-halo' }), svgEl('circle', { cx: 60, cy: 60 - RING_R, r: 2.4, class: 'ring-tip-core' }));
-  svg.append(scale, major, track, burn, arc, tip);
+  // 第十五批（靜態）：弧線中間一條亮芯（霓虹燈管；和弧線同一個長度、一起轉場）、圈內的時間弧與末端的指針（setRingPace）、四個斜角的準星刻度
+  const core = svgEl('circle', { cx: 60, cy: 60, r: RING_R, class: 'ring-arc-core', pathLength: 100, 'stroke-dasharray': '100 100', 'stroke-dashoffset': '100', transform: 'rotate(-90 60 60)' });
+  const pace = svgEl('circle', { cx: 60, cy: 60, r: RING_PACE_R, class: 'ring-pace', pathLength: 100, 'stroke-dasharray': '0 100', transform: 'rotate(-90 60 60)', visibility: 'hidden' });
+  const paceTip = svgEl('line', { x1: 60, x2: 60, y1: 60 - RING_PACE_R - 2.5, y2: 60 - RING_PACE_R + 2.5, class: 'ring-pace-tip', visibility: 'hidden' });
+  const reticle = svgEl('path', { class: 'ring-reticle', d: RETICLE_D });
+  svg.append(scale, major, reticle, pace, paceTip, track, burn, arc, core, tip);
   const num = h('span', { class: 'ring-num' });
   const center = h('div', { class: 'ring-center' }, h('span', { class: 'ring-val' }, num, h('span', { class: 'ring-pct', text: '%' })));
   const label = h('div', { class: 'ring-label' });
@@ -627,8 +647,9 @@ function createRingCol(w, color, animateIn) {
   spark.addEventListener('pointerleave', () => sparkLeave(spark));
   // 雷達掃描（只在有對話執行中的帳戶卡轉，fx.css）：疊在圓環上、百分比底下
   const sweep = h('span', { class: 'ring-sweep', 'aria-hidden': 'true' });
-  const col = h('div', { class: 'ring-col' }, h('div', { class: 'ring-wrap' }, svg, sweep, center), h('div', { class: 'ring-meta' }, label, reset, burnNote, cd, spark));
-  col._els = { arc, tip, num, label, reset, spark, svg, cd, burn, burnNote };
+  const wrap = h('div', { class: 'ring-wrap' }, svg, sweep, center);
+  const col = h('div', { class: 'ring-col' }, wrap, h('div', { class: 'ring-meta' }, label, reset, burnNote, cd, spark));
+  col._els = { arc, core, tip, num, label, reset, spark, svg, cd, burn, burnNote, pace, paceTip, wrap };
   col._first = animateIn;
   return col;
 }
@@ -662,12 +683,50 @@ function setRingBurn(col, now) {
   e.burnNote.title = '照目前速度（這個週期到目前的平均用量）約 ' + fmtSpan(f.inMs) + '後用完，比重置早 ' + fmtSpan(f.earlyMs) + '（約 ' + fmtDateTime(f.at) + '）';
 }
 
+/**
+ * 圈內的時間弧（fxrules.ringPace）：這個額度週期的時間過了多少（細弧＋末端一小段指針），和外圈的用量對照——
+ * 用量跑在時間前面（多 3 個百分點以上）時變琥珀色。沒有重置時間、認不得時間窗長度時不畫。資料更新與每分鐘重算一次（靜態，不轉場）
+ */
+function setRingPace(col, now) {
+  const e = col._els;
+  const f = col._w ? ringPace(col._w, now) : null;
+  const vis = f ? 'visible' : 'hidden';
+  if (e.pace.getAttribute('visibility') !== vis) { e.pace.setAttribute('visibility', vis); e.paceTip.setAttribute('visibility', vis); }
+  col.classList.toggle('ahead', !!f && f.ahead);
+  if (f) {
+    const dash = f.elapsed.toFixed(1) + ' 100';
+    if (e.pace.getAttribute('stroke-dasharray') !== dash) {
+      e.pace.setAttribute('stroke-dasharray', dash);
+      e.paceTip.setAttribute('transform', 'rotate(' + (f.elapsed * 3.6).toFixed(1) + ' 60 60)');
+    }
+  }
+  const title = (col._title || '') + (f ? '（這個週期的時間已過 ' + Math.round(f.elapsed) + '%' + (f.ahead ? '，用量跑在時間前面' : '') + '）' : '');
+  if (col.title !== title) col.title = title;
+}
+
+/**
+ * 第十五批：數值變了的那一下（儀表板開著時才播）——差額浮出來（「+3%」）、弧線長到定位時末端閃一下；一次掉很多（重置了）另外一道綠光倒著掃一圈；
+ * 嚴重度往上跨一級時兩圈衝擊波。都是暫時的元素（tempFx：減少動態、關掉動態效果、頁面看不到時不加），播完移除
+ */
+function ringChangeFx(col, prevP, p, prevSev, sev) {
+  const wrap = col._els.wrap;
+  const d = ringDelta(prevP, p);
+  if (d) {
+    tempFx(wrap, 'fx-ring-delta' + (d.up ? '' : ' down'), 1700, d.text);
+    const flare = tempFx(wrap, 'fx-ring-flare', 1500, h('i'), h('b'));
+    if (flare) flare.style.transform = 'rotate(' + (p * 3.6).toFixed(1) + 'deg)';
+    if (d.reset) tempFx(wrap, 'fx-ring-scan recharge', 1000);
+  }
+  if (sevEscalated(prevSev, sev)) tempFx(wrap, 'fx-ring-shock', 1100, h('i'), h('i'));
+}
+
 function updateRingCol(col, w, color) {
   const e = col._els;
   const p = Math.max(0, Math.min(100, Number(w.percent) || 0));
   const sev = ['ok', 'warn', 'high', 'max'].includes(w.severity) ? w.severity : 'ok';
   col.dataset.sev = sev;
   e.arc.style.opacity = p > 0 ? '1' : '0';
+  e.core.style.opacity = p > 0 ? '' : '0';
   e.tip.style.opacity = p > 0 ? '1' : '0';
   const target = String(100 - p);
   col._target = target;
@@ -676,8 +735,8 @@ function updateRingCol(col, w, color) {
     col._first = false;
     // 第一次出現：從 0 長到目前數值。兩個影格後寫入的是當下最新的目標值：
     // 這段期間（視窗隱藏時 rAF 暫停，會一直延長）到達的更新不會被第一次的初值蓋回去
-    requestAnimationFrame(() => requestAnimationFrame(() => { e.arc.style.strokeDashoffset = col._target; e.tip.style.transform = col._tipTarget; }));
-  } else { e.arc.style.strokeDashoffset = target; e.tip.style.transform = col._tipTarget; }
+    requestAnimationFrame(() => requestAnimationFrame(() => { e.arc.style.strokeDashoffset = e.core.style.strokeDashoffset = col._target; e.tip.style.transform = col._tipTarget; }));
+  } else { e.arc.style.strokeDashoffset = e.core.style.strokeDashoffset = target; e.tip.style.transform = col._tipTarget; }
   e.num.textContent = pctText(p);
   e.label.textContent = w.label || w.key || '';
   e.label.title = w.key || '';
@@ -696,7 +755,12 @@ function updateRingCol(col, w, color) {
   const hour = Math.floor(Date.now() / 3600e3);
   const sig = hist.length + ':' + (hist.length ? hist[0][0] + ',' + hist[hist.length - 1][0] + ',' + hist[hist.length - 1][1] : '') + ':' + sev + ':' + hour;
   if (e.spark._sig !== sig) { e.spark._sig = sig; renderSpark(e.spark, hist, w); }
-  col.title = (w.label || '') + '：' + pctText(p) + '%';
+  col._title = (w.label || '') + '：' + pctText(p) + '%';
+  setRingPace(col, Date.now());
+  const prevP = col._p, prevSev = col._sev;
+  col._p = p;
+  col._sev = sev;
+  if (prevP !== undefined && state.view === 'dashboard') ringChangeFx(col, prevP, p, prevSev, sev);
 }
 
 // 走勢線的橫軸固定是最近 7 天：右端＝現在，沒有資料的前段留白，最後一點太久以前也看得出來

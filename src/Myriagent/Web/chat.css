@@ -943,6 +943,16 @@
 .mic-meter > i.lit:nth-child(5) { background: var(--red); }
 .cbtn.mic.listening.has-level::after { animation: none; opacity: 0; }
 @keyframes mic-ring { 0% { transform: scale(1); opacity: .7; } 100% { transform: scale(1.45); opacity: 0; } }
+/* 觸控裝置（手機、平板；2026-12-03 使用者回報：按送出很容易誤按到旁邊的麥克風）：麥克風鈕移到左邊、迴紋針的旁邊，
+   和送出鈕分在輸入列的兩頭；錄音時展開的取消、音量表、時間往右長（麥克風鈕留在原位，再按一下就是停）。
+   送出、停止鈕加大，兩顆之間與左邊的鈕之間留寬一點（停止和送出按錯也是一個停掉、一個送出） */
+@media (hover: none) and (pointer: coarse) {
+  .cbar > [data-field="attach"] { order: -2; }
+  .cbar > .mic-wrap { order: -1; flex-direction: row-reverse; }
+  .cbar > .cbtn.send, .cbar > .cbtn.stop { width: 42px; height: 34px; border-radius: 10px; }
+  .cbar > .cbtn.stop { margin-left: 6px; }
+  .cbar > .cbtn.stop + .cbtn.send { margin-left: 10px; }
+}
 /* 上下文用量（Header.context，composer.js 的 renderContext）：送出鈕左邊的小圓環＋百分比，滑過看明細。
    平常是不搶眼的灰色，接近上限（warn／high／max，以自動壓縮門檻或視窗為分母）才換成嚴重度的顏色；小刻度是自動壓縮門檻 */
 .ctxm { --gauge: var(--text-2); display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px 0 4px; margin: 0 2px; border-radius: 6px;

@@ -188,3 +188,13 @@ export function enterSends({ shiftKey, ctrlKey, metaKey, altKey, enterToSend, ha
   if (handheld) return !!(ctrlKey || metaKey);
   return enterToSend !== false || !!ctrlKey;
 }
+
+/**
+ * 輸入列的選單（權限模式、模型、推理強度、代理、輸出風格、Codex 工具）關掉之後，焦點要不要放回輸入框（composer.js 的 menuRestore）。
+ * 電腦上放回去：選完接著打字，不必再點一次。手機、平板（voicemsgrules.isHandheld）把焦點放進輸入框就會跳出螢幕鍵盤
+ * （2026-12-03 使用者回報：只是要換模型、推理強度、權限模式，輸入法卻跳出來）：只有按下那顆按鈕的當下本來就在打字
+ * （typing：輸入框有焦點、鍵盤本來就開著）才放回去，否則焦點留在那顆按鈕上
+ */
+export function menuRefocusesInput({ handheld, typing } = {}) {
+  return !handheld || !!typing;
+}

@@ -185,6 +185,10 @@ export async function runMonitor(ctx, vp) {
   check('monitorSparkHasHistory', await page.evaluate(() => (document.querySelector('#monitor .mon-dev[data-self="true"] .mon-chart[data-kind="net"] .mon-line').getAttribute('d') || '').split('L').length > 30));
   // 動畫的轉速跟著負載（2026-10-25）：LAB 那台（顯示卡 72～99%、84°C、流量大）的雷達與長條掃光比這台快；
   // 轉速改變時以 updatePlaybackRate 改倍速，時間軸連續：逐個影格記錄雷達掃描的 currentTime，相鄰兩格的差不超過「經過的時間 × 倍速」，不倒退、不跳
+  // 視窗沒有焦點時裝飾的動畫停下、補間也不播（theme.js 的 data-window="inactive"）：同一台機器上別的視窗搶走焦點時這幾項會偶發失敗，先把焦點要回來
+  await page.bringToFront();
+  await page.evaluate(() => { if (document.documentElement.dataset.window === 'inactive') window.dispatchEvent(new Event('focus')); });
+  await sleep(1200);
   const tempo = await page.evaluate(() => new Promise((resolve) => {
     const card = (name) => Array.from(document.querySelectorAll('#monitor .mon-dev')).find((c) => c.querySelector('.mon-name').textContent === name);
     const rateOf = (el, pseudo) => { const a = el && el.getAnimations({ subtree: true }).find((x) => !pseudo || (x.effect && x.effect.pseudoElement === pseudo)); return a ? a.playbackRate : null; };
@@ -222,6 +226,58 @@ export async function runMonitor(ctx, vp) {
   }
   check('monitorTempo', !!tempo && tempo.labGpu > 2 && tempo.selfGpu < 1 && tempo.labTemp > 2 && tempo.labRadar > 1 && tempo.head > 1
     && !!tempoJump && !tempoJump.back && tempoJump.worst <= 0 && tempoJump.durs.length === 1 && tempoJump.rates.length >= 2, { tempo, tempoJump });
+  // 平滑更新（2026-12-03 使用者要求：數據與圖表的更新要無縫流暢，不要一跳一跳）：逐個影格記錄 2.6 秒——
+  // 量表的弧（兩個半圓環轉的角度合起來）連續地變、沒有哪一格一次跳完；走勢圖多一筆取樣重畫的那一格，上一筆的最新一點還在原地（差不到 1.5px；
+  // 以前一次往左跳一格）；圖右緣的光點連續地上下。這些補間都只動 transform（交給合成器）；會滾動的數字 textContent 照舊、偽元素滾到那個數字
+  const smooth = await page.evaluate(() => new Promise((resolve) => {
+    const self = document.querySelector('#monitor .mon-dev[data-self="true"]');
+    const halves = Array.from(self.querySelector('.mon-g .mon-g-arc').querySelectorAll('.mon-g-half > i'));
+    const chart = self.querySelector('.mon-chart[data-kind="net"]');
+    const slide = chart.querySelector('.mon-slide'), line = chart.querySelector('.mon-line[data-series="rx"]'), pos = chart.querySelector('.mon-headpos');
+    const mat = (el) => new DOMMatrixReadOnly(getComputedStyle(el).transform);
+    const deg = (el) => { const m = mat(el); const a = Math.atan2(m.b, m.a) * 180 / Math.PI; return a < -0.5 ? a + 360 : a; };
+    const ptsOf = (d) => (d.match(/-?[\d.]+ -?[\d.]+/g) || []).map((p) => Number(p.split(' ')[0]));
+    const props = new Set();
+    const note = (el) => { for (const a of el.getAnimations()) { if (a instanceof CSSTransition || a instanceof CSSAnimation) continue; for (const k of a.effect.getKeyframes()) for (const p of Object.keys(k)) if (!['offset', 'easing', 'composite', 'computedOffset'].includes(p)) props.add(p); } };
+    const frames = [];
+    const t0 = performance.now();
+    const step = () => {
+      const m = mat(slide), w = slide.clientWidth, xs = ptsOf(line.getAttribute('d') || '');
+      const screenX = (x) => (x / 240) * w * m.a + m.e;
+      frames.push({ t: performance.now(), arc: (deg(halves[0]) + deg(halves[1])) / 3.6, d: line.getAttribute('d'), last: screenX(xs[xs.length - 1]), prev: screenX(xs[xs.length - 2]), w,
+        dev: (m.a - 1) + m.e / w, head: mat(pos).f, arcAnim: halves.some((x) => x.getAnimations().length > 0), slideAnim: slide.getAnimations().length > 0 });
+      note(halves[0]); note(halves[1]); note(slide); note(pos);
+      if (performance.now() - t0 < 2600) requestAnimationFrame(step);
+      else {
+        const distinct = (k, q = 100) => new Set(frames.map((f) => Math.round(f[k] * q))).size;
+        let arcStep = 0, headStep = 0, seam = 0, redraws = 0;
+        for (let i = 1; i < frames.length; i++) {
+          arcStep = Math.max(arcStep, Math.abs(frames[i].arc - frames[i - 1].arc));
+          headStep = Math.max(headStep, Math.abs(frames[i].head - frames[i - 1].head));
+          if (frames[i].d !== frames[i - 1].d) { redraws++; seam = Math.max(seam, Math.abs(frames[i].prev - frames[i - 1].last)); }
+        }
+        const arcs = frames.map((f) => f.arc), heads = frames.map((f) => f.head);
+        resolve({ n: frames.length, inactive: document.documentElement.dataset.window || null, props: [...props], arcDistinct: distinct('arc'), arcStep, arcRange: Math.max(...arcs) - Math.min(...arcs), headDistinct: distinct('head'), headStep,
+          headRange: Math.max(...heads) - Math.min(...heads), devDistinct: distinct('dev', 100000), devMax: Math.max(...frames.map((f) => f.dev)), devMin: Math.min(...frames.map((f) => f.dev)),
+          redraws, seam, arcAnim: frames.filter((f) => f.arcAnim).length, slideAnim: frames.filter((f) => f.slideAnim).length });
+      }
+    };
+    requestAnimationFrame(step);
+  }));
+  check('monitorSmoothArc', smooth.props.length === 1 && smooth.props[0] === 'transform' && smooth.arcAnim > smooth.n * 0.5 && smooth.arcDistinct >= 20
+    && smooth.arcStep <= Math.max(0.8, smooth.arcRange * 0.25), smooth);
+  check('monitorSmoothChart', smooth.redraws >= 2 && smooth.seam <= 1.5 && smooth.slideAnim > smooth.n * 0.5 && smooth.devDistinct >= 20 && smooth.devMin > -0.001 && smooth.devMax < 0.16, smooth);
+  check('monitorSmoothHead', smooth.headDistinct >= 20 && smooth.headStep <= Math.max(1.5, smooth.headRange * 0.25), smooth);
+  const roll = await page.evaluate(() => {
+    const self = document.querySelector('#monitor .mon-dev[data-self="true"]');
+    const num = self.querySelector('.mon-g .mon-g-num');
+    const cells = Array.from(num.querySelectorAll('.mon-roll'));
+    return { text: num.textContent, cells: cells.map((c) => ({ d: c.style.getPropertyValue('--d'), t: c.textContent, fill: getComputedStyle(c).webkitTextFillColor, w: c.getBoundingClientRect().width, h: c.getBoundingClientRect().height,
+      after: getComputedStyle(c, '::after').content.length, trans: getComputedStyle(c, '::after').transitionProperty })),
+      leg: self.querySelector('.mon-chart[data-kind="net"] .mon-leg-v').textContent, legCells: self.querySelectorAll('.mon-chart[data-kind="net"] .mon-leg-v .mon-roll').length };
+  });
+  check('monitorNumbersRoll', /^\d+$/.test(roll.text) && roll.cells.length === roll.text.length && roll.cells.every((c, i) => c.d === roll.text[i] && c.t === roll.text[i] && /, 0\)$/.test(c.fill) && c.w > 3 && c.h > 8 && c.after > 20 && c.trans === 'transform')
+    && /\d/.test(roll.leg) && roll.legCells >= 1, roll);
   await shot(page, `monitor-dark-${vp.w}`);
   await page.locator('#monitor').screenshot({ path: ctx.outFile(`monitor-panel-dark-${vp.w}.png`) });
 

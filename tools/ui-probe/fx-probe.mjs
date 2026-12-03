@@ -2407,6 +2407,119 @@ export async function runFx(ctx, vp) {
   const qUnlock = await until(() => page.evaluate((id) => !document.querySelector('.acard[data-key="' + id + '"] .ring-col.locked') || null, accQ.id), 2000, 20);
   check('fxQuotaLock', !!ql && ql.fx && ql.anims.includes('fx-q-lock') && ql.cd && Math.abs(ql.scale - 0.4) < 0.06 && ql.outline === 'dashed' && ql.side && !!qUnlock, { ql, qUnlock });
 
+  // ───── 第十五批（儀表板的用量圓環，2026-12-03）：靜態的亮芯、時間弧、準星、數字漸層；打開儀表板時開機一次；
+  // 用量變了的那一下差額浮出來、弧線末端閃一下；嚴重度升級的衝擊波；重置的綠光；滑鼠傾斜。沒有新增持續的動畫 ─────
+  const ringLoops = () => page.evaluate(() => document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().iterations === Infinity && a.playState === 'running').length);
+  const setWin = (o) => {
+    accQ.usage = Object.assign({}, usage0, { windows: usage0.windows.map((w, i) => (i === 0 ? Object.assign({}, w, { key: 'session', label: '5 小時', resetsAt: Date.now() + 2 * 3600e3 }, o) : w)) });
+    host.pushAccounts();
+  };
+  const ringOf = (fn) => page.evaluate(fn, accQ.id);
+  setWin({ percent: 40, severity: 'ok' });
+  await sleep(1900);
+  const loops15a = await ringLoops();
+  // 打開儀表板：圓環開機（整圈轉進來、數字浮上來、一道光掃一圈）
+  await host.send({ type: 'showView', view: 'chat' });
+  await sleep(200);
+  await host.send({ type: 'showView', view: 'dashboard' });
+  const boot15 = await until(() => ringOf((id) => {
+    const col = document.querySelector('.acard[data-key="' + id + '"] .ring-col.fx-ring-boot');
+    const scan = col && col.querySelector('.fx-ring-scan');
+    if (!scan) return null;
+    const names = (el) => el.getAnimations().map((a) => a.animationName);
+    return { ring: names(col.querySelector('.ring')), val: names(col.querySelector('.ring-val')), scan: names(scan), hidden: scan.getAttribute('aria-hidden'), events: getComputedStyle(scan).pointerEvents,
+      cols: document.querySelectorAll('.ring-col.fx-ring-boot').length };
+  }), 1500, 10);
+  check('fxRingBoot', !!boot15 && boot15.ring.includes('fx-ring-boot') && boot15.val.includes('fx-ring-val') && boot15.scan.includes('fx-ring-scan') && boot15.hidden === 'true'
+    && boot15.events === 'none' && boot15.cols >= 2, boot15);
+  await sleep(1900);
+  const static15 = await ringOf((id) => {
+    const col = document.querySelector('.acard[data-key="' + id + '"] .ring-col');
+    const q = (x) => col.querySelector(x);
+    const cs = (el, pe) => getComputedStyle(el, pe);
+    return { core: q('.ring-arc-core').style.strokeDashoffset, arc: q('.ring-arc').style.strokeDashoffset, coreW: cs(q('.ring-arc-core')).strokeWidth,
+      pace: q('.ring-pace').getAttribute('visibility'), dash: q('.ring-pace').getAttribute('stroke-dasharray'), tip: q('.ring-pace-tip').getAttribute('transform'),
+      reticle: (q('.ring-reticle').getAttribute('d') || '').split('M').length - 1, fill: cs(q('.ring-num')).webkitTextFillColor, grad: cs(q('.ring-num')).backgroundImage.slice(0, 15),
+      glass: cs(q('.ring-center'), '::before').backgroundImage.slice(0, 15), led: cs(q('.ring-label'), '::before').width, days: cs(q('.spark'), '::after').backgroundImage.slice(0, 25),
+      title: col.title, ahead: col.classList.contains('ahead'), temp: col.querySelectorAll('.fx-ring-scan, .fx-ring-delta, .fx-ring-flare, .fx-ring-shock').length, boot: col.classList.contains('fx-ring-boot') };
+  });
+  check('fxRingStatic', static15.core === '60' && static15.arc === '60' && static15.coreW === '2px' && static15.pace === 'visible' && /^60\.\d 100$/.test(static15.dash)
+    && /^rotate\(21[56]\.\d 60 60\)$/.test(static15.tip) && static15.reticle === 4 && /, 0\)$/.test(static15.fill) && /^linear-gradient/.test(static15.grad)
+    && /^radial-gradient/.test(static15.glass) && static15.led === '5px' && /^repeating-linear-gradient/.test(static15.days)
+    && /40%（這個週期的時間已過 60%）$/.test(static15.title) && !static15.ahead && static15.temp === 0 && !static15.boot, static15);
+  // 用量 40 → 47（ok → warn）：差額「+7%」、末端的閃光轉到 47% 的位置、兩圈衝擊波
+  setWin({ percent: 47, severity: 'warn' });
+  const chg15 = await until(() => ringOf((id) => {
+    const col = document.querySelector('.acard[data-key="' + id + '"] .ring-col');
+    const d = col.querySelector('.fx-ring-delta'), f = col.querySelector('.fx-ring-flare'), sh = col.querySelector('.fx-ring-shock');
+    if (!d || !f || !sh) return null;
+    const names = (el) => el.getAnimations().map((a) => a.animationName);
+    return { text: d.textContent, down: d.classList.contains('down'), dAnim: names(d), flare: f.style.transform, fAnim: names(f.firstChild).concat(names(f.lastChild)), shock: sh.children.length, sAnim: names(sh.firstChild),
+      scan: col.querySelectorAll('.fx-ring-scan').length, core: col.querySelector('.ring-arc-core').style.strokeDashoffset };
+  }), 1500, 10);
+  check('fxRingChange', !!chg15 && chg15.text === '+7%' && !chg15.down && chg15.dAnim.includes('fx-ring-delta') && chg15.flare === 'rotate(169.2deg)'
+    && chg15.fAnim.includes('fx-ring-flare') && chg15.fAnim.includes('fx-ring-streak') && chg15.shock === 2 && chg15.sAnim.includes('fx-ring-shock') && chg15.scan === 0 && chg15.core === '53', chg15);
+  await page.locator(`.acard[data-key="${accQ.id}"] .rings`).screenshot({ path: outFile('fx-ring15-change-dark.png') }).catch(() => {});
+  await sleep(1900);
+  // 47 → 70（warn → high）：用量跑在時間前面（70 對 60），時間弧變琥珀色
+  setWin({ percent: 70, severity: 'high' });
+  const ahead15 = await until(() => ringOf((id) => {
+    const col = document.querySelector('.acard[data-key="' + id + '"] .ring-col');
+    const d = col.querySelector('.fx-ring-delta');
+    if (!d || !col.classList.contains('ahead')) return null;
+    return { text: d.textContent, title: col.title, pace: getComputedStyle(col.querySelector('.ring-pace')).stroke, tip: getComputedStyle(col.querySelector('.ring-pace-tip')).stroke };
+  }), 1500, 10);
+  check('fxRingAhead', !!ahead15 && ahead15.text === '+23%' && /用量跑在時間前面）$/.test(ahead15.title) && ahead15.pace !== ahead15.tip && /^(rgb|color)/.test(ahead15.tip), ahead15);
+  await sleep(1900);
+  await page.locator(`.acard[data-key="${accQ.id}"] .rings`).screenshot({ path: outFile('fx-ring15-dark.png') }).catch(() => {});
+  // 70 → 3（重置了）：差額是綠的「−67%」、一道綠光倒著掃一圈；不播衝擊波
+  setWin({ percent: 3, severity: 'ok' });
+  const reset15 = await until(() => ringOf((id) => {
+    const col = document.querySelector('.acard[data-key="' + id + '"] .ring-col');
+    const d = col.querySelector('.fx-ring-delta'), sc = col.querySelector('.fx-ring-scan.recharge');
+    if (!d || !sc) return null;
+    const a = sc.getAnimations()[0];
+    return { text: d.textContent, down: d.classList.contains('down'), dir: a ? a.effect.getComputedTiming().direction : null, shock: col.querySelectorAll('.fx-ring-shock').length, ahead: col.classList.contains('ahead') };
+  }), 1500, 10);
+  check('fxRingReset', !!reset15 && reset15.text === '−67%' && reset15.down && reset15.dir === 'reverse' && reset15.shock === 0 && !reset15.ahead, reset15);
+  await sleep(1900);
+  // 滑鼠在圓環上：朝滑鼠傾斜（右上角：rotateX、rotateY 都是正的）、數字往同方向移一點、圓環上有高光；離開回正
+  const wrap15 = await ringOf((id) => {
+    const w = document.querySelector('.acard[data-key="' + id + '"] .ring-wrap');
+    w.scrollIntoView({ block: 'center' });
+    const r = w.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  });
+  const tiltOf = () => ringOf((id) => {
+    const w = document.querySelector('.acard[data-key="' + id + '"] .ring-wrap');
+    const g = w.querySelector('.ring-glint');
+    return { t: w.style.transform, tilt: w.classList.contains('tilt'), glints: w.querySelectorAll('.ring-glint').length, glint: g ? getComputedStyle(g).opacity : null,
+      gi: g ? g.firstChild.style.transform : null, center: w.querySelector('.ring-center').style.transform, hidden: g ? g.getAttribute('aria-hidden') : null };
+  });
+  await page.mouse.move(wrap15.x + wrap15.w * 0.75, wrap15.y + wrap15.h * 0.25, { steps: 3 });
+  await sleep(420);
+  const tilt1 = await tiltOf();
+  await page.mouse.move(wrap15.x + wrap15.w * 0.25, wrap15.y + wrap15.h * 0.75, { steps: 3 });
+  await sleep(420);
+  const tilt2 = await tiltOf();
+  await page.mouse.move(wrap15.x + wrap15.w * 0.5, wrap15.y - 60, { steps: 3 });
+  await sleep(700);
+  const tilt3 = await tiltOf();
+  const degOf = (t) => { const m = /rotateX\((-?[\d.]+)deg\) rotateY\((-?[\d.]+)deg\)/.exec(t || ''); return m ? [Number(m[1]), Number(m[2])] : null; };
+  const d1 = degOf(tilt1.t), d2 = degOf(tilt2.t);
+  check('fxRingTilt', !!d1 && Math.abs(d1[0] - 6) < 0.7 && Math.abs(d1[1] - 6) < 0.7 && tilt1.tilt && tilt1.glints === 1 && tilt1.glint === '1' && tilt1.hidden === 'true'
+    && /^translate\(2\d%, -2\d%\)$/.test(tilt1.gi) && /^translate\(1\.\dpx, -1\.\dpx\)$/.test(tilt1.center)
+    && !!d2 && Math.abs(d2[0] + 6) < 0.7 && Math.abs(d2[1] + 6) < 0.7 && tilt2.glints === 1
+    && tilt3.t === '' && !tilt3.tilt && tilt3.glint === '0' && tilt3.center === '', { tilt1, tilt2, tilt3 });
+  // 這一批沒有新增持續的動畫：做完每一項之後無限循環的動畫數不比一開始多；暫時的元素與一次性的 class 都拿掉了
+  const loops15b = await ringLoops();
+  const left15 = await page.evaluate(() => ({ temp: document.querySelectorAll('.fx-ring-scan, .fx-ring-delta, .fx-ring-flare, .fx-ring-shock').length,
+    cls: document.querySelectorAll('.fx-ring-boot').length, tilt: document.querySelectorAll('.ring-wrap.tilt').length }));
+  check('fxBatch15NoNewLoops', loops15b <= loops15a && left15.temp === 0 && left15.cls === 0 && left15.tilt === 0, { loops15a, loops15b, left15 });
+  accQ.usage = usage0;
+  host.pushAccounts();
+  await sleep(1900);
+
   // 健康度的分格：每個檢查項目一格、依等級上色；分析做完（running 由 true 變 false）時由左往右亮一次
   await host.send({ type: 'health', health: makeHealth({ running: true }) });
   await sleep(150);
@@ -2959,6 +3072,153 @@ export async function runFx(ctx, vp) {
   check('fxBatch13NoNewLoops', loops13b <= loops13a && left13.temp === 0 && left13.paneIn === 0 && left13.keys === 0, { loops13a, loops13b, left13 });
   await closeApp(b13);
 
+  // ───── 第十四批（2026-12-03）：輸入框的光影——靜態的、滑鼠在上面才有的、事件那一下的，平常零成本 ─────
+  const b14 = await open('fx-b14');
+  const yp = b14.page;
+  const loops14 = () => yp.evaluate(() => document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().iterations === Infinity).length);
+  const loops14a = await loops14();
+  // 逗號分開的陰影有幾層（顏色函式裡的逗號不算）
+  const glassOf = () => yp.evaluate((q) => {
+    const cs = getComputedStyle(document.querySelector(q + ' .cbox'));
+    return { bg: cs.backgroundImage, shadows: cs.boxShadow.split(/,(?![^(]*\))/).length, shadow: cs.boxShadow };
+  }, SEL);
+
+  // 靜態：玻璃的上緣高光（一層 linear-gradient）；聚焦時陰影多一層有模糊的帳戶色環境光，原本的上緣高光與陰影還在
+  await yp.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
+  await sleep(400);
+  const glass0 = await glassOf();
+  // 聚焦的流光：聚焦的那一下 .cbox 裡暫時的 .fx-runners（兩道，上緣 fx-run-r、下緣 fx-run-l，各播一次、只動 transform／opacity、不接滑鼠）；
+  // 900 ms 內再聚焦不重播；播完移除
+  const run = await yp.evaluate((q) => {
+    const ta = document.querySelector(q + ' .cbox textarea');
+    ta.focus();
+    const r = document.querySelector(q + ' .cbox > .fx-runners');
+    if (!r) return null;
+    const props = (a) => [...new Set(a.effect.getKeyframes().flatMap((f) => Object.keys(f)))].filter((f) => !['offset', 'easing', 'composite', 'computedOffset'].includes(f)).sort().join();
+    const kids = Array.from(r.children).map((k) => { const a = k.getAnimations(); return { name: a[0] ? a[0].animationName : null, iterations: a[0] ? a[0].effect.getComputedTiming().iterations : null, props: a[0] ? props(a[0]) : null }; });
+    ta.blur();
+    ta.focus();
+    const cs = getComputedStyle(r);
+    return { count: document.querySelectorAll('.fx-runners').length, kids, events: cs.pointerEvents, overflow: cs.overflow, hidden: r.getAttribute('aria-hidden') };
+  }, SEL);
+  await sleep(300);
+  await yp.locator(`${SEL} .dock`).screenshot({ path: outFile('fx-focus-runners.png') }).catch(() => {});
+  const glass1 = await glassOf();
+  const runGone = await until(() => yp.evaluate(() => (document.querySelector('.fx-runners') ? null : true)), 2500, 30);
+  check('fxComposerGlass', /linear-gradient/.test(glass0.bg) && glass1.shadows === glass0.shadows + 1 && /inset/.test(glass1.shadow) && /32px/.test(glass1.shadow), { glass0, glass1 });
+  check('fxFocusRunners', !!run && run.count === 1 && run.kids.length === 2 && run.kids[0].name === 'fx-run-r' && run.kids[1].name === 'fx-run-l'
+    && run.kids.every((k) => k.iterations === 1 && k.props === 'opacity,transform') && run.events === 'none' && run.overflow === 'hidden' && run.hidden === 'true' && !!runGone, { run, runGone });
+
+  // 資料進來的掃描光：貼上的那一下 .cbox 裡暫時的 .fx-inject（一道，fx-inject 播一次、只動 transform／opacity）；450 ms 內再貼不重播；播完移除
+  const inject = await yp.evaluate((q) => {
+    const ta = document.querySelector(q + ' .cbox textarea');
+    const paste = () => ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));
+    paste();
+    const el = document.querySelector(q + ' .cbox > .fx-inject');
+    if (!el) return null;
+    const a = el.firstElementChild.getAnimations();
+    paste();
+    return { count: document.querySelectorAll('.fx-inject').length, name: a[0] ? a[0].animationName : null, iterations: a[0] ? a[0].effect.getComputedTiming().iterations : null,
+      props: a[0] ? [...new Set(a[0].effect.getKeyframes().flatMap((f) => Object.keys(f)))].filter((f) => !['offset', 'easing', 'composite', 'computedOffset'].includes(f)).sort().join() : null,
+      events: getComputedStyle(el).pointerEvents, hidden: el.getAttribute('aria-hidden') };
+  }, SEL);
+  const injectGone = await until(() => yp.evaluate(() => (document.querySelector('.fx-inject') ? null : true)), 2500, 30);
+  check('fxInjectScan', !!inject && inject.count === 1 && inject.name === 'fx-inject' && inject.iterations === 1 && inject.props === 'opacity,transform' && inject.events === 'none'
+    && inject.hidden === 'true' && !!injectGone, { inject, injectGone });
+
+  // 送出鈕上膛：空的輸入框打第一個字的那一下，送出鈕外面一圈方框收進來一次（::before 的 fx-armed）；繼續打字不重播；清空再打才再播一次
+  const armedOf = () => yp.evaluate((q) => {
+    const b = document.querySelector(q + ' .cbtn.send');
+    return { cls: b.classList.contains('fx-armed'), disabled: b.disabled || b.hidden,
+      anims: document.getAnimations().filter((a) => a.effect && a.effect.target === b && a.effect.pseudoElement === '::before' && a.playState === 'running').map((a) => a.animationName) };
+  }, SEL);
+  // 這個對話的假資料帶著附件與佇列（一直有東西可送）：先清掉
+  Object.assign(b14.host.conv(C).composer, { attachments: [], queue: [] });
+  await b14.host.pushComposer(C);
+  await yp.fill(`${SEL} .cbox textarea`, '');
+  await sleep(200);
+  const arm0 = await armedOf();
+  await yp.keyboard.type('a');
+  const arm1 = await armedOf();
+  await sleep(750);
+  await yp.keyboard.type('b');
+  const arm2 = await armedOf();
+  await yp.keyboard.press('Backspace');
+  await yp.keyboard.press('Backspace');
+  await sleep(80);
+  const arm3 = await armedOf();
+  await yp.keyboard.type('c');
+  const arm4 = await armedOf();
+  check('fxSendArmed', !arm0.cls && arm0.disabled && arm1.cls && !arm1.disabled && arm1.anims.join() === 'fx-armed' && !arm2.cls && arm2.anims.length === 0
+    && !arm3.cls && arm3.disabled && arm4.cls && arm4.anims.join() === 'fx-armed', { arm0, arm1, arm2, arm3, arm4 });
+  await yp.fill(`${SEL} .cbox textarea`, '');
+
+  // 選了模型：那顆晶片上一道斜光掃過一次（::after 的 fx-chip-set，只動 transform）；再選同一個不播
+  const modelSel = `${SEL} .cbar > .pick:not(.codex-tools):not([hidden])`;
+  const chipOf = () => yp.evaluate((s) => {
+    const b = document.querySelector(s);
+    const a = document.getAnimations().filter((x) => x.effect && x.effect.target === b && x.effect.pseudoElement === '::after' && x.playState === 'running');
+    return { cls: b.classList.contains('fx-chip-set'), names: a.map((x) => x.animationName), overflow: getComputedStyle(b).overflow,
+      props: a[0] ? [...new Set(a[0].effect.getKeyframes().flatMap((f) => Object.keys(f)))].filter((f) => !['offset', 'easing', 'composite', 'computedOffset'].includes(f)).sort().join() : null };
+  }, modelSel);
+  await sleep(700);
+  await yp.click(modelSel);
+  await yp.waitForSelector('.menu .menu-item:not(.checked)', { timeout: 3000 });
+  await yp.click('.menu .menu-item[role="menuitemradio"]:not(.checked)');
+  const chip1 = await chipOf();
+  await sleep(800);
+  await yp.click(modelSel);
+  await yp.waitForSelector('.menu .menu-item.checked', { timeout: 3000 });
+  await yp.click('.menu .menu-item.checked');
+  const chip2 = await chipOf();
+  check('fxChipSet', chip1.cls && chip1.names.join() === 'fx-chip-set' && chip1.props === 'transform' && chip1.overflow === 'hidden' && !chip2.cls && chip2.names.length === 0, { chip1, chip2 });
+
+  // 游標光：滑鼠滑到輸入框上才在 .cbox 最前面建立一個 .cbox-lume（不接滑鼠；裡面兩個圓，邊框那一層以遮罩只露出邊），兩個圓以 transform 移到滑鼠的位置、
+  // 跟著滑鼠走；沒有 CSS 動畫（只有淡入淡出的轉場）；離開就淡出、will-change 拿掉；再滑上去不會再建一個
+  const cbN = await yp.locator(`${SEL} .cbox`).boundingBox();
+  const lumeOf = () => yp.evaluate((q) => {
+    const box = document.querySelector(q + ' .cbox');
+    const l = box.querySelector(':scope > .cbox-lume');
+    if (!l) return null;
+    const fill = l.querySelector('.lume-fill > i'), rim = l.querySelector('.lume-rim > i');
+    const rcs = getComputedStyle(l.querySelector('.lume-rim'));
+    return { count: document.querySelectorAll(q + ' .cbox-lume').length, first: box.firstElementChild === l, on: l.classList.contains('on'), opacity: getComputedStyle(l).opacity,
+      events: getComputedStyle(l).pointerEvents, fill: fill.style.transform, rim: rim.style.transform, will: getComputedStyle(fill).willChange,
+      mask: rcs.maskComposite || rcs.webkitMaskComposite || '', hidden: l.getAttribute('aria-hidden'),
+      css: document.getAnimations().filter((a) => a.constructor.name === 'CSSAnimation' && a.effect && l.contains(a.effect.target)).length };
+  }, SEL);
+  const nearAt = (t, x, y) => { const m = /^translate\((-?\d+)px, (-?\d+)px\)$/.exec(t || ''); return !!m && Math.abs(Number(m[1]) - x) <= 1 && Math.abs(Number(m[2]) - y) <= 1; };
+  await yp.mouse.move(cbN.x + 300, Math.max(120, cbN.y - 260));
+  await sleep(400);
+  const lume0 = await lumeOf();
+  await yp.mouse.move(cbN.x + 120, cbN.y + 20);
+  await yp.mouse.move(cbN.x + 200, cbN.y + 30, { steps: 3 });
+  await sleep(450);
+  const lume1 = await lumeOf();
+  await yp.locator(`${SEL} .dock`).screenshot({ path: outFile('fx-composer-lume.png') }).catch(() => {});
+  await yp.mouse.move(cbN.x + 420, cbN.y + 44, { steps: 4 });
+  await sleep(120);
+  const lume2 = await lumeOf();
+  await yp.mouse.move(cbN.x + 300, Math.max(120, cbN.y - 260), { steps: 4 });
+  await sleep(450);
+  const lume3 = await lumeOf();
+  await yp.mouse.move(cbN.x + 260, cbN.y + 30, { steps: 3 });
+  await sleep(150);
+  const lume4 = await lumeOf();
+  await yp.mouse.move(cbN.x + 300, Math.max(120, cbN.y - 260), { steps: 4 });
+  check('fxComposerLume', (lume0 === null || (!lume0.on && lume0.opacity === '0')) && !!lume1 && lume1.count === 1 && lume1.first && lume1.on && lume1.opacity === '1' && lume1.events === 'none'
+    && nearAt(lume1.fill, 200, 30) && lume1.rim === lume1.fill && lume1.will === 'transform' && /exclude/.test(lume1.mask) && lume1.hidden === 'true' && lume1.css === 0
+    && !!lume2 && nearAt(lume2.fill, 420, 44) && !!lume3 && !lume3.on && lume3.opacity === '0' && lume3.will === 'auto'
+    && !!lume4 && lume4.count === 1 && lume4.on, { lume0, lume1, lume2, lume3, lume4 });
+
+  // 這一批沒有新增持續的動畫：做完上面每一項之後無限循環的動畫數不比一開始多；暫時的元素與一次性的 class 都拿掉了、游標光沒亮著
+  await sleep(900);
+  const loops14b = await loops14();
+  const left14 = await yp.evaluate(() => ({ temp: document.querySelectorAll('.fx-runners, .fx-inject').length, cls: document.querySelectorAll('.fx-armed, .fx-chip-set').length,
+    lumeOn: document.querySelectorAll('.cbox-lume.on').length }));
+  check('fxBatch14NoNewLoops', loops14b <= loops14a && left14.temp === 0 && left14.cls === 0 && left14.lumeOn === 0, { loops14a, loops14b, left14 });
+  await closeApp(b14);
+
   // ───── 四窗格（1100 寬）：窄的對話欄裡刻度尺貼在留白裡、不壓到項目 ─────
   const grid = await openApp('fx-grid', { vp: { w: 1100, h: 700 }, layout: FOUR_PANES });
   await grid.page.waitForSelector(`${SEL}:not(.loading) .items`, { state: 'attached', timeout: 8000 });
@@ -3045,6 +3305,18 @@ export async function runFx(ctx, vp) {
     await sleep(150);
     const calmSpark = await a.page.evaluate(() => Array.from(document.querySelectorAll('.spark-wipe, .spark-svg')).flatMap((e) => e.getAnimations().filter((x) => x.playState === 'running').map((x) => x.animationName)));
     check('fx' + tag + 'NoNewOneShots', !calmCard.scr && calmCard.pop.length === 0 && calmSpark.length === 0, { calmCard, calmSpark });
+    // 第十五批：圓環不開機、用量變了沒有差額與閃光
+    const bootCalm = await a.page.evaluate(() => ({ scan: document.querySelectorAll('.fx-ring-scan').length, cols: document.querySelectorAll('.ring-col').length,
+      boot: Array.from(document.querySelectorAll('.ring-col .ring, .ring-col .ring-val')).flatMap((e) => e.getAnimations().filter((x) => x.playState === 'running').map((x) => x.animationName)) }));
+    const cr = a.host.accounts.find((x) => x.usage && Array.isArray(x.usage.windows) && x.usage.windows.length) || a.host.accounts[0];
+    const cu0 = JSON.parse(JSON.stringify(cr.usage));
+    cr.usage = Object.assign({}, cu0, { windows: cu0.windows.map((w, i) => (i === 0 ? Object.assign({}, w, { percent: (Number(w.percent) || 0) >= 50 ? 12 : 88, severity: 'max' }) : w)) });
+    a.host.pushAccounts();
+    await sleep(160);
+    const chgCalm = await a.page.evaluate(() => document.querySelectorAll('.fx-ring-delta, .fx-ring-flare, .fx-ring-shock, .fx-ring-scan').length);
+    cr.usage = cu0;
+    a.host.pushAccounts();
+    check('fx' + tag + 'NoBatch15', bootCalm.cols >= 2 && bootCalm.scan === 0 && bootCalm.boot.length === 0 && chgCalm === 0, { bootCalm, chgCalm });
     // 第十二批：不播點按準星、待辦全部完成不迸碎片、程式碼框沒有行準星、離開很久再回來不掃描
     await a.host.send({ type: 'showView', view: 'chat' });
     await sleep(150);
@@ -3097,6 +3369,25 @@ export async function runFx(ctx, vp) {
       pane: Array.from(document.querySelectorAll('.pane')).flatMap((el) => el.getAnimations().filter((x) => x.playState === 'running' && x.animationName === 'fx-pane-in')).length }), SEL);
     calm13.lock = calmLock;
     check('fx' + tag + 'NoBatch13', calm13.lock === 0 && calm13.keys === 0 && calm13.beam === 0 && calm13.edge === 0 && calm13.can && calm13.pane === 0, calm13);
+    // 第十四批：聚焦沒有流光、貼上沒有掃描光、滑鼠在輸入框上沒有游標光、打第一個字送出鈕不播上膛的動畫
+    const c14box = await a.page.locator(`${SEL} .cbox`).first().boundingBox();
+    await a.page.mouse.move(c14box.x + 150, c14box.y + 24, { steps: 3 });
+    await sleep(120);
+    const calm14 = await a.page.evaluate((q) => {
+      const ta = document.querySelector(q + ' .cbox textarea');
+      ta.blur();
+      ta.focus();
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));
+      return { runners: document.querySelectorAll('.fx-runners').length, inject: document.querySelectorAll('.fx-inject').length, lume: document.querySelectorAll('.cbox-lume').length };
+    }, SEL);
+    await a.page.fill(`${SEL} .cbox textarea`, '');
+    await a.page.keyboard.type('z');
+    calm14.armed = await a.page.evaluate((q) => {
+      const b = document.querySelector(q + ' .cbtn.send');
+      return document.getAnimations().filter((x) => x.effect && x.effect.target === b && x.effect.pseudoElement === '::before' && x.playState === 'running').length;
+    }, SEL);
+    await a.page.fill(`${SEL} .cbox textarea`, '');
+    check('fx' + tag + 'NoBatch14', calm14.runners === 0 && calm14.inject === 0 && calm14.lume === 0 && calm14.armed === 0, calm14);
     await closeApp(a);
   }
 

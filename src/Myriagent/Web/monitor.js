@@ -49,6 +49,55 @@ const setData = (el, k, v) => { if (el.dataset[k] !== v) el.dataset[k] = v; };
 const setAttr = (el, k, v) => { if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
 const setStyle = (el, k, v) => { if (el.style.getPropertyValue(k) !== v) el.style.setProperty(k, v); };
 /** 分格長條的填色（monitor.css 的 .mon-seg-fill）：以 transform 從左邊縮放到百分比，不改 width（不重排版面，轉場交給合成器） */
+/**
+ * 能不能播補間：沒有要求減少動態、沒有關掉動態效果、頁面看得到（看不到時動畫不走，回來會一次跳完）、視窗有焦點
+ * （沒有焦點時只留狀態指示——同 fx.css 的 inactive 區段：補間雖然交給合成器，每一段還是多幾個合成圖層）。不能補間時和以前一樣每筆直接換
+ */
+const canTween = () => !calmMotion() && document.visibilityState === 'visible' && document.documentElement.dataset.window !== 'inactive';
+// 捲出面板的卡片不補間（seen 記在卡片元素上；還沒量到的當成看得到）
+let seenObs = null;
+function watchSeen(el) {
+  if (typeof IntersectionObserver !== 'function') return;
+  if (!seenObs) seenObs = new IntersectionObserver((entries) => { for (const e of entries) e.target._monSeen = e.isIntersecting; }, { root: listEl });
+  seenObs.observe(el);
+}
+const cancelAnim = (a) => { if (a) { try { a.cancel(); } catch { /* 忽略 */ } } };
+
+/**
+ * 會滾動的數字（量表中間的大數字、流量、延遲、溫度、顯示卡、磁碟的百分比）：正在滾的每個數字各一個合成圖層（2026-12-03 實機版面量到
+ * 多約 40 個；使用者說這個面板平常不開、開著時可以多用一點特效，所以全部都滾），滾完就沒有。每個數字一格（.mon-roll；真正的字還在、只是透明，偽元素是 0～9 的直排、以 transform 轉場滾到那個數字），其他的字照原樣。
+ * 形狀沒變只改那幾格（monitorrules.rollParts）；textContent 和以前一樣是那個字串
+ */
+function setRoll(el, text) {
+  if (el._roll === text) return;
+  const shape = R.rollShape(text);
+  const parts = R.rollParts(text);
+  if (el._shape !== shape || !el._cells) {
+    el.textContent = '';
+    el._cells = [];
+    for (const p of parts) {
+      if (p.d === undefined) { el.append(p.t); continue; }
+      const cell = h('span', { class: 'mon-roll', text: String(p.d) });
+      cell.style.setProperty('--d', String(p.d));
+      cell._d = p.d;
+      el._cells.push(cell);
+      el.append(cell);
+    }
+    el._shape = shape;
+  } else {
+    let i = 0;
+    for (const p of parts) {
+      if (p.d === undefined) continue;
+      const cell = el._cells[i++];
+      if (cell._d === p.d) continue;
+      cell._d = p.d;
+      cell.firstChild.data = String(p.d);
+      cell.style.setProperty('--d', String(p.d));
+    }
+  }
+  el._roll = text;
+}
+
 const setSegFill = (el, pct) => setStyle(el, 'transform', 'scaleX(' + Math.round(Math.min(100, Math.max(0, pct)) * 10) / 1000 + ')');
 
 /**
@@ -138,13 +187,14 @@ function render(now, changedKeys = null) {
   const keep = new Set();
   rows.forEach((row, i) => {
     let c = cards.get(row.key);
-    if (!c) { c = createCard(!!row.hub); cards.set(row.key, c); }
+    if (!c) { c = createCard(!!row.hub); cards.set(row.key, c); watchSeen(c.el); }
     keep.add(row.key);
     updateCard(c, row, now, !!(changedKeys && changedKeys.has(row.key)));
     if (listEl.children[i] !== c.el) listEl.insertBefore(c.el, listEl.children[i] || null);
   });
   for (const [key, c] of cards) {
     if (keep.has(key)) continue;
+    if (seenObs) seenObs.unobserve(c.el);
     c.el.remove();
     cards.delete(key);
   }
@@ -229,11 +279,16 @@ function updateCard(c, row, now, redrawCharts) {
     return;
   }
 
+  // 這台的取樣間隔＝補間的長度（量表的弧、走勢圖的滑動、圖右緣的光點都走這麼久，剛好接上下一筆）
+  const rec = history.get(row.key);
+  const points = rec ? rec.points : [];
+  const gap = c.el._monSeen === false ? 0 : R.sampleGap(points);
+
   // CPU、記憶體、延遲
   const cpuLv = R.cpuLevel(s.cpu);
-  setGauge(c.cpu, s.cpu, cpuLv, s.cores ? s.cores + ' 核心' : '', 'CPU 使用率');
+  setGauge(c.cpu, s.cpu, cpuLv, s.cores ? s.cores + ' 核心' : '', 'CPU 使用率', gap);
   const memPct = R.pct(s.memUsed, s.memTotal);
-  setGauge(c.mem, memPct, R.memLevel(memPct), R.fmtPair(s.memUsed, s.memTotal), '記憶體使用率');
+  setGauge(c.mem, memPct, R.memLevel(memPct), R.fmtPair(s.memUsed, s.memTotal), '記憶體使用率', gap);
   // 單機版（store.js 的 isStandalone）沒有伺服器：不顯示「與伺服器的延遲」的量表與走勢，CPU 與記憶體排成兩欄（monitor.css 的 .mon-gauges.two）。
   // 每次更新才決定（卡片可能在 init 之前、還不知道是哪一種版本時就建好了）
   const solo = isStandalone();
@@ -248,21 +303,20 @@ function updateCard(c, row, now, redrawCharts) {
   updateHardware(c, s);
   updateDisks(c, s.disks);
 
-  // 走勢圖：只在這台有新樣本時重畫（同一份資料會隨別台的更新重送）
-  const rec = history.get(row.key);
-  const points = rec ? rec.points : [];
+  // 走勢圖：只在這台有新樣本時重畫（同一份資料會隨別台的更新重送）；第一次畫（或隔了一段沒資料）不滑動
   if (redrawCharts || c.charted !== true) {
-    drawChart(c.net, points, ['rx', 'tx'], R.MIN_RATE_SCALE, R.fmtRate, R.niceRate);
-    if (c.rtt) drawChart(c.rtt, points, ['rtt'], R.MIN_RTT_SCALE, (v) => R.fmtRtt(v) + ' ms', R.niceMax);
+    const slide = redrawCharts && c.charted === true ? gap : 0;
+    drawChart(c.net, points, ['rx', 'tx'], R.MIN_RATE_SCALE, R.fmtRate, R.niceRate, slide);
+    if (c.rtt) drawChart(c.rtt, points, ['rtt'], R.MIN_RTT_SCALE, (v) => R.fmtRtt(v) + ' ms', R.niceMax, slide);
     c.charted = true;
   }
-  setText(c.net.legend.rx, R.fmtRate(s.netRx));
-  setText(c.net.legend.tx, R.fmtRate(s.netTx));
+  setRoll(c.net.legend.rx, R.fmtRate(s.netRx));
+  setRoll(c.net.legend.tx, R.fmtRate(s.netTx));
   refreshHover(c.net, now);
   if (c.rtt) {
     // 從來沒有延遲（未配對的這台、一直沒連上）：不畫空的延遲走勢；單機版一律不畫
     setHidden(c.rtt.el, solo || (s.rttMs === null && !points.some((p) => p.rtt !== null && p.rtt !== undefined)));
-    setText(c.rtt.legend.rtt, s.rttMs === null ? R.latencyLevel(null, row.self && !row.paired).text : R.fmtRtt(s.rttMs) + ' ms');
+    setRoll(c.rtt.legend.rtt, s.rttMs === null ? R.latencyLevel(null, row.self && !row.paired).text : R.fmtRtt(s.rttMs) + ' ms');
     refreshHover(c.rtt, now);
   }
 }
@@ -277,26 +331,51 @@ function gauge(label, kind) {
     svgEl('svg', { viewBox: '0 0 72 72', focusable: 'false' },
       svgEl('circle', { cx: 36, cy: 36, r: 33.5, class: 'mon-g-ticks' }),
       svgEl('circle', { cx: 36, cy: 36, r: 33.5, class: 'mon-g-comet', pathLength: 100 })));
-  const arc = svgEl('circle', { cx: 36, cy: 36, r: 27, class: 'mon-g-arc', pathLength: 100, 'stroke-dasharray': '100 100', 'stroke-dashoffset': '100', transform: 'rotate(-90 36 36)' });
+  // 值的弧：兩個半圓環（HTML 元素），各自在裁掉一半的框裡繞圓心轉 0～180 度——右半先轉進來（0～50%），轉滿了左半才接著（50～100%）。
+  // 只轉 transform，兩筆取樣之間的補間交給合成器（arcTo）；以前是 SVG 的 stroke-dashoffset，轉場要主執行緒每一格重畫，所以每秒直接跳
+  const ha = h('i'), hb = h('i');
+  const arc = h('span', { class: 'mon-g-arc', 'aria-hidden': 'true' }, h('span', { class: 'mon-g-half a' }, ha), h('span', { class: 'mon-g-half b' }, hb));
   const main = svgEl('svg', { viewBox: '0 0 72 72', class: 'mon-g-main', 'aria-hidden': 'true', focusable: 'false' },
-    svgEl('circle', { cx: 36, cy: 36, r: 27, class: 'mon-g-track' }), arc,
+    svgEl('circle', { cx: 36, cy: 36, r: 27.4, class: 'mon-g-track' }),
     svgEl('circle', { cx: 36, cy: 36, r: 21, class: 'mon-g-inner' }));
   const num = h('span', { class: 'mon-g-num' });
   const center = h('div', { class: 'mon-g-center', 'aria-hidden': 'true' }, h('span', { class: 'mon-g-val' }, num, h('span', { class: 'mon-g-unit', text: '%' })));
   const sev = h('span', { class: 'mon-g-sev' });
   const detail = h('div', { class: 'mon-g-detail' });
   const el = h('div', { class: 'mon-g', role: 'img', dataset: { kind } },
-    h('div', { class: 'mon-g-ring' }, spinEl, main, center),
+    h('div', { class: 'mon-g-ring' }, spinEl, main, center, arc),
     h('div', { class: 'mon-g-label' }, h('span', { text: label }), sev), detail);
-  return { el, spinEl, arc, num, sev, detail, label };
+  return { el, spinEl, arc, ha, hb, num, sev, detail, label, tw: null, anims: null };
 }
 
-function setGauge(g, p, lv, detail, aria) {
+/**
+ * 弧走到 v（0～100）：樣式直接寫成最後的角度，再疊一段從「現在顯示到的地方」線性走過去的補間（dur 毫秒，Web Animations、只動 transform）。
+ * 目標沒變就什麼都不做（每秒的重畫、別台的更新都會再呼叫一次）；不能補間（第一次、減少動態、頁面看不到）就直接到位
+ */
+function arcTo(g, v, dur) {
+  if (g.tw && g.tw.to === v) return;
+  const now = performance.now();
+  const cur = R.tweenNow(g.tw, now);
+  const end = R.arcHalves(v);
+  setStyle(g.ha, 'transform', 'rotate(' + end.a + 'deg)');
+  setStyle(g.hb, 'transform', 'rotate(' + end.b + 'deg)');
+  if (g.anims) { cancelAnim(g.anims[0]); cancelAnim(g.anims[1]); g.anims = null; }
+  if (cur === null || !(dur > 0) || Math.abs(cur - v) < 0.15 || !canTween()) { g.tw = { from: v, to: v, t0: now, dur: 0 }; return; }
+  const f = R.arcFrames(cur, v);
+  // 只替角度真的會變的那一半開補間：不到 50% 時左半整個在裁切框外，替它開一段 0 度到 0 度的補間，Chrome 判定「動畫沒有效果」、不交給合成器，
+  // 反而在主執行緒每一格空轉（2026-12-03 追蹤：compositeFailed 131072，視窗沒有焦點時主執行緒 27 → 240 ms／秒）
+  const run = (el, list) => (list.some((x) => x.deg !== list[0].deg)
+    ? el.animate(list.map((x) => ({ transform: 'rotate(' + x.deg + 'deg)', offset: x.offset })), { duration: dur, easing: 'linear' }) : null);
+  g.anims = [run(g.ha, f.a), run(g.hb, f.b)];
+  g.tw = { from: cur, to: v, t0: now, dur };
+}
+
+function setGauge(g, p, lv, detail, aria, gap) {
   setData(g.el, 'sev', lv.sev);
-  const v = p === null ? 0 : Math.min(100, Math.max(0, p));
-  setStyle(g.arc, 'stroke-dashoffset', String(Math.round((100 - v) * 10) / 10));
+  const v = p === null ? 0 : Math.round(Math.min(100, Math.max(0, p)) * 10) / 10;
   setHidden(g.arc, p === null);
-  setText(g.num, R.fmtPct(p));
+  if (p === null) { g.tw = null; arcTo(g, 0, 0); g.tw = null; } else arcTo(g, v, gap);
+  setRoll(g.num, R.fmtPct(p));
   const sevText = lv.sev === 'warn' || lv.sev === 'max' ? lv.text : '';
   setText(g.sev, sevText);
   setHidden(g.sev, !sevText);
@@ -325,7 +404,7 @@ function setLatency(d, rtt, unpaired) {
   const lv = R.latencyLevel(rtt, unpaired);
   setData(d.el, 'tier', lv.tier);
   setData(d.bars, 'bars', String(lv.bars));
-  setText(d.num, R.fmtRtt(rtt));
+  setRoll(d.num, R.fmtRtt(rtt));
   setHidden(d.unit, rtt === null);
   setText(d.tier, lv.text);
   setAttr(d.el, 'aria-label', '與伺服器的延遲 ' + (rtt === null ? lv.text : R.fmtRtt(rtt) + ' 毫秒，' + lv.text));
@@ -346,7 +425,7 @@ function connectionsDial() {
 }
 
 function setConnections(d, s) {
-  setText(d.num, s.devices === null ? '—' : String(s.devices));
+  setRoll(d.num, s.devices === null ? '—' : String(s.devices));
   setText(d.browsers, s.browsers === null ? '' : s.browsers + ' 個瀏覽器');
   const text = R.hubConnections(s);
   setAttr(d.el, 'aria-label', '連線：' + (text || '不明'));
@@ -369,7 +448,7 @@ function setHwRow(r, o) {
   setText(r.name, o.name);
   setData(r.el, 'sev', o.lv.sev);
   setSegFill(r.fill, o.pct ?? 0);
-  setText(r.val, o.val);
+  setRoll(r.val, o.val);
   setText(r.extra, o.extra);
   setAttr(r.el, 'aria-label', o.label);
   r.el.title = o.label;
@@ -423,7 +502,7 @@ function updateDisks(c, disks) {
     const lv = R.diskLevel(p);
     setData(r.el, 'sev', lv.sev);
     setSegFill(r.fill, p);
-    setText(r.pct, R.fmtPct(p) + '%');
+    setRoll(r.pct, R.fmtPct(p) + '%');
     const sizeText = R.fmtPair(d.used, d.total);
     setText(r.size, sizeText);
     const note = lv.sev === 'warn' || lv.sev === 'max' ? '，' + lv.text : '';
@@ -446,10 +525,13 @@ function chart(kind, height) {
   const id = 'mon' + (++uid);
   const series = kind === 'net' ? ['rx', 'tx'] : ['rtt'];
   const defs = svgEl('defs');
-  const svg = svgEl('svg', { class: 'mon-chart-svg', viewBox: `0 0 ${CW} ${height}`, preserveAspectRatio: 'none', 'aria-hidden': 'true', focusable: 'false' }, defs,
+  const box = { viewBox: `0 0 ${CW} ${height}`, preserveAspectRatio: 'none', 'aria-hidden': 'true', focusable: 'false' };
+  // 格線另外一張、不跟著滑動（虛線跟著滑的話，每多一筆取樣就跳回去一次）
+  const grid = svgEl('svg', { class: 'mon-chart-svg', ...box },
     svgEl('line', { x1: 0, x2: CW, y1: 0.5, y2: 0.5, class: 'mon-chart-grid' }),
     svgEl('line', { x1: 0, x2: CW, y1: height / 2, y2: height / 2, class: 'mon-chart-grid mid' }),
     svgEl('line', { x1: 0, x2: CW, y1: height - 0.5, y2: height - 0.5, class: 'mon-chart-base' }));
+  const svg = svgEl('svg', { class: 'mon-chart-svg', ...box }, defs);
   const paths = {};
   for (const k of series) {
     const grad = svgEl('linearGradient', { id: id + k, x1: 0, x2: 0, y1: 0, y2: 1 },
@@ -467,11 +549,16 @@ function chart(kind, height) {
   const cross = h('span', { class: 'mon-cross', hidden: true });
   const dots = {};
   const heads = {};
+  const headPos = {};
   for (const k of series) {
     dots[k] = h('span', { class: 'mon-dot', dataset: { series: k }, hidden: true });
     heads[k] = h('span', { class: 'mon-headdot', dataset: { series: k }, hidden: true });
+    // 光點的上下位置寫在外面這一層（transform，補間交給合成器）；光點自己的擴散動畫另外依流量調倍速（tempo），兩者不放在同一個元素上
+    headPos[k] = h('span', { class: 'mon-headpos' }, heads[k]);
   }
-  const plot = h('div', { class: 'mon-plot', style: { height: height + 'px' } }, svg, axis, cross, ...Object.values(heads), ...Object.values(dots));
+  // 走勢圖滑動的那一層（.mon-slide，只動 transform；外面 .mon-clip 裁掉滑出去的部分）：svg 元素自己的 transform 不能交給合成器
+  const slide = h('span', { class: 'mon-slide' }, svg);
+  const plot = h('div', { class: 'mon-plot', style: { height: height + 'px' } }, grid, axis, h('span', { class: 'mon-clip' }, slide), cross, ...Object.values(headPos), ...Object.values(dots));
   const legend = {};
   const head = h('div', { class: 'mon-chart-head' });
   if (kind === 'net') {
@@ -485,28 +572,57 @@ function chart(kind, height) {
     head.append(h('span', { class: 'mon-chart-title', text: '延遲走勢' }), h('span', { class: 'grow' }), legend.rtt);
   }
   const el = h('div', { class: 'mon-chart', dataset: { kind } }, head, plot);
-  const ch = { el, plot, paths, axis, cross, dots, heads, legend, kind, series, height, points: [], max: 1, fmt: String, hover: null };
+  const ch = { el, plot, paths, axis, cross, dots, heads, headPos, slide, legend, kind, series, height, points: [], max: 1, fmt: String, hover: null,
+    map: null, tw: null, anim: null, headTw: {}, headAnim: {} };
   plot.addEventListener('pointermove', (e) => { ch.hover = { x: e.clientX }; refreshHover(ch, Date.now()); });
   plot.addEventListener('pointerleave', () => { ch.hover = null; refreshHover(ch, Date.now()); });
   return ch;
 }
 
-function drawChart(ch, points, keys, floor, fmt, nice) {
+/**
+ * slideMs > 0：這次是多了一筆取樣的重畫——整張圖先擺回重畫前的樣子再線性滑到定位（monitorrules.chartShift），右緣的光點跟著走到新的高度，
+ * 都走 slideMs（這台的取樣間隔），下一筆到的時候剛好接上；刻度變了（整條線的高度都換了）、偏太多、不能補間時直接換成新的
+ */
+function drawChart(ch, points, keys, floor, fmt, nice, slideMs = 0) {
   const win = R.windowPoints(points);
+  const prevMax = ch.max, prevMap = ch.map;
   ch.points = win;
   ch.fmt = fmt;
   ch.max = R.scaleFor(win, keys, floor, nice);
   setText(ch.axis, fmt(ch.max));
   const last = win.length ? win[win.length - 1] : null;
+  ch.map = last ? { t1: last.t, span: R.spanOf(win) } : null;
+  const now = performance.now();
+  const tween = slideMs > 0 && prevMax === ch.max && canTween();
   for (const k of keys) {
-    const p = R.sparkPaths(win, k, CW, ch.height, ch.max);
+    const p = R.sparkPaths(points, k, CW, ch.height, ch.max, R.SLIDE_LEAD_MS);
     setAttr(ch.paths[k].line, 'd', p.line);
     setAttr(ch.paths[k].area, 'd', p.area);
-    // 最新一點的光點（右緣）
+    // 最新一點的光點（右緣）：高度是像素（圖的高度固定），從現在顯示到的高度走到新的
     const v = last ? last[k] : null;
-    const head = ch.heads[k];
-    setHidden(head, v === null || v === undefined);
-    if (v !== null && v !== undefined) setStyle(head, 'top', yPct(v, ch.max) + '%');
+    const head = ch.heads[k], pos = ch.headPos[k];
+    const none = v === null || v === undefined;
+    setHidden(head, none);
+    cancelAnim(ch.headAnim[k]);
+    ch.headAnim[k] = null;
+    if (none) { ch.headTw[k] = null; continue; }
+    const y = Math.round((1 - Math.min(1, Math.max(0, v / ch.max))) * ch.height * 10) / 10;
+    const cur = tween ? R.tweenNow(ch.headTw[k], now) : null;
+    setStyle(pos, 'transform', 'translateY(' + y + 'px)');
+    if (cur !== null && Math.abs(cur - y) >= 0.3) {
+      ch.headAnim[k] = pos.animate([{ transform: 'translateY(' + Math.round(cur * 10) / 10 + 'px)' }, { transform: 'translateY(' + y + 'px)' }], { duration: slideMs, easing: 'linear' });
+      ch.headTw[k] = { from: cur, to: y, t0: now, dur: slideMs };
+    } else ch.headTw[k] = { from: y, to: y, t0: now, dur: 0 };
+  }
+  // 整張圖的滑動
+  const from = tween ? R.shiftCompose(R.shiftNow(ch.tw, now), R.chartShift(prevMap, ch.map)) : null;
+  cancelAnim(ch.anim);
+  ch.anim = null;
+  ch.tw = null;
+  if (from && (from.a !== 1 || from.b !== 0)) {
+    ch.anim = ch.slide.animate([{ transform: 'translateX(' + Math.round(from.b * 100000) / 1000 + '%) scaleX(' + from.a + ')' }, { transform: 'translateX(0%) scaleX(1)' }],
+      { duration: slideMs, easing: 'linear' });
+    ch.tw = { a: from.a, b: from.b, t0: now, dur: slideMs };
   }
 }
 

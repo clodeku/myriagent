@@ -19,10 +19,10 @@ import { contextShown, contextPercent, contextLabel, contextSeverity, contextMar
 import { HISTORY_KEY, LEGACY_HISTORY_KEY, parseStore, historyOf, pushStore, moveStore, idleNav, historyMove, mergeRecall, RECALL_LIMIT } from './historyrules.js';
 import { tokenCounter } from './tokenfx.js';
 import { createDraftSync, noteSent } from './draftsync.js';
-import { keyFxDue, KEY_FX_MS, parseTurnTokens, gaugeFx, meterCells, infoWindows, rttLabel, tokenRate, pruneRateSamples, rateLabel, compactDrop, fmtTokK, byteRate, uploadReadout, smoothRate, delegateMeta } from './fxrules.js';
+import { keyFxDue, KEY_FX_MS, fxGapDue, FOCUS_FX_GAP_MS, INJECT_FX_GAP_MS, sendArmed, parseTurnTokens, gaugeFx, meterCells, infoWindows, rttLabel, tokenRate, pruneRateSamples, rateLabel, compactDrop, fmtTokK, byteRate, uploadReadout, smoothRate, delegateMeta } from './fxrules.js';
 import { sessionTotals } from './remoterules.js';
 import { MATRIX_GLYPHS, fmtShort, fmtTokens } from './tokenrules.js';
-import { showsSending, failureOf, CONTINUE_TEXT, continueTextOf, continueTitle, enterSends } from './sendrules.js';
+import { showsSending, failureOf, CONTINUE_TEXT, continueTextOf, continueTitle, enterSends, menuRefocusesInput } from './sendrules.js';
 import { isHandheld } from './voicemsgrules.js';
 import { calmMotion } from './theme.js';
 import { tempFx } from './fxburst.js';
@@ -305,6 +305,9 @@ export class Composer {
     this.contBtn = iconButton('continue', continueTitle({ text: this.continueText() }), () => this.sendContinue(), 'cont');
     this.contBtn.dataset.field = 'continue';
     this.bar = h('div', { class: 'cbar' }, this.attachBtn, this.atBtn, this.permBtn, this.modelBtn, this.effortBtn, this.agentBtn, this.styleBtn, this.codexBtn, h('span', { class: 'grow' }), this.ctxEl, this.contBtn, this.voice.el, this.stopBtn, this.sendBtn);
+    // 按下輸入列的按鈕那一刻是不是正在打字（refocusesInput：選單關掉之後手機要不要把焦點放回輸入框）
+    this.typingAtPress = false;
+    this.bar.addEventListener('pointerdown', () => { this.typingAtPress = document.activeElement === this.ta; }, true);
     this.suggest = h('div', { class: 'suggest', hidden: true, role: 'listbox' });
     this.box = h('div', { class: 'cbox' }, this.suggest, this.chips, this.upChips, this.busyEl, this.ta, this.bar, this.fileInput);
     this.info = h('div', { class: 'cinfo' });
@@ -350,12 +353,21 @@ export class Composer {
     this.draftSync = createDraftSync(this);
     this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
 
-    this.ta.addEventListener('input', () => { this.draftSync.input(); this.autosize(); this.updateSend(); this.checkTrigger(); this.keyFx(); });
+    this.ta.addEventListener('input', () => {
+      this.draftSync.input();
+      this.autosize();
+      this.userTyping = true; // 送出鈕的「上膛」只在使用者自己打字時播（updateSend）
+      this.updateSend();
+      this.userTyping = false;
+      this.checkTrigger();
+      this.keyFx();
+    });
+    this.ta.addEventListener('focus', () => this.focusFx());
     this.ta.addEventListener('keydown', (e) => this.onKeyDown(e));
     this.ta.addEventListener('keyup', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') this.checkTrigger(); });
     this.ta.addEventListener('click', () => this.checkTrigger());
     this.ta.addEventListener('blur', () => setTimeout(() => { if (!this.el.contains(document.activeElement)) this.closeSuggest(); }, 120));
-    this.ta.addEventListener('paste', (e) => this.onPaste(e));
+    this.ta.addEventListener('paste', (e) => { this.injectFx(); this.onPaste(e); });
     this.suggest.addEventListener('pointerdown', (e) => e.preventDefault()); // 不讓輸入框失焦
     this.doSearch = debounce((q) => {
       const req = nextRequestId('s');
@@ -1033,6 +1045,19 @@ export class Composer {
     return { value, efforts, defaultEffort, supported: value === 'default' || efforts.includes(value) };
   }
 
+  /**
+   * 輸入列的選單關掉之後焦點放回哪裡：輸入框，或 null（留在開選單的那顆按鈕，ui.js openMenu 的預設）。
+   * 手機、平板只有按下按鈕時本來就在打字才放回輸入框，不然螢幕鍵盤會跳出來（sendrules.menuRefocusesInput）
+   */
+  menuRestore() {
+    return this.refocusesInput() ? this.ta : null;
+  }
+
+  /** typing：現在輸入框有焦點（鍵盤快速鍵開的選單），或按下輸入列按鈕的那一刻有（Android 一按按鈕焦點就移走，所以在 pointerdown 記） */
+  refocusesInput() {
+    return menuRefocusesInput({ handheld: handheld(), typing: document.activeElement === this.ta || this.typingAtPress });
+  }
+
   setOption(key, value) {
     if (isCollaborator()) return; // 多人協作：模型、強度、權限模式、代理與風格只有擁有者能改
     const hd = this.header;
@@ -1044,6 +1069,9 @@ export class Composer {
     if (key === 'model' && !this.currentEffort().supported) hd.effort = 'default';
     const after = { [key]: hd[key], effort: hd.effort };
     this.renderToolbar();
+    // 選了模型、推理強度：那顆晶片上一道光掃過一次（fx.css 的 .fx-chip-set；權限模式有自己的角框閃爍）
+    const chip = key === 'model' ? this.modelBtn : key === 'effort' ? this.effortBtn : null;
+    if (chip && before[key] !== value && !calmMotion()) replayClass(chip, 'fx-chip-set', 620);
     const cid = post({ cmd: 'setOption', conversationId: this.conv.id, key, value });
     // 〔遠端〕改的是別台電腦的對話（瀏覽器版、桌面的副本）：被拒或結果不明時那台沒改、不會有新的標頭，畫面回到原本的值
     if (typeof cid === 'string') track(cid, { onSettle: (st) => { if (st !== 'done') this.revertOption(hd, before, after); } });
@@ -1078,13 +1106,14 @@ export class Composer {
       onSelect: () => this.choosePermission(m, false),
     }));
     items.push({ type: 'custom', node: h('div', { class: 'menu-foot' }, h('kbd', { text: 'Shift+Tab' }), h('span', { text: '在輸入框裡依序切換' })) });
-    openMenu(this.permBtn, items, { placement: 'top-start', minWidth: 280, keyboard, restoreFocus: this.ta, className: 'menu-perm' });
+    openMenu(this.permBtn, items, { placement: 'top-start', minWidth: 280, keyboard, restoreFocus: this.menuRestore(), className: 'menu-perm' });
   }
 
   async choosePermission(mode, cycling) {
     const hd = this.header;
     if (!hd || mode.value === hd.permission) return;
     if (permissionTone(mode) === 'danger') {
+      const refocus = this.refocusesInput(); // 確認框開之前問：之後焦點在對話框上
       const r = await confirmFullAccess(mode, cycling);
       if (r === 'ok') this.setOption('permission', mode.value);
       else if (r === 'skip' && cycling) {
@@ -1092,7 +1121,7 @@ export class Composer {
         const next = modes[(modes.indexOf(mode) + 1) % modes.length];
         if (next && next.value !== hd.permission && permissionTone(next) !== 'danger') this.setOption('permission', next.value);
       }
-      this.focus();
+      if (refocus) this.focus();
       return;
     }
     this.setOption('permission', mode.value);
@@ -1131,7 +1160,7 @@ export class Composer {
           onSelect: () => setTimeout(() => (e.kind === 'agent' ? this.openAgentMenu(this.modelBtn) : this.openStyleMenu(this.modelBtn)), 0) });
       }
     }
-    openMenu(this.modelBtn, items, { placement: 'top-start', minWidth: 260, restoreFocus: this.ta });
+    openMenu(this.modelBtn, items, { placement: 'top-start', minWidth: 260, restoreFocus: this.menuRestore() });
   }
 
   openEffortMenu() {
@@ -1142,7 +1171,7 @@ export class Composer {
     // Ultracode（xhigh 加上動態工作流程，可以同時派多個代理）和一般強度不同：選單裡標成帳戶色的描邊與記號（fx.css 的 .mi-ultra）
     for (const e of ef.efforts) items.push({ label: EFFORT_LABEL[e] || e, desc: EFFORT_DESC[e], hint: e, checked: ef.value === e, cls: e === 'ultracode' ? 'mi-ultra' : null, onSelect: () => this.setOption('effort', e) });
     if (!ef.supported) items.push({ label: EFFORT_LABEL[ef.value] || ef.value, desc: '目前使用中，這個模型不支援', hint: ef.value, checked: true, onSelect: () => {} });
-    openMenu(this.effortBtn, items, { placement: 'top-start', minWidth: 180, restoreFocus: this.ta });
+    openMenu(this.effortBtn, items, { placement: 'top-start', minWidth: 180, restoreFocus: this.menuRestore() });
   }
 
   openAgentMenu(anchor) {
@@ -1168,7 +1197,7 @@ export class Composer {
     if (cur !== 'default' && !agents.some((a) => a.value === cur)) {
       items.push({ label: cur, desc: '目前使用中', checked: true, onSelect: () => {} });
     }
-    openMenu(anchor || this.agentBtn, items, { placement: 'top-start', minWidth: 240, restoreFocus: this.ta });
+    openMenu(anchor || this.agentBtn, items, { placement: 'top-start', minWidth: 240, restoreFocus: this.menuRestore() });
   }
 
   openStyleMenu(anchor) {
@@ -1184,7 +1213,7 @@ export class Composer {
         post({ cmd: 'setOutputStyle', conversationId: this.conv.id, style: s.value });
       },
     }));
-    openMenu(anchor || this.styleBtn, items, { placement: 'top-start', minWidth: 240, restoreFocus: this.ta });
+    openMenu(anchor || this.styleBtn, items, { placement: 'top-start', minWidth: 240, restoreFocus: this.menuRestore() });
   }
 
   // ───── 送出 ─────
@@ -1250,6 +1279,10 @@ export class Composer {
     this.stopBtn.hidden = !running;
     this.sendBtn.hidden = running && !has;
     this.sendBtn.disabled = blocked || (!has && !resume) || this.state.busy;
+    // 上膛：從沒有東西可送變成有、而且是使用者剛打的字（fxrules.sendArmed）——送出鈕外面一圈方框收進來一次
+    const armed = sendArmed(this.hadContent, has);
+    this.hadContent = has;
+    if (armed && this.userTyping && !this.sendBtn.disabled && !this.sendBtn.hidden && !calmMotion()) replayClass(this.sendBtn, 'fx-armed', 620);
     const enter = state.settings.enterToSend !== false;
     const steer = running && this.steers();
     const sendTitle = handheld() ? '送出' : enter ? '送出（Enter）' : '送出（Ctrl+Enter）';
@@ -1337,6 +1370,22 @@ export class Composer {
    * 打字的那一下角落的四顆燈亮一下（第十三批；fx.css 的 .cbox-keys）：第一次打字才建立那個元素，之後只以 Web Animations 動它的 opacity
    * （合成器；平常透明、沒有動畫）。連續打字最多每 KEY_FX_GAP_MS 重播一次；減少動態、關掉動態效果時不做
    */
+  /** 聚焦的那一下：上下緣各一道流光反向滑過一次（fx.css 的 .fx-runners，只動 transform／opacity；播完移除） */
+  focusFx() {
+    const now = performance.now();
+    if (!fxGapDue(now, this.focusFxAt, FOCUS_FX_GAP_MS)) return;
+    this.focusFxAt = now;
+    tempFx(this.box, 'fx-runners', 640, h('i'), h('i'));
+  }
+
+  /** 有東西進到輸入框的那一下（貼上、附加或拖進檔案、放回輸入框）：一道掃描光由左往右掃過一次（.fx-inject；播完移除） */
+  injectFx() {
+    const now = performance.now();
+    if (!fxGapDue(now, this.injectFxAt, INJECT_FX_GAP_MS)) return;
+    this.injectFxAt = now;
+    tempFx(this.box, 'fx-inject', 600, h('i'));
+  }
+
   keyFx() {
     const now = performance.now();
     if (!keyFxDue(now, this.keyFxAt) || calmMotion()) return;
@@ -1391,6 +1440,7 @@ export class Composer {
   putBack(text) {
     const t = String(text || '');
     if (this.ta.value.trim() === t.trim()) { this.focus(); return; }
+    this.injectFx();
     if (!this.ta.value.trim()) {
       this.ta.value = t;
       this.autosize();
@@ -1762,6 +1812,7 @@ export class Composer {
   }
 
   addFiles(files) {
+    this.injectFx();
     if (this.remoteUploads()) { this.uploadFiles(Array.from(files || [])); return; }
     if (!postWithFiles({ cmd: 'addFiles', conversationId: this.conv.id }, files)) {
       toast('這些檔案不在磁碟上（例如網頁或剪貼簿裡的），請先存成檔案再用迴紋針附加', 'error');

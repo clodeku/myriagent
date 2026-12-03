@@ -1570,3 +1570,77 @@ export const KEY_FX_MS = 180;
 export function keyFxDue(now, last) {
   return !Number.isFinite(last) || now - last >= KEY_FX_GAP_MS;
 }
+
+/**
+ * 第十四批（輸入框的光影）。聚焦的流光（composer.js 的 focusFx）、資料進來的掃描光（injectFx）兩次之間至少隔多久（毫秒）：
+ * 選單關掉把焦點放回輸入框、一次貼上好幾個檔，都只播一次
+ */
+export const FOCUS_FX_GAP_MS = 900;
+export const INJECT_FX_GAP_MS = 450;
+export function fxGapDue(now, last, gap) {
+  return !Number.isFinite(last) || now - last >= gap;
+}
+
+/**
+ * 送出鈕「上膛」（composer.js 的 updateSend）：從沒有東西可送變成有的那一下。prev 是上一次的結果；第一次（undefined）不算——
+ * 載入對話時還原的草稿不是使用者剛打的
+ */
+export function sendArmed(prev, has) {
+  return prev === false && has === true;
+}
+
+/**
+ * 游標光（hoverfx.js）：滑鼠在輸入框裡的位置（整數 px，夾在框內）。rect 是 { left, top, width, height }；沒有大小回 null
+ */
+export function lumeAt(clientX, clientY, rect) {
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
+  const clamp = (v, max) => Math.round(Math.max(0, Math.min(max, v)));
+  return { x: clamp(clientX - rect.left, rect.width), y: clamp(clientY - rect.top, rect.height) };
+}
+
+// ───── 第十五批（2026-12-03）：儀表板的用量圓環（dashboard.js、hoverfx.js）─────
+
+/**
+ * 圈內的時間弧：這個額度週期的時間過了多少（elapsed，0～100、一位小數），ahead＝用量跑在時間前面（多 RING_AHEAD_PCT 個百分點以上、還沒用完）。
+ * 沒有重置時間、已過、認不得時間窗長度回 null
+ */
+export const RING_AHEAD_PCT = 3;
+export function ringPace(win, now) {
+  const left = resetCountdown(win, now);
+  if (left === null) return null;
+  const elapsed = Math.round((1 - left) * 1000) / 10;
+  const p = Number(win.percent);
+  return { elapsed, ahead: Number.isFinite(p) && p < 100 && p - elapsed >= RING_AHEAD_PCT };
+}
+
+/**
+ * 用量變了的那一下浮出來的差額：{ text（「+3%」「−40%」）, up, reset（一次掉 10 個百分點以上＝重置了） }；
+ * 第一次（prev 不是數字）、四捨五入後不到 1 個百分點回 null
+ */
+export function ringDelta(prev, next) {
+  if (prev === null || prev === undefined || next === null || next === undefined) return null;
+  const a = Number(prev), b = Number(next);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const d = Math.round(b - a);
+  if (!d) return null;
+  return { text: (d > 0 ? '+' : '−') + Math.abs(d) + '%', up: d > 0, reset: d <= -GAUGE_RESET_DROP };
+}
+
+/** 嚴重度往上跨了一級以上（ok→warn→high→max）：那一下播一圈衝擊波；第一次、往下、不認得的不算 */
+export function sevEscalated(prev, next) {
+  return Object.hasOwn(SEV_RANK, String(prev)) && Object.hasOwn(SEV_RANK, String(next)) && SEV_RANK[next] > SEV_RANK[prev];
+}
+
+/** 圓環跟著滑鼠傾斜最多幾度 */
+export const RING_TILT_DEG = 12;
+/**
+ * 圓環的傾斜（hoverfx.js）：滑鼠相對圓環中心的位置 → 繞 X、Y 軸各轉幾度（rx、ry，最多 RING_TILT_DEG）與高光的位置（gx、gy，-1～1）。
+ * rect 是圓環沒有傾斜時的 { left, top, width, height }；沒有大小回 null
+ */
+export function ringTilt(clientX, clientY, rect) {
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) return null;
+  const c = (v) => Math.max(-1, Math.min(1, v));
+  const r = (n) => Math.round(n * 10) / 10 + 0;
+  const nx = c((clientX - rect.left - rect.width / 2) / (rect.width / 2)), ny = c((clientY - rect.top - rect.height / 2) / (rect.height / 2));
+  return { rx: r(-ny * RING_TILT_DEG), ry: r(nx * RING_TILT_DEG), gx: r(nx), gy: r(ny) };
+}

@@ -2831,3 +2831,71 @@ test('第十三批：打字的燈——連續打字最多每 KEY_FX_GAP_MS 重�
   assert.equal(FX.keyFxDue(1000, NaN), true);
   assert.ok(FX.KEY_FX_MS > FX.KEY_FX_GAP_MS, '重播時上一次還沒淡完：燈不會全暗再亮');
 });
+
+test('第十四批：聚焦的流光、掃描光——兩次之間至少隔一段時間', () => {
+  assert.equal(FX.fxGapDue(5000, undefined, FX.FOCUS_FX_GAP_MS), true, '第一次');
+  assert.equal(FX.fxGapDue(5000, NaN, FX.FOCUS_FX_GAP_MS), true);
+  assert.equal(FX.fxGapDue(5000, 5000 - FX.FOCUS_FX_GAP_MS, FX.FOCUS_FX_GAP_MS), true);
+  assert.equal(FX.fxGapDue(5000, 5000 - FX.FOCUS_FX_GAP_MS + 1, FX.FOCUS_FX_GAP_MS), false, '選單關掉把焦點放回來：不重播');
+  assert.equal(FX.fxGapDue(5000, 5000 - FX.INJECT_FX_GAP_MS + 1, FX.INJECT_FX_GAP_MS), false, '一次貼上好幾個檔只掃一次');
+  assert.equal(FX.fxGapDue(5000, 5000 - FX.INJECT_FX_GAP_MS, FX.INJECT_FX_GAP_MS), true);
+});
+
+test('第十四批：送出鈕上膛——只有從沒有變成有的那一下', () => {
+  assert.equal(FX.sendArmed(false, true), true);
+  assert.equal(FX.sendArmed(true, true), false, '繼續打字不重播');
+  assert.equal(FX.sendArmed(true, false), false);
+  assert.equal(FX.sendArmed(false, false), false);
+  assert.equal(FX.sendArmed(undefined, true), false, '第一次（載入時還原的草稿）不算');
+  assert.equal(FX.sendArmed(null, true), false);
+});
+
+test('第十四批：游標光的位置——滑鼠在框裡的整數座標，夾在框內', () => {
+  const r = { left: 100, top: 400, width: 600, height: 90 };
+  assert.deepEqual(FX.lumeAt(100, 400, r), { x: 0, y: 0 });
+  assert.deepEqual(FX.lumeAt(400.4, 445.6, r), { x: 300, y: 46 });
+  assert.deepEqual(FX.lumeAt(9999, 9999, r), { x: 600, y: 90 });
+  assert.deepEqual(FX.lumeAt(-50, 0, r), { x: 0, y: 0 });
+  assert.equal(FX.lumeAt(10, 10, { left: 0, top: 0, width: 0, height: 0 }), null);
+  assert.equal(FX.lumeAt(10, 10, null), null);
+});
+
+test('第十五批：圓環的時間弧——這個週期過了多少、用量有沒有跑在時間前面', () => {
+  const win = (percent, leftH) => ({ key: 'session', label: '5 小時', percent, resetsAt: NOW + leftH * 3600e3 });
+  assert.deepEqual(FX.ringPace(win(40, 2), NOW), { elapsed: 60, ahead: false });
+  assert.deepEqual(FX.ringPace(win(62.9, 2), NOW), { elapsed: 60, ahead: false }, '多不到 3 個百分點不算');
+  assert.deepEqual(FX.ringPace(win(63, 2), NOW), { elapsed: 60, ahead: true });
+  assert.deepEqual(FX.ringPace(win(100, 2), NOW), { elapsed: 60, ahead: false }, '已經用完的不標');
+  assert.deepEqual(FX.ringPace(win(10, 4.5), NOW), { elapsed: 10, ahead: false });
+  assert.equal(FX.ringPace(win(10, -1), NOW), null, '重置時間已過');
+  assert.equal(FX.ringPace({ key: 'x', label: '不認得', percent: 10, resetsAt: NOW + 1000 }, NOW), null);
+  assert.equal(FX.ringPace(null, NOW), null);
+});
+
+test('第十五批：用量變了的差額、嚴重度升級', () => {
+  assert.deepEqual(FX.ringDelta(40, 43), { text: '+3%', up: true, reset: false });
+  assert.deepEqual(FX.ringDelta(40, 40.6), { text: '+1%', up: true, reset: false });
+  assert.equal(FX.ringDelta(40, 40.4), null, '四捨五入後不到 1 個百分點');
+  assert.deepEqual(FX.ringDelta(96, 2), { text: '−94%', up: false, reset: true });
+  assert.deepEqual(FX.ringDelta(50, 45), { text: '−5%', up: false, reset: false });
+  assert.equal(FX.ringDelta(undefined, 43), null, '第一次不播');
+  assert.equal(FX.ringDelta(null, 43), null);
+  assert.equal(FX.ringDelta(40, NaN), null);
+  assert.equal(FX.sevEscalated('ok', 'warn'), true);
+  assert.equal(FX.sevEscalated('warn', 'max'), true);
+  assert.equal(FX.sevEscalated('high', 'high'), false);
+  assert.equal(FX.sevEscalated('max', 'ok'), false, '往下不播');
+  assert.equal(FX.sevEscalated(undefined, 'max'), false, '第一次不播');
+  assert.equal(FX.sevEscalated('ok', 'toString'), false);
+});
+
+test('第十五批：圓環的傾斜——朝滑鼠的方向、最多 RING_TILT_DEG 度', () => {
+  const r = { left: 100, top: 200, width: 120, height: 120 };
+  assert.deepEqual(FX.ringTilt(160, 260, r), { rx: 0, ry: 0, gx: 0, gy: 0 });
+  assert.deepEqual(FX.ringTilt(220, 260, r), { rx: 0, ry: FX.RING_TILT_DEG, gx: 1, gy: 0 });
+  assert.deepEqual(FX.ringTilt(160, 200, r), { rx: FX.RING_TILT_DEG, ry: 0, gx: 0, gy: -1 }, '滑鼠在上緣：上緣往後倒');
+  assert.deepEqual(FX.ringTilt(130, 290, r), { rx: -6, ry: -6, gx: -0.5, gy: 0.5 });
+  assert.deepEqual(FX.ringTilt(9999, -9999, r), { rx: FX.RING_TILT_DEG, ry: FX.RING_TILT_DEG, gx: 1, gy: -1 }, '夾在範圍內');
+  assert.equal(FX.ringTilt(1, 1, { left: 0, top: 0, width: 0, height: 10 }), null);
+  assert.equal(FX.ringTilt(1, 1, null), null);
+});

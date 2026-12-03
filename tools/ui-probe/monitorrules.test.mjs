@@ -334,3 +334,113 @@ test('倍速每秒只往目標走一段：幾秒內連續變快變慢，最後�
   assert.equal(M.easeRate(1.99, 2), 2, '差很小直接到');
   assert.equal(M.easeRate(1.5, NaN), 1.5);
 });
+
+// ───── 平滑更新（2026-12-03）─────
+
+test('sampleGap：最後兩點的間隔（夾在 500～3000 毫秒）再拉長 TWEEN_STRETCH 倍；不到兩點當成 1000', () => {
+  assert.equal(M.TWEEN_STRETCH, 1.25);
+  assert.equal(M.sampleGap([]), 1250);
+  assert.equal(M.sampleGap([{ t: 5 }]), 1250);
+  assert.equal(M.sampleGap([{ t: 0 }, { t: 1000 }, { t: 3000 }]), 2500);
+  assert.equal(M.sampleGap([{ t: 0 }, { t: 100 }]), 625);
+  assert.equal(M.sampleGap([{ t: 0 }, { t: 60000 }]), 3750);
+  assert.equal(M.sampleGap(null), 1250);
+});
+
+test('tweenNow／tweenTo：從現在顯示到的地方接著走，不跳', () => {
+  assert.equal(M.tweenNow(null, 0), null);
+  const a = M.tweenTo(null, 40, 1000, 1000);
+  assert.deepEqual(a, { from: 40, to: 40, t0: 1000, dur: 1000 });
+  const b = M.tweenTo(a, 60, 2000, 1000);
+  assert.equal(M.tweenNow(b, 2000), 40);
+  assert.equal(M.tweenNow(b, 2500), 50);
+  assert.equal(M.tweenNow(b, 9999), 60);
+  // 走到一半（50）又來新的目標：從 50 接著走
+  const c = M.tweenTo(b, 20, 2500, 1000);
+  assert.equal(c.from, 50);
+  assert.equal(M.tweenNow(c, 3000), 35);
+  assert.equal(M.tweenNow({ from: 1, to: 9, t0: 0, dur: 0 }, 5), 9);
+});
+
+test('arcHalves：右半管 0～50%、左半管 50～100%，各 0～180 度', () => {
+  assert.deepEqual(M.arcHalves(0), { a: 0, b: 0 });
+  assert.deepEqual(M.arcHalves(25), { a: 90, b: 0 });
+  assert.deepEqual(M.arcHalves(50), { a: 180, b: 0 });
+  assert.deepEqual(M.arcHalves(75), { a: 180, b: 90 });
+  assert.deepEqual(M.arcHalves(100), { a: 180, b: 180 });
+  assert.deepEqual(M.arcHalves(140), { a: 180, b: 180 });
+  assert.deepEqual(M.arcHalves(-3), { a: 0, b: 0 });
+  assert.deepEqual(M.arcHalves(null), { a: 0, b: 0 });
+});
+
+test('arcFrames：跨過 50% 時在那個時間點轉折，兩半不會同時在動', () => {
+  assert.deepEqual(M.arcFrames(10, 30), { a: [{ deg: 36, offset: 0 }, { deg: 108, offset: 1 }], b: [{ deg: 0, offset: 0 }, { deg: 0, offset: 1 }] });
+  const up = M.arcFrames(40, 80);
+  assert.deepEqual(up.a, [{ deg: 144, offset: 0 }, { deg: 180, offset: 0.25 }, { deg: 180, offset: 1 }]);
+  assert.deepEqual(up.b, [{ deg: 0, offset: 0 }, { deg: 0, offset: 0.25 }, { deg: 108, offset: 1 }]);
+  const down = M.arcFrames(90, 30);
+  assert.deepEqual(down.a.map((x) => x.offset), [0, 0.6667, 1]);
+  assert.deepEqual(down.b, [{ deg: 144, offset: 0 }, { deg: 0, offset: 0.6667 }, { deg: 0, offset: 1 }]);
+  // 剛好在 50% 起迄的不必轉折
+  assert.equal(M.arcFrames(50, 70).a.length, 2);
+  assert.equal(M.arcFrames(20, 50).b.length, 2);
+});
+
+test('chartShift：橫軸長度固定時是平移，還在變長時是以左緣為原點的縮放；重畫前後畫面相同', () => {
+  // 視窗已滿：每一步是 dt／span 的平移
+  assert.deepEqual(M.chartShift({ t1: 200000, span: 120000 }, { t1: 201000, span: 120000 }), { a: 1, b: 0.00833 });
+  // 還在變長（40 秒 → 41 秒）：左緣不動、只縮放
+  assert.deepEqual(M.chartShift({ t1: 40000, span: 40000 }, { t1: 41000, span: 41000 }), { a: 1.025, b: 0 });
+  assert.equal(M.chartShift(null, { t1: 1, span: 1 }), null);
+  assert.equal(M.chartShift({ t1: 5, span: 100 }, { t1: 5, span: 100 }), null);
+  // 驗算：某個時間點在重畫前後的位置，套上 a、b 之後相同（位置＝1 −（t1 − t）／span，佔寬度的比例）
+  for (const [prev, next] of [[{ t1: 200000, span: 120000 }, { t1: 202000, span: 120000 }], [{ t1: 40000, span: 40000 }, { t1: 42000, span: 42000 }], [{ t1: 119000, span: 119000 }, { t1: 121000, span: 120000 }]]) {
+    const s = M.chartShift(prev, next);
+    for (const t of [prev.t1, prev.t1 - 10000, prev.t1 - prev.span]) {
+      const xOld = 1 - (prev.t1 - t) / prev.span, xNew = 1 - (next.t1 - t) / next.span;
+      assert.ok(Math.abs(s.a * xNew + s.b - xOld) < 1e-4, JSON.stringify({ prev, next, t, s }));
+    }
+  }
+});
+
+test('shiftNow／shiftCompose：上一段還沒滑完時接起來；偏太多不滑', () => {
+  assert.deepEqual(M.shiftNow(null, 0), { a: 1, b: 0 });
+  const tw = { a: 1, b: 0.01, t0: 0, dur: 1000 };
+  assert.deepEqual(M.shiftNow(tw, 500), { a: 1, b: 0.005 });
+  assert.deepEqual(M.shiftNow(tw, 2000), { a: 1, b: 0 });
+  // 還剩 0.005 沒滑完，又來一步 0.01：從 0.015 開始
+  assert.deepEqual(M.shiftCompose(M.shiftNow(tw, 500), { a: 1, b: 0.01 }), { a: 1, b: 0.015 });
+  assert.deepEqual(M.shiftCompose(null, { a: 1.025, b: 0 }), { a: 1.025, b: 0 });
+  assert.equal(M.shiftCompose(null, null), null);
+  assert.equal(M.shiftCompose(null, { a: 1, b: 0.2 }), null);
+  // 補間比間隔長 1.25 倍：每一步都還剩五分之一沒滑完，累積的偏移收斂在 1.25 步（不會越積越多）
+  let cur = null, run = null;
+  for (let i = 0; i < 40; i++) {
+    cur = M.shiftCompose(M.shiftNow(run, i * 1000), { a: 1, b: 0.01 });
+    run = { a: cur.a, b: cur.b, t0: i * 1000, dur: 1250 };
+  }
+  assert.ok(Math.abs(cur.b - 0.0125) < 0.0002, String(cur.b));
+  assert.equal(M.shiftCompose(null, { a: 1.5, b: 0 }), null);
+});
+
+test('sparkPaths 的前導：視窗左緣外多畫一段（x 是負的），不帶前導時和以前一樣', () => {
+  const pts = [];
+  for (let i = 0; i <= 140; i++) pts.push({ t: i * 1000, v: 5 });
+  const plain = M.sparkPaths(pts, 'v', 240, 40, 10);
+  assert.ok(!/M-|L-/.test(plain.line), plain.line.slice(0, 40));
+  const lead = M.sparkPaths(pts, 'v', 240, 40, 10, M.SLIDE_LEAD_MS);
+  assert.ok(/^M-/.test(lead.line), lead.line.slice(0, 40));
+  assert.ok(lead.line.split('L').length > plain.line.split('L').length);
+  // 右緣（最新一點）的位置不變
+  assert.equal(lead.line.split('L').pop(), plain.line.split('L').pop());
+});
+
+test('rollParts／rollShape：數字一個字一格，其他的字連在一起；形狀只看位數與其他的字', () => {
+  assert.deepEqual(M.rollParts('42'), [{ d: 4 }, { d: 2 }]);
+  assert.deepEqual(M.rollParts('1.5 MB/s'), [{ d: 1 }, { t: '.' }, { d: 5 }, { t: ' MB/s' }]);
+  assert.deepEqual(M.rollParts('—'), [{ t: '—' }]);
+  assert.deepEqual(M.rollParts(null), []);
+  assert.equal(M.rollShape('37%'), M.rollShape('82%'));
+  assert.notEqual(M.rollShape('9%'), M.rollShape('10%'));
+  assert.notEqual(M.rollShape('12 KB/s'), M.rollShape('12 MB/s'));
+});
