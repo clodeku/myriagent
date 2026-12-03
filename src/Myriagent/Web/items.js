@@ -7,8 +7,9 @@ import { authorLabel, resolvedLabel, collabColor } from './collabrules.js';
 import { mentionParts, mentionView } from './accountmentions.js';
 import { toast, spinner } from './ui.js';
 import { settleText, itemTimeText, itemTimeTitle } from './liverules.js';
-import { diffRatioCells, codeLineCount, toolSettleFx, parseRetryDelayMs, retryCountdown, retryOutcome, toolPeekLines, thinkPeekLines, toolPeekTiming, PEEK_ROWS, PEEK_CUT_MS, elapsedShort, SLOW_TOOL_MS, waitAgeLabel, STALE_WAIT_MS, thinkDuration, thinkTimeLabel, diffMapRuns, diffMapGradient, planCells, planNewlyDone, commandOutcome, outcomeChips, diagLineRanges, toolHits, subagentProgress, remoteExecOf, remoteExecChips, mcpToolOf, delegationOf, delegateChild, delegationChips, handoffLabels, pathParts } from './fxrules.js';
+import { diffRatioCells, codeLineCount, toolSettleFx, parseRetryDelayMs, retryCountdown, retryOutcome, toolPeekLines, thinkPeekLines, toolPeekTiming, PEEK_ROWS, PEEK_CUT_MS, elapsedShort, SLOW_TOOL_MS, waitAgeLabel, STALE_WAIT_MS, thinkDuration, thinkTimeLabel, diffMapRuns, diffMapGradient, planCells, planNewlyDone, planJustCompleted, commandOutcome, outcomeChips, diagLineRanges, toolHits, subagentProgress, remoteExecOf, remoteExecChips, mcpToolOf, delegationOf, delegateChild, delegationChips, handoffLabels, pathParts } from './fxrules.js';
 import { calmMotion } from './theme.js';
+import { burstFrom } from './fxburst.js';
 import { tokenCounter } from './tokenfx.js';
 import { queueHighlight, queueDiff, queueGutter } from './syntax.js';
 import { commandLang, commandParts, detailLang, outputLang, guessLang } from './syntaxrules.js';
@@ -1433,6 +1434,8 @@ function fillPlan(n, item, prev, ctx) {
   n._list.append(...rows);
   // 這次更新才完成的那幾步閃一下綠（重新載入、第一次畫不閃；動畫在 fx.css 第八批）
   for (const i of planNewlyDone(prev && prev.plan, steps)) replayClass(rows[i], 'fx-ps-done', 900);
+  // 第十二批：這次更新才全部完成——分格進度迸出一圈碎片（fxburst.js；下一個影格才量位置，捲出畫面的不播）
+  if (planJustCompleted(prev && prev.plan, steps)) requestAnimationFrame(() => burstFrom(bar));
 }
 
 export function planRow(s) {

@@ -1,6 +1,6 @@
 // 主題、字級與動態效果：settings.theme（dark／light／system）、settings.fontSize（12～18，影響對話內容）、
 // settings.visualEffects（false＝根元素 data-fx="off"，app.css 照「減少動態」的規則停掉持續的動畫；瀏覽器版沒有這個鍵，一律開）
-import { themeWipe } from './fxrules.js';
+import { themeWipe, wakeSweep } from './fxrules.js';
 
 const mq = window.matchMedia('(prefers-color-scheme: dark)');
 const motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -87,7 +87,34 @@ function setWindowActive(active) {
   } else if (document.documentElement.dataset.window !== 'inactive') {
     document.documentElement.dataset.window = 'inactive';
   }
+  notePresence();
 }
+
+// 喚醒掃描（第十二批，2026-12-03）：離開（視窗沒有焦點，或頁面看不到——鎖定、螢幕關閉、切到別的分頁）夠久再回來的那一下，
+// 通知登記的人播一次（app.js：一道光由上往下掃過、品牌圖示轉一圈；fxrules.wakeSweep 決定多久算夠久）。只記離開的時刻，不開計時器
+const wakeListeners = new Set();
+let awaySince = 0;
+
+/** 離開夠久再回來時呼叫 fn（減少動態、關掉動態效果時不叫） */
+export function onWake(fn) {
+  wakeListeners.add(fn);
+}
+
+function notePresence() {
+  const away = document.documentElement.dataset.window === 'inactive' || document.visibilityState !== 'visible';
+  if (away) {
+    if (!awaySince) awaySince = Date.now();
+    return;
+  }
+  if (!awaySince) return;
+  const gone = Date.now() - awaySince;
+  awaySince = 0;
+  if (!wakeSweep(gone) || calmMotion()) return;
+  for (const fn of wakeListeners) {
+    try { fn(); } catch (e) { console.error(e); }
+  }
+}
+document.addEventListener('visibilitychange', notePresence);
 // 焦點移進影片的 iframe（framedvideo.js）時 window 也會收到 blur，但視窗其實還有焦點：下一個工作再看焦點在哪裡
 window.addEventListener('blur', () => setTimeout(() => {
   const a = document.activeElement;

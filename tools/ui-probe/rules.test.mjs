@@ -2713,3 +2713,77 @@ test('第十一批：子代理徽章的說明——第一行同 subagentsTitle�
   assert.equal(R.subagentsTooltip({ sessions: { subagents: 0 } }), '');
   assert.equal(R.subagentsTooltip({ sessions: { subagents: 2 } }), '2 個子代理執行中', '舊版宿主沒有清單');
 });
+
+// ───── 第十二批（2026-12-03）：互動或事件發生的那一下才有的效果 ─────
+test('第十二批：碎片的去向——顆數夾在 0～24、平均分在一圈、距離與時間在範圍內、同樣的亂數結果相同', () => {
+  const seq = (vals) => { let i = 0; return () => vals[i++ % vals.length]; };
+  const a = FX.burstVectors(12, seq([0.5]));
+  assert.equal(a.length, 12);
+  // 亂數固定 0.5：角度沒有偏移，第一顆正右方、第四顆正下方（畫面的 y 往下）
+  assert.deepEqual([a[0].dx, a[0].dy], [45, 0]);
+  assert.deepEqual([a[3].dx, a[3].dy], [0, 45]);
+  for (const v of FX.burstVectors(12)) {
+    const d = Math.hypot(v.dx, v.dy);
+    assert.ok(d >= 25 && d <= 65, '距離 ' + d);
+    assert.ok(v.ms >= 460 && v.ms <= FX.BURST_MS && v.delay >= 0 && v.delay <= 60 && v.rot >= 90 && v.rot <= 270, JSON.stringify(v));
+    assert.ok([v.dx, v.dy, v.rot, v.ms, v.delay].every(Number.isInteger));
+  }
+  assert.equal(FX.burstVectors(0).length, 0);
+  assert.equal(FX.burstVectors(-3).length, 0);
+  assert.equal(FX.burstVectors('x').length, 0);
+  assert.equal(FX.burstVectors(999).length, 24);
+  assert.deepEqual(FX.burstVectors(6, seq([0.1, 0.7, 0.3])), FX.burstVectors(6, seq([0.1, 0.7, 0.3])));
+});
+
+test('第十二批：一輪結束迸碎片——只有正常完成而且做了一分鐘以上', () => {
+  assert.equal(FX.turnBurst('ok', 1000, 1000 + FX.BURST_TURN_MS), true);
+  assert.equal(FX.turnBurst('ok', 1000, 1000 + FX.BURST_TURN_MS - 1), false, '不到一分鐘');
+  assert.equal(FX.turnBurst('err', 0, 10 * 60_000), false);
+  assert.equal(FX.turnBurst('stop', 0, 10 * 60_000), false);
+  assert.equal(FX.turnBurst('bg', 0, 10 * 60_000), false, '背景工作還在跑');
+  assert.equal(FX.turnBurst('ok', null, 10 * 60_000), false, '不知道什麼時候開始的');
+  assert.equal(FX.turnBurst('ok', undefined, NaN), false);
+});
+
+test('第十二批：待辦清單這次更新才全部完成', () => {
+  const s = (text, status) => ({ text, status });
+  const prev = [s('甲', 'completed'), s('乙', 'inProgress')];
+  assert.equal(FX.planJustCompleted(prev, [s('甲', 'completed'), s('乙', 'completed')]), true);
+  assert.equal(FX.planJustCompleted(prev, [s('甲', 'completed'), s('乙', 'inProgress')]), false, '還沒做完');
+  assert.equal(FX.planJustCompleted(null, [s('甲', 'completed')]), false, '載入時不算');
+  assert.equal(FX.planJustCompleted([s('甲', 'completed')], [s('甲', 'completed')]), false, '本來就全部完成');
+  assert.equal(FX.planJustCompleted(prev, []), false);
+  assert.equal(FX.planJustCompleted(prev, [s('丙', 'completed'), s('丁', 'completed')]), false, '換了一份清單：沒有「這次才完成」的步驟');
+});
+
+test('第十二批：喚醒掃描——離開一分鐘以上才播', () => {
+  assert.equal(FX.wakeSweep(FX.WAKE_AWAY_MS), true);
+  assert.equal(FX.wakeSweep(FX.WAKE_AWAY_MS - 1), false);
+  assert.equal(FX.wakeSweep(0), false);
+  assert.equal(FX.wakeSweep(NaN), false);
+  assert.equal(FX.wakeSweep(undefined), false);
+});
+
+test('第十二批：全像視差的位置——中心是 0、邊緣 ±1、超出夾住、四捨五入到 0.02', () => {
+  const r = { left: 100, top: 50, width: 400, height: 200 };
+  assert.deepEqual(FX.holoShift(300, 150, r), { x: 0, y: 0 });
+  assert.deepEqual(FX.holoShift(100, 50, r), { x: -1, y: -1 });
+  assert.deepEqual(FX.holoShift(500, 250, r), { x: 1, y: 1 });
+  assert.deepEqual(FX.holoShift(9999, -9999, r), { x: 1, y: -1 });
+  assert.deepEqual(FX.holoShift(301, 150, r), { x: 0, y: 0 }, '差 1px 不到一格');
+  assert.deepEqual(FX.holoShift(343, 177, r), { x: 0.22, y: 0.28 });
+  assert.deepEqual(FX.holoShift(10, 10, { left: 0, top: 0, width: 0, height: 0 }), { x: 0, y: 0 });
+  assert.deepEqual(FX.holoShift(10, 10, null), { x: 0, y: 0 });
+});
+
+test('第十二批：程式碼框的行準星——滑鼠在第幾行', () => {
+  // pre 的上緣 100、上內距 10、行高 20、5 行：第一行是 110～130
+  assert.equal(FX.codeLineAt(110, 100, 10, 20, 5), 0);
+  assert.equal(FX.codeLineAt(129.9, 100, 10, 20, 5), 0);
+  assert.equal(FX.codeLineAt(130, 100, 10, 20, 5), 1);
+  assert.equal(FX.codeLineAt(209, 100, 10, 20, 5), 4);
+  assert.equal(FX.codeLineAt(210, 100, 10, 20, 5), -1, '超過最後一行');
+  assert.equal(FX.codeLineAt(105, 100, 10, 20, 5), -1, '在上內距裡');
+  assert.equal(FX.codeLineAt(120, 100, 10, 0, 5), -1, '量不到行高');
+  assert.equal(FX.codeLineAt(120, 100, 10, 20, 0), -1);
+});

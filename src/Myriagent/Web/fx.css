@@ -23,7 +23,10 @@
    第七批：一輪的結算單（浮出 4 秒）、思考的耗時、差異的變動地圖（畫出時算一次的靜態背景）、任務清單的方塊與完成數（純 CSS 計數）、
    上傳讀數（進度條改用 scaleX）、用量燃燒預估、建置的錯誤與警告數、分頁拖放的角框與插入位置、問卷數字鍵按下、配對碼解碼與倒數條、
    遠端操作紀錄與裝置的燈；沒有新增持續動畫（配對碼倒數條同額度鎖定的倒數條：20 格、只動 transform，每秒最多縮一格）。
-   一圈小方塊的轉動：方塊的間距是固定角度，每次剛好轉一格（steps），方塊看起來不動、只有亮的那幾格往前走。 */
+   一圈小方塊的轉動：方塊的間距是固定角度，每次剛好轉一格（steps），方塊看起來不動、只有亮的那幾格往前走。
+   第十二批（2026-12-03）：只在互動或事件發生的那一下才有、平常不多任何動畫與合成圖層的做法——點按準星（整頁共用一個平常透明的元素）、
+   里程碑的碎片（待辦全部完成、做了一分鐘以上的一輪正常結束；暫時的元素播完移除）、離開一分鐘以上再回來的喚醒掃描、
+   空白頁的全像視差與程式碼框的行準星（滑鼠在上面才動）、滑過品牌圖示轉一圈；沒有新增持續的動畫。 */
 
 :root {
   --hud-line: rgba(255, 255, 255, .17);  /* 角框、刻度、暗的小方塊 */
@@ -1804,3 +1807,89 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 /* 第十一批（靜態）：行內程式碼裡的路徑與網址（items.js 的 decoratePaths，fxrules.pathParts）——資料夾變淡、最後一段（檔名）亮；分隔符號後面可以換行（<wbr>） */
 .md code.md-path .p-dir { color: var(--text-3); }
 .md code.md-path .p-base { color: var(--text-hi); font-weight: 600; }
+
+/* ───── 第十二批（2026-12-03）：互動或事件發生的那一下才有的效果 ─────
+   做法的原則：平常沒有任何動畫在跑、不多任何合成圖層——暫時的元素播完就移除（碎片），整頁共用、平常透明的一個元素（點按準星），
+   滑鼠在上面才動的偽元素（全像視差、行準星），離開夠久再回來才播一次的掃描（喚醒）。都只動 transform／opacity。
+   點按準星與碎片以 Web Animations 播（clickfx.js、fxburst.js 自己看 calmMotion：減少動態、關掉動態效果時不播） */
+
+/* 點按準星（clickfx.js）：四個角括號加中間一點，顏色是點到的對話或帳戶的顏色（--fx-click，沒有就用焦點色） */
+.fx-click { position: fixed; left: 0; top: 0; z-index: 9500; width: 0; height: 0; pointer-events: none; --fx-click: var(--focus); }
+.fx-click > i {
+  position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; opacity: 0;
+  background:
+    linear-gradient(var(--fx-click) 0 0) left top / 7px 1px no-repeat, linear-gradient(var(--fx-click) 0 0) left top / 1px 7px no-repeat,
+    linear-gradient(var(--fx-click) 0 0) right top / 7px 1px no-repeat, linear-gradient(var(--fx-click) 0 0) right top / 1px 7px no-repeat,
+    linear-gradient(var(--fx-click) 0 0) left bottom / 7px 1px no-repeat, linear-gradient(var(--fx-click) 0 0) left bottom / 1px 7px no-repeat,
+    linear-gradient(var(--fx-click) 0 0) right bottom / 7px 1px no-repeat, linear-gradient(var(--fx-click) 0 0) right bottom / 1px 7px no-repeat,
+    linear-gradient(var(--fx-click) 0 0) center / 2px 2px no-repeat;
+  filter: drop-shadow(0 0 3px var(--fx-click));
+}
+
+/* 里程碑的碎片（fxburst.js）：一圈小方塊（每三顆一顆小一點、每四顆一顆是亮白的）與一個擴散的方框，預設綠色（--fx-burst） */
+.fx-burst { position: fixed; left: 0; top: 0; z-index: 9400; width: 0; height: 0; pointer-events: none; --fx-burst: var(--green); }
+.fx-burst > i {
+  position: absolute; left: -2px; top: -2px; width: 4px; height: 4px; border-radius: 1px; opacity: 0;
+  background: var(--fx-burst); box-shadow: 0 0 6px var(--fx-burst);
+}
+.fx-burst > i:nth-of-type(3n) { left: -1.5px; top: -1.5px; width: 3px; height: 3px; }
+.fx-burst > i:nth-of-type(4n) { background: var(--text-hi); }
+.fx-burst > b { position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border: 1px solid var(--fx-burst); border-radius: 2px; opacity: 0; }
+
+/* 空白頁的前景（靜態）：雷達圈中心的準星——十字的四段短線與中間一顆帳戶色方塊；和背景同一個遮罩。滑鼠移動時它和背景往相反方向移（下面） */
+.draft::after {
+  content: ""; position: absolute; inset: 0 -56px; z-index: -1; pointer-events: none;
+  background:
+    linear-gradient(color-mix(in srgb, var(--acc) 70%, transparent) 0 0) 76% 32% / 3px 3px no-repeat,
+    linear-gradient(var(--hud-line) 0 0) calc(76% - 13px) 32% / 9px 1px no-repeat,
+    linear-gradient(var(--hud-line) 0 0) calc(76% + 13px) 32% / 9px 1px no-repeat,
+    linear-gradient(var(--hud-line) 0 0) 76% calc(32% - 13px) / 1px 9px no-repeat,
+    linear-gradient(var(--hud-line) 0 0) 76% calc(32% + 13px) / 1px 9px no-repeat;
+  mask: radial-gradient(ellipse 65% 70% at 62% 36%, #000 10%, transparent 78%);
+}
+/* 全像視差（hoverfx.js 把滑鼠的位置寫成 --holo-x／--holo-y，-1～1）：登記成不繼承的數字——改它只重算這個容器與它的偽元素，
+   不會整個子樹重算（自訂屬性預設會繼承）；偽元素要明寫 inherit 才拿得到。背景往反方向移、前景往同方向多移一點，以轉場跟上（合成器） */
+@property --holo-x { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --holo-y { syntax: "<number>"; inherits: false; initial-value: 0; }
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  :root:not([data-fx="off"]) .draft::before, :root:not([data-fx="off"]) .pane-body:has(> .pane-empty)::before {
+    --holo-x: inherit; --holo-y: inherit;
+    transform: translate(calc(var(--holo-x) * -12px), calc(var(--holo-y) * -9px));
+    transition: transform 480ms var(--ease-out);
+  }
+  :root:not([data-fx="off"]) .draft::after {
+    --holo-x: inherit; --holo-y: inherit;
+    transform: translate(calc(var(--holo-x) * 18px), calc(var(--holo-y) * 13px));
+    transition: transform 320ms var(--ease-out);
+  }
+}
+
+/* 程式碼框的行準星（hoverfx.js 的 .fx-cline）：滑鼠那一行一條淡淡的帳戶色橫帶、左緣一道亮線、右邊寫第幾行；只以 transform 上下移 */
+.fx-cline {
+  position: absolute; left: 0; right: 0; top: 0; z-index: 1; pointer-events: none; user-select: none; opacity: 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--acc) 15%, transparent), color-mix(in srgb, var(--acc) 6%, transparent) 38%);
+  box-shadow: inset 2px 0 0 var(--acc);
+  transition: opacity 120ms ease, transform 70ms var(--ease-out);
+}
+.fx-cline.on { opacity: 1; }
+.fx-cline::after {
+  content: "L" attr(data-n); position: absolute; right: 8px; top: 50%; transform: translateY(-50%); padding: 1px 5px; border-radius: 2px;
+  font: 10px/1.2 var(--mono); font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--acc) 75%, var(--text-hi));
+  background: color-mix(in srgb, var(--bg-sunken) 88%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 35%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 喚醒掃描（theme.js 的 onWake→app.js 的 .app.fx-wake，約 0.8 秒）：離開一分鐘以上再回來，一道品牌藍的光由上往下掃過一次（同開機掃描，沒有網格）、
+     品牌圖示的亮光繞一圈；不擋操作。有對話在執行時品牌圖示本來就在轉，不另外轉 */
+  :root:not([data-fx="off"]) .app.fx-wake::after {
+    content: ""; position: fixed; left: 0; right: 0; top: 0; height: 18vh; z-index: 9001; pointer-events: none;
+    background: linear-gradient(transparent, rgba(56, 189, 248, .07) 78%, rgba(56, 189, 248, .45) calc(100% - 1px), #38BDF8 calc(100% - 1px));
+    animation: fx-boot-scan 820ms var(--ease-out) both;
+  }
+  :root:not([data-fx="off"]) .app.fx-wake:not(.acct-running) .brand-sweep { animation: fx-rot 820ms var(--ease-out); }
+  :root:not([data-fx="off"]) .app.fx-wake:not(.acct-running) .brand-lit { animation: fx-rot 820ms var(--ease-out) reverse; }
+  /* 滑過品牌圖示：亮光繞一圈、星芒轉一下（只在滑進去的那一下；執行中本來就在轉） */
+  :root:not([data-fx="off"]) .app:not(.acct-running):not(.fx-wake) .brand:hover .brand-sweep { animation: fx-rot 900ms var(--ease-io); }
+  :root:not([data-fx="off"]) .app:not(.acct-running):not(.fx-wake) .brand:hover .brand-lit { animation: fx-rot 900ms var(--ease-io) reverse; }
+  :root:not([data-fx="off"]) .app:not(.acct-running) .brand:hover .brand-spark { animation: fx-brand-spark 900ms ease-in-out; }
+}

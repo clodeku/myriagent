@@ -25,6 +25,7 @@
 //   （執行列的錯誤與警告數在 launch-probe 的 launchDiag、配對碼與遠端操作紀錄、裝置的燈在 sync-settings 的 sync*Fx、瀏覽器版的分頁圖示與上傳讀數在 live-probe）
 // - 第十批：帳戶委派的工具卡與子對話的狀態、MCP 工具的晶片、使用者訊息的帳戶提及晶片、換帳戶提示的交接條、輸入框跟著權限模式、圖片載入前的佔位、
 //   換頁的進場、側欄的子對話、標頭的來源晶片、每一輪分隔線的間隔、標題與段落的換行（延伸窗格的滑入在 fork-probe）
+// - 第十二批：點按準星、里程碑的碎片（待辦全部完成、做了一分鐘以上的一輪）、程式碼框的行準星、喚醒掃描、空白頁的全像視差；做完之後沒有多出持續的動畫
 // - 系統要求減少動態、設定關掉動態效果時都不播（含工具與思考的內容掃過）、數字與標題不解碼、通知沒有倒數條
 // 截圖 fx-*.png：深淺色的一輪結束與卡片鎖定（動畫停在固定的時間點）、標題解碼中的標題列、選單、通知、回覆內容、卡片的結果、整則複製、差異、語音波形、錄音音量表、
 //   工具與思考的內容掃到一半（fx-tool-peek.png、fx-think-peek.png）
@@ -2618,6 +2619,177 @@ export async function runFx(ctx, vp) {
     { dlg, segTarget, segFx, segGone });
   await closeApp(tabsApp);
 
+  // ───── 第十二批（2026-12-03）：互動或事件發生的那一下才有的效果——平常沒有動畫在跑 ─────
+  const b12 = await open('fx-b12');
+  const bp = b12.page, bh = b12.host;
+  const loopsNow = () => bp.evaluate(() => document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().iterations === Infinity).length);
+  const loops0 = await loopsNow();
+  // 點按準星：點分頁（可以點的東西）→ 整頁共用的 .fx-click 移到游標的位置、裡面那一個播一次 300 ms 的 Web Animation，顏色是那個分頁的帳戶色；
+  // 播完回到透明、沒有動畫留著；點不能點的地方（對話內容）不播
+  const tabBox = await bp.locator('.pane .tab.active').first().boundingBox();
+  const cxy = { x: Math.round(tabBox.x + tabBox.width / 2), y: Math.round(tabBox.y + tabBox.height / 2) };
+  await bp.mouse.click(cxy.x, cxy.y);
+  const click1 = await bp.evaluate(() => {
+    const r = document.querySelector('body > .fx-click');
+    if (!r) return null;
+    const i = r.firstElementChild;
+    const a = i.getAnimations();
+    const tab = document.querySelector('.pane .tab.active');
+    return { count: document.querySelectorAll('.fx-click').length, transform: r.style.transform, anims: a.length, duration: a[0] ? a[0].effect.getTiming().duration : null,
+      props: a[0] ? [...new Set(a[0].effect.getKeyframes().flatMap((k) => Object.keys(k)))].filter((k) => !['offset', 'easing', 'composite', 'computedOffset'].includes(k)).sort() : null,
+      color: r.style.getPropertyValue('--fx-click'), tabAcc: tab.style.getPropertyValue('--acc'), events: getComputedStyle(r).pointerEvents };
+  });
+  await sleep(420);
+  const clickDone = await bp.evaluate(() => { const i = document.querySelector('body > .fx-click > i'); return { anims: i.getAnimations().length, opacity: getComputedStyle(i).opacity }; });
+  await bp.mouse.click(cxy.x, cxy.y);
+  await bp.mouse.click(cxy.x + 2, cxy.y);
+  const clickAgain = await bp.evaluate(() => ({ count: document.querySelectorAll('.fx-click').length, anims: document.querySelector('body > .fx-click > i').getAnimations().length }));
+  await sleep(420);
+  const itBox = await bp.locator(`${SEL} .items .it`).first().boundingBox();
+  await bp.mouse.click(Math.round(itBox.x + 40), Math.round(itBox.y + 8));
+  const clickPlain = await bp.evaluate(() => document.querySelector('body > .fx-click > i').getAnimations().length);
+  check('fxClickReticle', !!click1 && click1.count === 1 && click1.transform === `translate(${cxy.x}px, ${cxy.y}px)` && click1.anims === 1 && click1.duration === 300
+    && click1.props.join() === 'opacity,transform' && !!click1.color && click1.color === click1.tabAcc && click1.events === 'none'
+    && clickDone.anims === 0 && clickDone.opacity === '0' && clickAgain.count === 1 && clickAgain.anims === 1 && clickPlain === 0,
+    { click1, clickDone, clickAgain, clickPlain, cxy });
+
+  // 里程碑的碎片（待辦）：一開始就全部完成的清單（載入）不迸；最後一步這次才完成 → 分格進度的位置迸出 12 顆＋一個方框，各一個只動 transform／opacity 的動畫，播完整組移除
+  const plan12 = (id, steps) => item(id, { kind: 'Plan', status: 'Running', html: '', plan: steps });
+  await bh.pushItem(C, plan12('fx12q', [{ text: '甲', status: 'completed' }, { text: '乙', status: 'completed' }]));
+  await until(() => bp.$(`${SEL} .it[data-id="fx12q"] .plan-bar`), 2000);
+  await sleep(120);
+  const burstOnLoad = await bp.evaluate(() => document.querySelectorAll('.fx-burst').length);
+  await bh.pushItem(C, plan12('fx12p', [{ text: '讀程式', status: 'completed' }, { text: '改規則', status: 'inProgress' }]));
+  await until(() => bp.$(`${SEL} .it[data-id="fx12p"] .plan-bar`), 2000);
+  await bp.evaluate((s) => document.querySelector(s + ' .it[data-id="fx12p"]').scrollIntoView({ block: 'center' }), SEL);
+  await sleep(120);
+  const burstPartial = await bp.evaluate(() => document.querySelectorAll('.fx-burst').length);
+  await bh.pushItem(C, plan12('fx12p', [{ text: '讀程式', status: 'completed' }, { text: '改規則', status: 'completed' }]));
+  const burstPlan = await until(() => bp.evaluate((s) => {
+    const b = document.querySelector('body > .fx-burst');
+    if (!b) return null;
+    const bar = document.querySelector(s + ' .it[data-id="fx12p"] .plan-bar').getBoundingClientRect();
+    const m = /translate\((-?\d+)px, (-?\d+)px\)/.exec(b.style.transform);
+    const parts = Array.from(b.children);
+    const props = new Set();
+    for (const el of parts) for (const a of el.getAnimations()) for (const k of a.effect.getKeyframes()) for (const key of Object.keys(k)) if (!['offset', 'easing', 'composite', 'computedOffset'].includes(key)) props.add(key);
+    return { dots: b.querySelectorAll('i').length, ring: b.querySelectorAll('b').length, animated: parts.every((el) => el.getAnimations().length === 1), props: [...props].sort(),
+      at: m ? Math.abs(Number(m[1]) - (bar.left + bar.width / 2)) <= 1.5 && Math.abs(Number(m[2]) - (bar.top + bar.height / 2)) <= 1.5 : false,
+      color: getComputedStyle(b.querySelector('i')).backgroundColor, events: getComputedStyle(b).pointerEvents };
+  }, SEL), 1500, 10);
+  if (burstPlan) await bp.screenshot({ path: outFile('fx-burst-plan.png') }).catch(() => {});
+  const burstGone = await until(() => bp.evaluate(() => (document.querySelector('.fx-burst') ? null : true)), 2500, 30);
+  check('fxBurstPlanDone', burstOnLoad === 0 && burstPartial === 0 && !!burstPlan && burstPlan.dots === 12 && burstPlan.ring === 1 && burstPlan.animated
+    && burstPlan.props.join() === 'opacity,transform' && burstPlan.at && burstPlan.events === 'none' && !!burstGone, { burstOnLoad, burstPartial, burstPlan, burstGone });
+
+  // 里程碑的碎片（一輪）：做了 5 秒就結束的一輪不迸；做了 90 秒才正常結束 → 結算單的「完成」迸一次
+  const turn12 = async (id, ms) => {
+    const t0 = Date.now() - ms;
+    await pushHeader(bh, { running: true, status: '執行中', startedAt: t0, lastTurn: '輸入 1,000・輸出 10 tokens', turnLive: true });
+    await bh.pushItem(C, item(id + 'u', { kind: 'User', time: t0 - 300, html: '<p>跑一輪</p>' }));
+    await bh.pushItem(C, tool(id + 't', 'Done', { time: t0 + 1000 }));
+    await bh.pushItem(C, item(id + 'a', { time: t0 + 2000, html: '<p>做好了。</p>' }));
+    await sleep(150);
+    await pushHeader(bh, { running: false, status: null, startedAt: null, lastTurn: '輸入 2,000・輸出 300 tokens', turnLive: false });
+    await until(() => bp.evaluate((s) => { const el = document.querySelector(s + ' .turn-sum'); return el && !el.hidden ? true : null; }, SEL), 1500, 10);
+    return until(() => bp.evaluate((s) => {
+      const b = document.querySelector('body > .fx-burst');
+      if (!b) return null;
+      const st = document.querySelector(s + ' .turn-sum > span').getBoundingClientRect();
+      const m = /translate\((-?\d+)px, (-?\d+)px\)/.exec(b.style.transform);
+      return { dots: b.querySelectorAll('i').length, at: m ? Math.abs(Number(m[1]) - (st.left + st.width / 2)) <= 1.5 && Math.abs(Number(m[2]) - (st.top + st.height / 2)) <= 1.5 : false };
+    }, SEL), 500, 10);
+  };
+  const burstShort = await turn12('fx12s', 5_000);
+  await sleep(300);
+  const burstLong = await turn12('fx12l', 90_000);
+  await until(() => bp.evaluate(() => (document.querySelector('.fx-burst') ? null : true)), 2500, 30);
+  check('fxBurstLongTurn', burstShort === null && !!burstLong && burstLong.dots === 12 && burstLong.at, { burstShort, burstLong });
+
+  // 程式碼框的行準星：滑鼠在第 3 行 → 橫帶移到那一行、寫 L3；移到第 5 行跟著換；離開程式碼就收起來。橫帶在 .code 裡、不在 pre 裡（複製不到）
+  await bh.pushItem(C, item('fx12c', { html: block('js', 'const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst e = 5;\nconst f = 6;') }));
+  const c12 = `${SEL} .it[data-id="fx12c"] .code`;
+  await until(() => bp.$(c12 + ' pre'), 2000);
+  await bp.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), c12);
+  await sleep(150);
+  const lineGeo = await bp.evaluate((s) => {
+    const pre = document.querySelector(s + ' pre'), cs = getComputedStyle(pre), r = pre.getBoundingClientRect();
+    return { left: r.left, top: r.top, pad: parseFloat(cs.paddingTop), lh: parseFloat(cs.lineHeight), codeTop: document.querySelector(s).getBoundingClientRect().top };
+  }, c12);
+  const lineY = (n) => lineGeo.top + lineGeo.pad + (n - 0.5) * lineGeo.lh;
+  const lineState = () => bp.evaluate((s) => {
+    const l = document.querySelector(s + ' > .fx-cline');
+    if (!l) return null;
+    const m = /translateY\((-?\d+)px\)/.exec(l.style.transform);
+    return { on: l.classList.contains('on'), n: l.dataset.n, y: m ? Number(m[1]) : null, h: parseFloat(l.style.height), label: getComputedStyle(l, '::after').content,
+      inPre: !!l.closest('pre'), events: getComputedStyle(l).pointerEvents, copied: document.querySelector(s + ' pre').textContent.includes('L3') };
+  }, c12);
+  await bp.mouse.move(lineGeo.left + 60, lineY(3));
+  const line3 = await until(async () => { const v = await lineState(); return v && v.on && v.n === '3' ? v : null; }, 1500, 10);
+  await bp.mouse.move(lineGeo.left + 80, lineY(5));
+  const line5 = await until(async () => { const v = await lineState(); return v && v.on && v.n === '5' ? v : null; }, 1500, 10);
+  if (line5) await bp.locator(c12).screenshot({ path: outFile('fx-code-line.png') }).catch(() => {});
+  await bp.mouse.move(lineGeo.left + 80, lineGeo.codeTop - 60);
+  const lineOff = await until(async () => { const v = await lineState(); return v && !v.on ? v : null; }, 1500, 10);
+  const wantY = (n) => Math.round(lineGeo.top - lineGeo.codeTop + lineGeo.pad + (n - 1) * lineGeo.lh);
+  check('fxCodeLineCrosshair', !!line3 && line3.y === wantY(3) && Math.abs(line3.h - lineGeo.lh) < 0.01 && line3.label === '"L3"' && !line3.inPre && line3.events === 'none' && !line3.copied
+    && !!line5 && line5.y === wantY(5) && !!lineOff, { line3, line5, lineOff, lineGeo });
+
+  // 喚醒掃描：離開 10 秒就回來不播；離開一分鐘以上（把 Date.now 往後撥）再回來 → .app.fx-wake，一道光由上往下掃一次（fx-boot-scan）、品牌圖示轉一圈，約 1 秒後拿掉
+  const away = async (ms) => {
+    await bp.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await until(() => bp.evaluate(() => (document.documentElement.dataset.window === 'inactive' ? true : null)), 1000, 10);
+    return bp.evaluate((skip) => {
+      const real = Date.now;
+      Date.now = () => real() + skip;
+      window.dispatchEvent(new Event('focus'));
+      Date.now = real;
+      const app = document.querySelector('.app');
+      const of = (el, pseudo) => document.getAnimations().filter((a) => a.effect && a.effect.target === el && (a.effect.pseudoElement || null) === pseudo).map((a) => a.animationName);
+      return { cls: app.classList.contains('fx-wake'), scan: of(app, '::after'), brand: of(document.querySelector('.brand-sweep'), null), attr: document.documentElement.dataset.window || null };
+    }, ms);
+  };
+  const wakeShort = await away(10_000);
+  const wakeLong = await away(61_000);
+  const wakeGone = await until(() => bp.evaluate(() => (document.querySelector('.app').classList.contains('fx-wake') ? null : true)), 2500, 30);
+  check('fxWakeSweep', !wakeShort.cls && wakeShort.scan.length === 0 && wakeShort.attr === null
+    && wakeLong.cls && wakeLong.scan.includes('fx-boot-scan') && wakeLong.brand.includes('fx-rot') && !!wakeGone, { wakeShort, wakeLong, wakeGone });
+
+  // 空白頁的全像視差：新對話的空白頁上移動滑鼠 → 容器的 --holo-x／--holo-y 跟著（-1～1）、背景往反方向、前景的準星往同方向；離開就拿掉、回到中間。
+  // --holo-* 登記成不繼承：子元素拿不到（改它不會讓整個子樹重算樣式）
+  await bp.hover('.macct[data-key="a1"]');
+  await bp.click('.macct[data-key="a1"] .macct-new');
+  const d12 = await until(() => bp.evaluate(() => { const t = document.querySelector('.pane .tab.active'); return t && /^d\d+$/.test(t.dataset.key) ? t.dataset.key : null; }), 3000);
+  const dsel12 = `.conv[data-conv="${d12}"]`;
+  await bp.waitForSelector(`${dsel12}:not(.loading) .draft:not([hidden])`, { timeout: 4000 });
+  const dBox = await bp.locator(`${dsel12} .draft`).boundingBox();
+  await bp.mouse.move(dBox.x + dBox.width * 0.9, dBox.y + dBox.height * 0.2);
+  const holoOn = await until(() => bp.evaluate((s) => {
+    const d = document.querySelector(s + ' .draft');
+    const x = Number(d.style.getPropertyValue('--holo-x')), y = Number(d.style.getPropertyValue('--holo-y'));
+    if (!(x > 0.5) || !(y < -0.3)) return null;
+    const tx = (pseudo) => { const m = new DOMMatrixReadOnly(getComputedStyle(d, pseudo).transform); return { x: m.m41, y: m.m42 }; };
+    const b = tx('::before'), a = tx('::after');
+    if (!(b.x < -3) || !(a.x > 5)) return null; // 轉場還在跑：等它移過去
+    return { x, y, before: b, after: a, child: getComputedStyle(d.firstElementChild).getPropertyValue('--holo-x').trim(), afterBg: getComputedStyle(d, '::after').backgroundImage.split('linear-gradient').length - 1 };
+  }, dsel12), 2500, 20);
+  if (holoOn) await bp.locator(`${dsel12} .conv-col`).screenshot({ path: outFile('fx-holo-draft.png') }).catch(() => {});
+  await bp.mouse.move(dBox.x + dBox.width / 2, 4);
+  const holoOff = await until(() => bp.evaluate((s) => {
+    const d = document.querySelector(s + ' .draft');
+    if (d.style.getPropertyValue('--holo-x') || d.style.getPropertyValue('--holo-y')) return null;
+    const m = new DOMMatrixReadOnly(getComputedStyle(d, '::before').transform);
+    return Math.abs(m.m41) < 0.5 && Math.abs(m.m42) < 0.5 ? true : null;
+  }, dsel12), 2500, 20);
+  check('fxHoloParallax', !!holoOn && holoOn.before.y > 2 && holoOn.after.y < -3 && holoOn.child === '0' && holoOn.afterBg === 5 && !!holoOff, { holoOn, holoOff });
+
+  // 這一批沒有新增持續的動畫：做完上面每一項之後，無限循環的動畫數和一開始一樣；暫時的元素都移除了
+  await sleep(300);
+  const loops1 = await loopsNow();
+  const leftovers = await bp.evaluate(() => ({ burst: document.querySelectorAll('.fx-burst').length, click: document.querySelector('body > .fx-click > i').getAnimations().length }));
+  check('fxBatch12NoNewLoops', loops1 <= loops0 && leftovers.burst === 0 && leftovers.click === 0, { loops0, loops1, leftovers });
+  await closeApp(b12);
+
   // ───── 四窗格（1100 寬）：窄的對話欄裡刻度尺貼在留白裡、不壓到項目 ─────
   const grid = await openApp('fx-grid', { vp: { w: 1100, h: 700 }, layout: FOUR_PANES });
   await grid.page.waitForSelector(`${SEL}:not(.loading) .items`, { state: 'attached', timeout: 8000 });
@@ -2704,6 +2876,32 @@ export async function runFx(ctx, vp) {
     await sleep(150);
     const calmSpark = await a.page.evaluate(() => Array.from(document.querySelectorAll('.spark-wipe, .spark-svg')).flatMap((e) => e.getAnimations().filter((x) => x.playState === 'running').map((x) => x.animationName)));
     check('fx' + tag + 'NoNewOneShots', !calmCard.scr && calmCard.pop.length === 0 && calmSpark.length === 0, { calmCard, calmSpark });
+    // 第十二批：不播點按準星、待辦全部完成不迸碎片、程式碼框沒有行準星、離開很久再回來不掃描
+    await a.host.send({ type: 'showView', view: 'chat' });
+    await sleep(150);
+    const cTab = await a.page.locator('.pane .tab.active').first().boundingBox();
+    await a.page.mouse.click(cTab.x + cTab.width / 2, cTab.y + cTab.height / 2);
+    await a.host.pushItem(C, item('fx12cp', { kind: 'Plan', status: 'Running', html: '', plan: [{ text: '甲', status: 'inProgress' }] }));
+    await until(() => a.page.$(`${SEL} .it[data-id="fx12cp"] .plan-bar`), 2000);
+    await a.host.pushItem(C, item('fx12cp', { kind: 'Plan', status: 'Running', html: '', plan: [{ text: '甲', status: 'completed' }] }));
+    await a.host.pushItem(C, item('fx12cc', { html: block('js', 'const a = 1;\nconst b = 2;\nconst c = 3;') }));
+    await until(() => a.page.$(`${SEL} .it[data-id="fx12cc"] .code pre`), 2000);
+    await a.page.evaluate((s) => document.querySelector(s + ' .it[data-id="fx12cc"] .code').scrollIntoView({ block: 'center' }), SEL);
+    await sleep(150);
+    await a.page.hover(`${SEL} .it[data-id="fx12cc"] .code pre`);
+    await sleep(150);
+    const calm12 = await a.page.evaluate(() => {
+      window.dispatchEvent(new Event('blur'));
+      return new Promise((resolve) => setTimeout(() => {
+        const real = Date.now;
+        Date.now = () => real() + 120_000;
+        window.dispatchEvent(new Event('focus'));
+        Date.now = real;
+        resolve({ click: document.querySelectorAll('.fx-click').length, burst: document.querySelectorAll('.fx-burst').length, cline: document.querySelectorAll('.fx-cline').length,
+          wake: document.querySelector('.app').classList.contains('fx-wake') });
+      }, 30));
+    });
+    check('fx' + tag + 'NoBatch12', calm12.click === 0 && calm12.burst === 0 && calm12.cline === 0 && !calm12.wake, calm12);
     await closeApp(a);
   }
 

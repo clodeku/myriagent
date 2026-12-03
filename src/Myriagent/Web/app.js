@@ -39,7 +39,7 @@ import { layoutDeviceFilter, applyItemPatch, patchReopenDue, mergeQueuedHeaders,
 import { failureOf } from './sendrules.js';
 import { isAppleTouch, isHandheld } from './voicemsgrules.js';
 import { pageTitle } from './titlerules.js';
-import { applySettings } from './theme.js';
+import { applySettings, onWake } from './theme.js';
 import { toast, handleEscape, hasLayer } from './ui.js';
 import * as ws from './workspace.js';
 import { refreshListLinks } from './conversation.js';
@@ -67,6 +67,8 @@ import { onExternalConversations } from './importconv.js';
 import { updateTabBadge } from './favbadge.js';
 import { applyCollaborators, onCollabResult, applyViewerChrome, isCollaborator } from './collab.js';
 import { initSpotlight } from './spotlight.js';
+import { initClickFx } from './clickfx.js';
+import { initHoverFx } from './hoverfx.js';
 import { longPressAsContextMenu } from './longpress.js';
 import { isMediaTarget } from './mediamenu.js';
 import { onComposerDrafts } from './draftsync.js';
@@ -708,7 +710,15 @@ function onInit(m) {
   state.settings = Object.assign({}, state.settings, m.settings || {});
   applySettings(state.settings);
   // 開機掃描（fx.css 的 .app.fx-boot：網格淡出、一道掃描光由上往下掃過一次，約 0.9 秒）：app 打開時播一次，設定套用之後才判斷要不要動
-  if (!booted) { booted = true; replayClass(appEl, 'fx-boot', 1100); initSpotlight(); }
+  if (!booted) {
+    booted = true;
+    replayClass(appEl, 'fx-boot', 1100);
+    initSpotlight();
+    // 第十二批：點按準星、空白頁的全像視差與程式碼框的行準星（都只在互動的那一下）、離開夠久再回來的喚醒掃描（fx.css 的 .app.fx-wake）
+    initClickFx();
+    initHoverFx();
+    onWake(() => replayClass(appEl, 'fx-wake', 1000));
+  }
   setAccounts(m.accounts);
   setConversations(m.conversations);
   if (isHub) updateTabBadge(state.conversations);

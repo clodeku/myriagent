@@ -1468,3 +1468,72 @@ export function pathParts(text) {
   while (base > 0 && /^[\\/]+$/.test(parts[base])) base--;
   return { parts, base };
 }
+
+// ───── 第十二批（2026-12-03）：事件發生或滑鼠互動的那一下才有的效果——平常沒有任何動畫在跑、不多任何合成圖層 ─────
+
+/** 點按準星（clickfx.js）播多久（毫秒） */
+export const CLICK_FX_MS = 300;
+
+/** 里程碑的碎片（fxburst.js）最久的那一顆播多久（毫秒）：播完整組移除 */
+export const BURST_MS = 760;
+/** 一輪做了這麼久才正常結束，結算單迸出碎片（短的一輪太頻繁，不迸） */
+export const BURST_TURN_MS = 60_000;
+
+/**
+ * 碎片的去向：count 顆平均分在一圈、各自偏一點（rand 回 0～1），距離 26～64px、轉 90～270°、播 460～BURST_MS 毫秒、最多晚 60 毫秒起跑。
+ * 回 [{ dx, dy, rot, ms, delay }]（整數）；count 夾在 0～24
+ */
+export function burstVectors(count, rand = Math.random) {
+  const n = Math.max(0, Math.min(24, Math.floor(Number(count) || 0)));
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const angle = ((i + (rand() - 0.5) * 0.7) / n) * Math.PI * 2;
+    const dist = 26 + rand() * 38;
+    out.push({
+      dx: Math.round(Math.cos(angle) * dist),
+      dy: Math.round(Math.sin(angle) * dist),
+      rot: Math.round(90 + rand() * 180),
+      ms: Math.round(460 + rand() * (BURST_MS - 460)),
+      delay: Math.round(rand() * 60),
+    });
+  }
+  return out;
+}
+
+/** 一輪結束要不要迸碎片：正常完成（不是失敗、停止、等背景工作）而且做了 BURST_TURN_MS 以上 */
+export function turnBurst(state, startedAt, endedAt) {
+  return state === 'ok' && Number.isFinite(startedAt) && Number.isFinite(endedAt) && endedAt - startedAt >= BURST_TURN_MS;
+}
+
+/** 待辦清單這次更新才全部完成（上一版還有沒完成的、這一版每一步都完成，而且有步驟是這次才完成的）：載入時（沒有上一版）不算 */
+export function planJustCompleted(prev, next) {
+  if (!Array.isArray(prev) || !Array.isArray(next) || !next.length) return false;
+  if (!next.every((s) => planStepState(s) === 'done')) return false;
+  return planNewlyDone(prev, next).length > 0;
+}
+
+/** 離開（視窗沒有焦點或頁面看不到）這麼久再回來，才播一次喚醒掃描（短暫切出去再回來不播） */
+export const WAKE_AWAY_MS = 60_000;
+export function wakeSweep(awayMs) {
+  return Number.isFinite(awayMs) && awayMs >= WAKE_AWAY_MS;
+}
+
+/**
+ * 空白頁的全像視差（hoverfx.js）：滑鼠在框裡的位置換成 -1～1（中心是 0），四捨五入到 0.02（差很小就不重設樣式）。
+ * rect 是 { left, top, width, height }；沒有大小回 { x: 0, y: 0 }
+ */
+export function holoShift(clientX, clientY, rect) {
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) return { x: 0, y: 0 };
+  const norm = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 50) / 50;
+  return { x: norm(((clientX - rect.left) / rect.width) * 2 - 1), y: norm(((clientY - rect.top) / rect.height) * 2 - 1) };
+}
+
+/**
+ * 程式碼框的行準星（hoverfx.js）：滑鼠的 y 在第幾行（從 0 起）。top 是 pre 的上緣、padTop 是它的上內距、lineHeight 是行高、
+ * lines 是行數；不在任何一行上（內距裡、超過最後一行、量不到行高）回 -1
+ */
+export function codeLineAt(clientY, top, padTop, lineHeight, lines) {
+  if (!(lineHeight > 0) || !(lines > 0)) return -1;
+  const i = Math.floor((clientY - top - padTop) / lineHeight);
+  return i >= 0 && i < lines ? i : -1;
+}

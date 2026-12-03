@@ -24,7 +24,8 @@ import { enumKey, restartStateOf, restartIcon, restartText, restartWaitText, ver
 import { gitView, gitKey } from './gitrules.js';
 import { LaunchBar } from './launchbar.js';
 import { Minimap } from './minimap.js';
-import { entranceAllowed, turnEndTone, cardSettleFx, splitCount, titleDecodeFx, peekWanted, dropSummary, handoffFx, turnPosition, parseTurnTokens, turnItems, turnSummary, TURN_SUM_MS, turnRules } from './fxrules.js';
+import { burstFrom } from './fxburst.js';
+import { turnBurst, entranceAllowed, turnEndTone, cardSettleFx, splitCount, titleDecodeFx, peekWanted, dropSummary, handoffFx, turnPosition, parseTurnTokens, turnItems, turnSummary, TURN_SUM_MS, turnRules } from './fxrules.js';
 import { calmMotion } from './theme.js';
 import { setDecodedText } from './textfx.js';
 import { tokenCounter } from './tokenfx.js';
@@ -831,6 +832,8 @@ export class ConvView {
     el.dataset.state = state;
     el.hidden = false;
     replayClass(el, 'fx-in', TURN_SUM_MS);
+    // 第十二批：做了一分鐘以上才正常完成的一輪，結算單的「完成」迸出一圈碎片（fxburst.js；下一個影格才量位置，結算單剛顯示）
+    if (turnBurst(state, startedAt, Date.now())) requestAnimationFrame(() => { if (!el.hidden) burstFrom(el.firstElementChild); });
     clearTimeout(this.turnSumTimer);
     this.turnSumTimer = setTimeout(() => { el.hidden = true; }, TURN_SUM_MS);
   }
