@@ -42,8 +42,8 @@ public sealed class SyncSchemaV5Tests : IDisposable
                 after[name].Should().Be(sql, "v1～v4 的物件 " + name + " 的結構逐字不變");
             after.Keys.Except(v4Objects.Keys).Should().BeEquivalentTo(
                 SyncSchema.V5Tables.Concat(AutoIndexes(c, SyncSchema.V5Tables)).Concat(SyncSchema.V6Tables).Concat(SyncSchema.V6Indexes).Concat(AutoIndexes(c, SyncSchema.V6Tables))
-                    .Concat(SyncSchema.V7Tables).Concat(AutoIndexes(c, SyncSchema.V7Tables)),
-                "只多 v5、v6、v7、v8 的表與它們的索引（升到目前的版本）");
+                    .Concat(SyncSchema.V7Tables).Concat(AutoIndexes(c, SyncSchema.V7Tables)).Concat(SyncSchema.SearchIndexNames),
+                "只多 v5、v6、v7、v8 的表與它們的索引（升到目前的版本），以及對話搜尋不升版本的索引");
             SqliteSetup.Scalar(c, "SELECT COUNT(*) FROM token_tallies").Should().Be(0L, "升級不寫資料：計數由裝置送");
         }
     }

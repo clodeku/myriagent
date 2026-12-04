@@ -454,6 +454,26 @@ internal static class SyncSchema
     /// <summary><see cref="CommandIndexes"/> 建的索引（測試比對用）</summary>
     internal static IReadOnlyList<string> CommandIndexNames { get; } = ["ix_cmd_state_expires", "ix_cmd_done"];
 
+    /// <summary>
+    /// 瀏覽器版對話搜尋讀的那些列（<see cref="SearchIndexes"/> 的條件，查詢要逐字用同一段才用得到索引）：沒移除、搜得到的種類
+    /// （<c>ConversationSearchRules.IsSearchable</c>：使用者訊息、代理回覆、計畫確認；測試比對兩邊一致）
+    /// </summary>
+    internal const string SearchItemsFilter = "removed = 0 AND kind IN ('User', 'Assistant', 'PlanApproval')";
+
+    /// <summary>
+    /// 瀏覽器版對話搜尋的索引（2026-12-05）：搜尋要知道「這個對話的 <c>last_seq</c> 變了之後，哪幾筆搜得到的項目變了」。沒有它時只能把
+    /// 整個對話的每一列走一遍（五萬筆項目的對話每次約 100 ms，執行中的對話每次搜尋都要來一次）；有了它，變了的那幾筆是索引的範圍查詢、
+    /// 核對用的筆數與 <c>last_seq</c> 總和只讀索引。只收搜得到的那些列（部分索引，約佔項目的兩成）。
+    /// 同 <see cref="CommandIndexes"/>：只加索引、不升結構版本、IF NOT EXISTS，舊程式不比對索引、多出來的不影響它們（回滾安全）
+    /// </summary>
+    internal const string SearchIndexes = "CREATE INDEX IF NOT EXISTS ix_items_search ON items(conversation_id, last_seq) WHERE " + SearchItemsFilter + ";";
+
+    /// <summary><see cref="SearchIndexes"/> 建的索引（測試比對用）</summary>
+    internal static IReadOnlyList<string> SearchIndexNames { get; } = ["ix_items_search"];
+
+    /// <summary>不升版本、<see cref="Migrate"/> 每次都補的索引（測試比對用）</summary>
+    internal static IReadOnlyList<string> UnversionedIndexNames { get; } = [.. CommandIndexNames, .. SearchIndexNames];
+
     /// <summary>建立或遷移結構（在寫入連線上、交易內）；回傳遷移前的版本（新建庫為 0）</summary>
     public static int Migrate(SqliteConnection connection)
     {
@@ -485,7 +505,10 @@ internal static class SyncSchema
         // 之後的版本在這裡依序加：if (from < 8) { … }
         // 不升版本的索引（R1）：程式的版本以下每次都補（IF NOT EXISTS）；比程式新的不動
         if (from <= CurrentVersion)
+        {
             Execute(connection, tx, CommandIndexes);
+            Execute(connection, tx, SearchIndexes);
+        }
         if (from < CurrentVersion)
             SetMeta(connection, tx, SchemaVersionKey, CurrentVersion.ToString(CultureInfo.InvariantCulture));
         tx.Commit();

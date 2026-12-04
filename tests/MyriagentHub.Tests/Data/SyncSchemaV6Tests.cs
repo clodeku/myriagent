@@ -42,8 +42,8 @@ public sealed class SyncSchemaV6Tests : IDisposable
             foreach (var (name, sql) in v5Objects)
                 after[name].Should().Be(sql, "v1～v5 的物件 " + name + " 的結構逐字不變");
             after.Keys.Except(v5Objects.Keys).Should().BeEquivalentTo(SyncSchema.V6Tables.Concat(SyncSchema.V6Indexes).Concat(AutoIndexes(c, SyncSchema.V6Tables))
-                    .Concat(SyncSchema.V7Tables).Concat(AutoIndexes(c, SyncSchema.V7Tables)),
-                "只多 v6、v7、v8 的表、索引與主鍵（UNIQUE）的自動索引（升到目前的版本）");
+                    .Concat(SyncSchema.V7Tables).Concat(AutoIndexes(c, SyncSchema.V7Tables)).Concat(SyncSchema.SearchIndexNames),
+                "只多 v6、v7、v8 的表、索引與主鍵（UNIQUE）的自動索引（升到目前的版本），以及對話搜尋不升版本的索引");
             foreach (var table in SyncSchema.V6Tables)
                 SqliteSetup.Scalar(c, $"SELECT COUNT(*) FROM {table}").Should().Be(0L, table + " 是空的（WP5.1 不寫）");
         }

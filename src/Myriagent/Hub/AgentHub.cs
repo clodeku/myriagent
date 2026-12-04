@@ -1074,6 +1074,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         itemsWriter?.Forget(conversationId);
         // 還沒留的媒體副本作廢、正在複製的等它做完（MediaKeeper 也不重建資料夾）
         mediaKeeper?.Forget(conversationId);
+        ForgetSearchTexts(conversationId);
         _ = Task.Run(() => store.DeleteConversation(conversationId)).ContinueWith(t =>
         {
             if (!quiet && t.Status == TaskStatus.RanToCompletion && !t.Result)

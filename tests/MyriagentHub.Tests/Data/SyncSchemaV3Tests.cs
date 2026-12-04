@@ -52,7 +52,7 @@ public sealed class SyncSchemaV3Tests : IDisposable
                     "logs", "sqlite_autoindex_logs_1", "ix_logs_conversation", "log_chunks", "sqlite_autoindex_log_chunks_1",
                     "log_generations", "sqlite_autoindex_log_generations_1", "handoffs", "sqlite_autoindex_handoffs_1", "sqlite_autoindex_handoffs_2",
                     "ux_handoffs_active", "device_schedules", "sqlite_autoindex_device_schedules_1",
-                }.Concat(SyncSchema.CommandIndexNames),
+                }.Concat(SyncSchema.UnversionedIndexNames),
                 "只多 v3 的一張表（與它的主鍵索引），以及 commands 不升版本的維護索引（WP4.5 合併前審查 R1）；"
                 + "v2 的檔直接升到目前版本，app 自我更新 U2 的 v4 再多 device_app、tok1 的 v5 再多 token_tallies（與它們的主鍵索引），見 SyncSchemaV4Tests、SyncSchemaV5Tests");
             SyncSchema.V3Tables.Should().Equal("conversation_unread");

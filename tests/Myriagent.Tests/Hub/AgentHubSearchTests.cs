@@ -160,6 +160,43 @@ public sealed class AgentHubSearchTests
         h.OnUi(() => h.Hub.SearchIndex.CachedCount).Should().Be(0, "不在清單的對話從快取丟掉");
     }
 
+    /// <summary>索引檔的內容（正在換檔、還沒有時回空字串）</summary>
+    private static string IndexText(string file)
+    {
+        try
+        {
+            return File.Exists(file) ? System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file)) : string.Empty;
+        }
+        catch (IOException)
+        {
+            return string.Empty;
+        }
+    }
+
+    [Fact]
+    public async Task 接了索引檔_搜尋後在背景寫檔_刪除對話後檔裡不留內文()
+    {
+        var keep = Conversation("留著的", new DateTime(2026, 10, 20, 9, 0, 0));
+        var gone = Conversation("要刪的", new DateTime(2026, 10, 21, 9, 0, 0));
+        using var h = new HubHarness(seedStore: store =>
+        {
+            Seed(store, keep, Item(AgentItemKind.User, "留下來的那一段內容"));
+            Seed(store, gone, Item(AgentItemKind.User, "只有這裡才有的祕密字串"));
+        });
+        var file = h.Temp.Combine("cache", "search-index.bin");
+        h.OnUi(() => { h.Hub.AttachSearchIndexFile(file); return 0; });
+
+        Hits(await SearchAsync(h, "祕密字串")).Should().ContainKey(gone.Id);
+        await h.WaitUntilAsync(() => IndexText(file).Contains("只有這裡才有的祕密字串", StringComparison.Ordinal), "搜尋回覆之後在背景寫索引檔");
+        IndexText(file).Should().Contain("留下來的那一段內容");
+
+        h.Command(h.Main, "delete", new { conversationId = gone.Id });
+        await h.WaitUntilAsync(() => h.Conversation(gone.Id) == null, "對話刪除");
+        await h.WaitUntilAsync(() => IndexText(file) is { Length: > 0 } text && !text.Contains("只有這裡才有的祕密字串", StringComparison.Ordinal), "刪除後索引檔不留它的內文");
+        IndexText(file).Should().Contain("留下來的那一段內容");
+        Hits(await SearchAsync(h, "內容")).Should().ContainKey(keep.Id);
+    }
+
     [Fact]
     public async Task 同一個視窗連續搜尋_最後一次一定有回覆()
     {

@@ -1,5 +1,8 @@
+using Microsoft.Extensions.DependencyInjection;
 using Myriagent.Sync;
+using MyriagentHub.Data;
 using MyriagentHub.Realtime;
+using MyriagentHub.Sync;
 using MyriagentHub.Tests.Sync;
 using MyriagentHub.Tests.TestSupport;
 using Newtonsoft.Json.Linq;
@@ -96,16 +99,100 @@ public sealed class BrowserConversationSearchTests
         Hits(await SearchAsync(h, a, "第一")).Should().ContainKey(C1);
         h.Search.ConversationReads.Should().Be(2, "last_seq 沒變，用快取");
 
+        var items = h.Search.ItemReads;
         await h.ItemAsync(device, C1, Item("第二則補上的內容", "a2", 2));
         Hits(await SearchAsync(h, a, "補上")).Should().ContainKey(C1);
-        h.Search.ConversationReads.Should().Be(3, "只重讀變了的那個對話");
+        h.Search.ConversationReads.Should().Be(2, "新增項目不必整個對話重讀");
+        h.Search.ItemReads.Should().Be(items + 1, "只讀變了的那一筆");
+        Hits(await SearchAsync(h, a, "第一版")).Should().ContainKey(C1, "沒變的項目還在");
+
+        // 同一筆項目改了內容（串流中的回覆）：也只讀那一筆，舊的內容不留
+        await h.ItemAsync(device, C1, Item("第二則改寫過了", "a2", 2));
+        Hits(await SearchAsync(h, a, "改寫過")).Should().ContainKey(C1);
+        Hits(await SearchAsync(h, a, "補上")).Should().BeEmpty("改掉的內容不留");
+        h.Search.ConversationReads.Should().Be(2);
+        h.Search.ItemReads.Should().Be(items + 2);
+
+        // 只有狀態變了（一輪開始：last_seq 變大、項目沒變）：一筆都不讀
+        await h.PublishAsync(device, (K.Turn, ConversationEventLogTests.Turn(ConversationTurnPhases.Started), C1));
+        Hits(await SearchAsync(h, a, "改寫過")).Should().ContainKey(C1);
+        h.Search.ConversationReads.Should().Be(2);
+        h.Search.ItemReads.Should().Be(items + 2);
 
         await h.PublishAsync(device, (K.ItemRemoved, ConversationEventLogTests.Removal("a2"), C1));
-        Hits(await SearchAsync(h, a, "補上")).Should().BeEmpty("移除的項目不算");
+        Hits(await SearchAsync(h, a, "改寫過")).Should().BeEmpty("移除的項目不算");
+        h.Search.ConversationReads.Should().Be(3, "筆數對不上（有項目被移除）才整個對話重讀");
+        Hits(await SearchAsync(h, a, "第一版")).Should().ContainKey(C1);
 
         await h.PublishAsync(device, (K.Deleted, new JObject(), C2));
         Hits(await SearchAsync(h, a, "另一個")).Should().BeEmpty("刪除的對話不在清單");
         h.Search.CachedCount.Should().Be(1, "不在清單的對話從快取丟掉");
+    }
+
+    [Fact]
+    public async Task 降級清掉內容_之後找不到_改回full重新發布的找得到()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync();
+        await h.CreateAsync(device, C1, title: "標題");
+        await h.ItemAsync(device, C1, Item("降級之前的內容", "a1", 1));
+        await h.ItemAsync(device, C1, Item("另一則", "a2", 2));
+        var (a, _) = await h.ReadyAsync("b1");
+        Hits(await SearchAsync(h, a, "降級之前")).Should().ContainKey(C1);
+
+        await h.PublishAsync(device, (K.Meta, ConversationSamples.Meta("標題", ConversationSyncPolicies.Metadata), C1));
+        Hits(await SearchAsync(h, a, "降級之前")).Should().BeEmpty("降級時伺服器清掉了內容，快取不能還留著");
+
+        await h.PublishAsync(device, (K.Meta, ConversationSamples.Meta("標題", ConversationSyncPolicies.Full), C1));
+        await h.ItemAsync(device, C1, Item("重新發布的內容", "a1", 1));
+        Hits(await SearchAsync(h, a, "重新發布")).Should().ContainKey(C1);
+        Hits(await SearchAsync(h, a, "另一則")).Should().BeEmpty("沒有重新發布的項目不在");
+    }
+
+    [Fact]
+    public async Task 啟動後預先讀好_之後的搜尋不必再讀()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync();
+        await h.CreateAsync(device, C1, title: "一");
+        await h.ItemAsync(device, C1, Item("預先讀好的內容", "a1", 1));
+        await h.CreateAsync(device, C2, title: "二");
+        await h.ItemAsync(device, C2, Item("另一個對話", "a1", 1));
+        var (a, _) = await h.ReadyAsync("b1");
+
+        await h.Search.WarmAsync(CancellationToken.None);
+        h.Search.ConversationReads.Should().Be(2);
+        h.Search.CachedCount.Should().Be(2);
+
+        Hits(await SearchAsync(h, a, "預先讀好")).Should().ContainKey(C1);
+        h.Search.ConversationReads.Should().Be(2, "預先讀過的不必再讀");
+    }
+
+    [Fact]
+    public async Task 三個查詢都用得到部分索引_條件的種類和規則一致()
+    {
+        SyncSchema.SearchItemsFilter.Should().Be(
+            "removed = 0 AND kind IN (" + string.Join(", ", ConversationReader.SearchKinds.Select(k => "'" + k + "'")) + ")",
+            "索引的條件要和 ConversationSearchRules.IsSearchable 的種類一致（改了種類要換一個索引）");
+        await using var h = await ConversationHarness.StartAsync();
+        using var c = h.Host.Services.GetRequiredService<SyncWriter>().OpenRead();
+        foreach (var sql in new[]
+        {
+            "SELECT item_id, ord, last_seq, enc, body FROM items WHERE conversation_id = 'x' AND " + SyncSchema.SearchItemsFilter,
+            "SELECT item_id, ord, last_seq, enc, body FROM items WHERE conversation_id = 'x' AND last_seq > 5 AND " + SyncSchema.SearchItemsFilter,
+            "SELECT COUNT(*), IFNULL(SUM(last_seq), 0) FROM items WHERE conversation_id = 'x' AND " + SyncSchema.SearchItemsFilter,
+        })
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "EXPLAIN QUERY PLAN " + sql;
+            var plan = new List<string>();
+            using (var reader = cmd.ExecuteReader())
+            {
+                while (reader.Read())
+                    plan.Add(reader.GetString(3));
+            }
+            plan.Should().Contain(d => d.Contains("ix_items_search", StringComparison.Ordinal), sql);
+        }
     }
 
     [Fact]

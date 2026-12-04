@@ -50,7 +50,7 @@ public sealed class SyncSchemaV4Tests : IDisposable
                 after[name].Should().Be(sql, "v1～v3 的物件 " + name + " 的結構逐字不變");
             after.Keys.Except(v3Objects.Keys).Should().BeEquivalentTo(
                 SyncSchema.V4Tables.Concat(SyncSchema.V5Tables).Concat(SyncSchema.V6Tables).Concat(SyncSchema.V6Indexes).Concat(SyncSchema.V7Tables)
-                    .Concat(AutoIndexes(c, [.. SyncSchema.V4Tables, .. SyncSchema.V5Tables, .. SyncSchema.V6Tables, .. SyncSchema.V7Tables])).Concat(SyncSchema.CommandIndexNames),
+                    .Concat(AutoIndexes(c, [.. SyncSchema.V4Tables, .. SyncSchema.V5Tables, .. SyncSchema.V6Tables, .. SyncSchema.V7Tables])).Concat(SyncSchema.UnversionedIndexNames),
                 "只多 v4 的表（以及之後 v5 的 token_tallies）與它們的主鍵索引，以及 commands 不升版本的維護索引（R1）");
             SqliteSetup.Scalar(c, "SELECT COUNT(*) FROM device_app").Should().Be(0L, "升級不寫資料：app.state 由裝置送");
         }

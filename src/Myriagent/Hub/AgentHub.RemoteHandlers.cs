@@ -867,6 +867,7 @@ internal sealed partial class AgentHub
         // 背景還沒寫的紀錄作廢、正在寫的等它寫完（ItemsFileWriter 不會重建資料夾，這裡只是不跟搬動搶檔案）
         itemsWriter?.Forget(conversationId);
         mediaKeeper?.Forget(conversationId);
+        ForgetSearchTexts(conversationId);
         var target = Trash;
         var interval = TrashMoveRetryInterval;
         var limit = TrashMoveRetryLimit;

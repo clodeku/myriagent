@@ -5,7 +5,8 @@ namespace Myriagent.Hub;
 
 // 側欄的對話搜尋（標題與內文；web-protocol 的 searchConversations／conversationSearch）：網頁照舊即時比對標題，另外請宿主搜內文。
 // 清單裡的每個對話（同 RenderConversationList 列的那些）在 UI 執行緒擷取來源——載入過的與複本用記憶體裡的內文，
-// 其他的給 items.json 的路徑——再到背景執行緒比對（ConversationSearchIndex，讀過的檔依修改時間快取）。
+// 其他的給 items.json 的路徑——再到背景執行緒比對（ConversationSearchIndex，讀過的檔依修改時間快取；接了索引檔〔AttachSearchIndexFile〕時
+// 快取存在資料根目錄的 cache 底下，app 重開後只重讀變了的紀錄檔）。
 // 同一個視窗的新搜尋取消上一個；回覆只給發出的視窗。只讀，不載入對話（不觸發載入時的收尾與同步）
 internal sealed partial class AgentHub
 {
@@ -16,6 +17,15 @@ internal sealed partial class AgentHub
 
     /// <summary>測試用：搜尋的快取（讀過幾次 items.json）</summary>
     internal ConversationSearchIndex SearchIndex => searchIndex;
+
+    /// <summary>
+    /// 搜尋的快取存到這個檔（app 重開後不必把每個紀錄檔重讀一遍）。中樞預設沒接（只在記憶體），只有 <c>AppController</c> 接上；
+    /// 檔裡是對話內文的副本，刪除對話、搬進回收區時由 <see cref="ForgetSearchTexts"/> 拿掉
+    /// </summary>
+    internal void AttachSearchIndexFile(string path) => searchIndex.AttachFile(path);
+
+    /// <summary>對話刪掉了（或搬進回收區）：搜尋的快取與索引檔裡不留它的內文</summary>
+    private void ForgetSearchTexts(string conversationId) => _ = searchIndex.Forget(conversationId);
 
     private void SearchConversations(IAgentView view, string? requestId, string? query)
     {
@@ -66,6 +76,9 @@ internal sealed partial class AgentHub
                 searchRuns.Remove(view.Id);
             cts.Dispose();
         }
+        // 這次讀了新的紀錄檔就把快取寫回索引檔（背景執行緒；沒接索引檔、沒有變化時什麼都不做）
+        if (!disposed)
+            _ = Task.Run(searchIndex.SaveIfDirty);
         // 已被新的搜尋取代（取消晚於比對完成）或視窗已關：不送
         if (disposed || cts.IsCancellationRequested || !views.ContainsKey(view.Id))
             return;

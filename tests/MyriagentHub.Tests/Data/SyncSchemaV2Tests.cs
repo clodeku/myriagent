@@ -46,7 +46,7 @@ public sealed class SyncSchemaV2Tests : IDisposable
                 after[name].Should().Be(sql, "v1 的物件 " + name + " 的結構逐字不變");
             after.Keys.Except(v1Objects.Keys).Should().BeEquivalentTo(
                 SyncSchema.V2Tables.Concat(V2Indexes).Concat(SyncSchema.V3Tables).Concat(SyncSchema.V4Tables).Concat(SyncSchema.V5Tables).Concat(SyncSchema.V6Tables).Concat(SyncSchema.V7Tables)
-                    .Concat(SyncSchema.V6Indexes).Concat(SyncSchema.CommandIndexNames).Concat(AutoIndexes(c)),
+                    .Concat(SyncSchema.V6Indexes).Concat(SyncSchema.UnversionedIndexNames).Concat(AutoIndexes(c)),
                 "只多 v2 的表與索引（以及 v3 的未讀表，WP4.2 步 12A；v4 的 device_app，app 自我更新 U2；v5 的 token_tallies，tok1；v6 的日誌與交接，第 5 階段 WP5.1；commands 不升版本的維護索引，WP4.5 合併前審查 R1）");
             foreach (var table in SyncSchema.V2Tables)
                 SqliteSetup.Scalar(c, $"SELECT COUNT(*) FROM {table}").Should().Be(0L, table + " 是空的（WP4.1 不寫）");

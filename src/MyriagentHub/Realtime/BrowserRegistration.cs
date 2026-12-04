@@ -52,6 +52,8 @@ internal static class BrowserRegistration
         services.AddSingleton<IBrowserDrafts>(sp => sp.GetRequiredService<BrowserDrafts>());
         // 側欄的對話搜尋（標題與內容，2026-10-23）：快取各對話的原文，在背景比對
         services.AddSingleton<BrowserConversationSearch>();
+        // 啟動後在背景先把各對話的內容讀進搜尋的快取（部署重啟之後第一次搜尋不必等）
+        services.AddHostedService<BrowserConversationSearchWarmup>();
         services.AddSingleton<IBrowserConversationCommands, BrowserConversationCommands>();
         services.AddSingleton<BrowserGateway>();
         services.AddHostedService(sp => sp.GetRequiredService<BrowserGateway>());

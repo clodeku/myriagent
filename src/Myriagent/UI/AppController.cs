@@ -153,6 +153,8 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         }
         // 回覆裡顯示的圖片與影片在對話資料夾留一份（attachments\.kept\）：原檔之後被刪或被覆寫，對話裡照樣看得到當時那一張
         Hub.AttachMediaKeeper();
+        // 對話搜尋的快取存成檔：app 重開後第一次搜尋不必把每個紀錄檔重讀一遍（ConversationSearchIndex）
+        Hub.AttachSearchIndexFile(Path.Combine(AppPaths.CacheDirectory, "search-index.bin"));
         // 上次下載或匯入網頁上傳途中被關閉（當機、重開機）留下的暫存：同步還沒接上、沒有任何上傳在下載，在背景清掉（WP4.7 合併前審查 R6）
         _ = Task.Run(() => AgentHub.CleanStaleUploadTemp());
         Accounts.Initialize();

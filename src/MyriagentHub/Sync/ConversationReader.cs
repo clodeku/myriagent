@@ -155,36 +155,74 @@ internal sealed class ConversationReader(SyncWriter writer, ILogger<Conversation
     }
 
     /// <summary>側欄的對話搜尋讀的種類（<see cref="Myriagent.Hub.ConversationSearchRules.IsSearchable"/>；<c>items.kind</c> 存的是名稱）</summary>
-    private static readonly string[] SearchKinds = Enum.GetValues<AgentItemKind>().Where(Myriagent.Hub.ConversationSearchRules.IsSearchable).Select(k => k.ToString()).ToArray();
+    internal static readonly string[] SearchKinds = Enum.GetValues<AgentItemKind>().Where(Myriagent.Hub.ConversationSearchRules.IsSearchable).Select(k => k.ToString()).ToArray();
 
     /// <summary>
-    /// 側欄的對話搜尋（web-protocol 的 <c>searchConversations</c>）：依序對每個對話，在同一個唯讀交易讀它沒移除、搜得到的種類的項目（依 ord），
-    /// 交給 <paramref name="each"/>（對話 id、各項目的 (enc, body)）；對話不存在或已刪除時給空清單。每個對話之間檢查 <paramref name="cancellationToken"/>
+    /// 側欄的對話搜尋（web-protocol 的 <c>searchConversations</c>）：開一個唯讀交易交給 <paramref name="body"/>，在裡面逐個對話讀搜得到的項目
+    /// （<see cref="SearchItemsSession"/>）。同一個交易裡讀到的項目與核對用的筆數、總和是同一個時間點的；交易要短（WAL 才不會一直長），
+    /// 一次要讀很多對話時由呼叫端分批
     /// </summary>
-    public void ReadSearchItems(IReadOnlyList<string> conversationIds, Action<string, IReadOnlyList<(string Enc, string Body)>> each, CancellationToken cancellationToken)
+    public void ReadSearch(Action<SearchItemsSession> body)
     {
-        ArgumentNullException.ThrowIfNull(conversationIds);
-        ArgumentNullException.ThrowIfNull(each);
-        if (conversationIds.Count == 0)
-            return;
+        ArgumentNullException.ThrowIfNull(body);
         using var connection = writer.OpenRead();
         using var tx = connection.BeginTransaction(deferred: true);
-        var kinds = string.Join(", ", SearchKinds.Select((_, i) => "$k" + i.ToString(CultureInfo.InvariantCulture)));
-        using var cmd = Command(connection, tx,
-            "SELECT i.enc, i.body FROM items i JOIN conversations c ON c.conversation_id = i.conversation_id "
-            + "WHERE i.conversation_id = $c AND i.removed = 0 AND c.deleted_at IS NULL AND i.kind IN (" + kinds + ") ORDER BY i.ord",
-            [("$c", string.Empty), .. SearchKinds.Select((k, i) => ("$k" + i.ToString(CultureInfo.InvariantCulture), (object?)k))]);
-        foreach (var conversationId in conversationIds)
+        using var session = new SearchItemsSession(connection, tx);
+        body(session);
+    }
+
+    /// <summary>搜尋讀到的一筆項目（沒移除、搜得到的種類）</summary>
+    internal readonly record struct SearchItemRow(string ItemId, long Ord, long LastSeq, string Enc, string Body);
+
+    /// <summary>
+    /// <see cref="ReadSearch"/> 的交易裡的讀取：條件一律是 <see cref="SyncSchema.SearchItemsFilter"/>（逐字相同才用得到部分索引 <c>ix_items_search</c>）。
+    /// 對話不存在、已刪除或降級（內容清掉了）時讀到的是空的
+    /// </summary>
+    internal sealed class SearchItemsSession : IDisposable
+    {
+        private readonly SqliteCommand all;
+        private readonly SqliteCommand changed;
+        private readonly SqliteCommand fingerprint;
+
+        internal SearchItemsSession(SqliteConnection connection, SqliteTransaction tx)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            const string columns = "SELECT item_id, ord, last_seq, enc, body FROM items WHERE conversation_id = $c AND ";
+            all = Command(connection, tx, columns + SyncSchema.SearchItemsFilter, ("$c", string.Empty));
+            changed = Command(connection, tx, columns + "last_seq > $s AND " + SyncSchema.SearchItemsFilter, ("$c", string.Empty), ("$s", 0L));
+            fingerprint = Command(connection, tx, "SELECT COUNT(*), IFNULL(SUM(last_seq), 0) FROM items WHERE conversation_id = $c AND " + SyncSchema.SearchItemsFilter,
+                ("$c", string.Empty));
+        }
+
+        /// <summary>這個對話搜得到的項目（順序不保證，呼叫端依 ord 排）；<paramref name="afterSeq"/> 有值時只要 <c>last_seq</c> 比它大的（新增與修改過的）</summary>
+        public List<SearchItemRow> Items(string conversationId, long? afterSeq = null)
+        {
+            var cmd = afterSeq is null ? all : changed;
             cmd.Parameters["$c"].Value = conversationId;
-            var items = new List<(string Enc, string Body)>();
-            using (var reader = cmd.ExecuteReader())
-            {
-                while (reader.Read())
-                    items.Add((reader.GetString(0), reader.GetString(1)));
-            }
-            each(conversationId, items);
+            if (afterSeq is { } after)
+                cmd.Parameters["$s"].Value = after;
+            var rows = new List<SearchItemRow>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                rows.Add(new SearchItemRow(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3), reader.GetString(4)));
+            return rows;
+        }
+
+        /// <summary>
+        /// 這個對話搜得到的項目有幾筆、<c>last_seq</c> 的總和：每筆項目每次變動都換成新的、全域遞增的 seq，所以兩個數字都對得上
+        /// 就是同一批項目的同一個版本（只讀索引）。被移除、整批清掉（降級）、重建之後，快取的那一份和它對不上
+        /// </summary>
+        public (long Count, long SeqSum) Fingerprint(string conversationId)
+        {
+            fingerprint.Parameters["$c"].Value = conversationId;
+            using var reader = fingerprint.ExecuteReader();
+            return reader.Read() ? (reader.GetInt64(0), reader.GetInt64(1)) : (0, 0);
+        }
+
+        public void Dispose()
+        {
+            all.Dispose();
+            changed.Dispose();
+            fingerprint.Dispose();
         }
     }
 

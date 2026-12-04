@@ -1,15 +1,18 @@
 using System.Collections.Concurrent;
 using System.Text;
-using Myriagent.Agents;
 using Myriagent.Core;
-using Newtonsoft.Json;
 
 namespace Myriagent.Hub;
 
 /// <summary>
 /// 側欄的對話搜尋（web-protocol 的 <c>searchConversations</c>）在背景執行緒做的部分：載入過的對話用中樞在 UI 執行緒擷取的內文，
-/// 沒載入過的讀 items.json，只留搜得到的內文（<see cref="ConversationSearchRules.IsSearchable"/>），依檔案的修改時間與大小快取，
-/// 下次沒變就不再讀。只讀：不經 <see cref="JsonFile.TryRead{T}"/>（損毀時會把原檔改名），讀不到或損毀的這次只比標題。執行緒安全
+/// 沒載入過的讀 items.json（<see cref="ConversationSearchReader"/>：只留搜得到的內文），依檔案的修改時間與大小快取，下次沒變就不再讀。
+/// <para>
+/// 第一次搜尋不能把每個紀錄檔都讀一遍（2026-12-05 實機：325 個對話、1.4 GB，全部讀一遍 4～12 秒，app 每次重開都要再來一次）：
+/// 一、要讀的檔幾個同時讀（<see cref="ReadParallelism"/>）；二、快取可以存成一個檔（<see cref="AttachFile"/>，內文合計只有紀錄檔的 1～2%），
+/// 下次啟動先載入它，只重讀修改時間或大小變了的；三、載入過的對話在快取裡的那一份留著（它的檔沒變的話，重開後照樣不必讀）。
+/// </para>
+/// 只讀對話的資料夾；讀不到或損毀的這次只比標題。執行緒安全
 /// </summary>
 internal sealed class ConversationSearchIndex
 {
@@ -23,9 +26,40 @@ internal sealed class ConversationSearchIndex
 
     private sealed record Cached(long Stamp, long Length, string[] Texts);
 
+    /// <summary>同時讀幾個紀錄檔（太多會和 app 其他的工作搶執行緒集區與磁碟）</summary>
+    internal static readonly int ReadParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+
+    /// <summary>索引檔的開頭（格式變了就換一個：不認得的整份不用，照沒有索引檔處理）</summary>
+    private const uint FileMagic = 0x31495343; // "CSI1"
+
+    /// <summary>索引檔裡單一個數量的上限（損毀的檔不能讓我們配置幾 GB）</summary>
+    private const int MaxCount = 10_000_000;
+
     private readonly ConcurrentDictionary<string, Cached> cache = new(StringComparer.Ordinal);
 
-    private static readonly UTF8Encoding Utf8 = new(false);
+    /// <summary>
+    /// 刪除過的對話 → 第幾次刪除（<see cref="forgets"/> 當時的值）。正在讀檔的搜尋是在刪除之前擷取清單的：它讀完不能把剛刪掉的對話放回快取
+    /// （會被寫進索引檔，要到下次搜尋才清掉）。從回收區還原的對話，之後才開始的搜尋照常快取
+    /// </summary>
+    private readonly ConcurrentDictionary<string, long> forgotten = new(StringComparer.Ordinal);
+
+    private long forgets;
+
+    /// <summary>保護 <see cref="filePath"/> 與載入（只載入一次）</summary>
+    private readonly object loadGate = new();
+
+    /// <summary>同時只有一個在寫索引檔</summary>
+    private readonly object saveGate = new();
+
+    private string? filePath;
+
+    private volatile bool fileLoaded = true;
+
+    /// <summary>快取和索引檔不一樣了（讀了新的檔、丟了不在清單的）：<see cref="SaveIfDirty"/> 才寫</summary>
+    private int dirty;
+
+    /// <summary>搜尋開始時記下、交給 <see cref="Read"/> 的那個數（測試用）</summary>
+    internal long ForgetEpoch => Interlocked.Read(ref forgets);
 
     /// <summary>快取裡有幾個對話（測試用）</summary>
     internal int CachedCount => cache.Count;
@@ -35,9 +69,27 @@ internal sealed class ConversationSearchIndex
 
     private int fileReads;
 
+    /// <summary>寫過幾次索引檔（測試用）</summary>
+    internal int FileSaves => Volatile.Read(ref fileSaves);
+
+    private int fileSaves;
+
     /// <summary>
-    /// 依序搜每個對話，回符合的；取消時丟 <see cref="OperationCanceledException"/>。搜完（沒取消）後把快取裡不在這次清單的對話丟掉
-    /// （刪除、改成已載入的不再佔記憶體）
+    /// 快取存到這個檔（第一次用到時載入）。沒呼叫過就只在記憶體（測試的預設）。內容是對話內文的副本：放在資料根目錄的 cache 底下，
+    /// 刪除對話時要 <see cref="Forget"/>
+    /// </summary>
+    public void AttachFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        lock (loadGate)
+        {
+            filePath = path;
+            fileLoaded = false;
+        }
+    }
+
+    /// <summary>
+    /// 依序搜每個對話，回符合的；取消時丟 <see cref="OperationCanceledException"/>。搜完（沒取消）後把快取裡不在這次清單的對話丟掉（刪除的）
     /// </summary>
     public List<Hit> Search(IReadOnlyList<Source> sources, IReadOnlyList<string> terms, CancellationToken ct)
     {
@@ -46,41 +98,64 @@ internal sealed class ConversationSearchIndex
         var hits = new List<Hit>();
         if (terms.Count == 0)
             return hits;
-        var fileIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var source in sources)
+        EnsureFileLoaded();
+        var epoch = Interlocked.Read(ref forgets);
+
+        // 先看每個檔要不要讀（修改時間與大小都沒變的用快取），要讀的幾個同時讀，再照清單的順序比對
+        var texts = new IReadOnlyList<string>[sources.Count];
+        var stale = new List<(int Index, string Path, long Stamp, long Length)>();
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        for (var k = 0; k < sources.Count; k++)
         {
             ct.ThrowIfCancellationRequested();
-            IReadOnlyList<string> texts;
+            var source = sources[k];
+            listed.Add(source.ConversationId);
             if (source.Texts is { } inMemory)
-                texts = inMemory;
+                texts[k] = inMemory;
             else if (source.ItemsPath is { } path)
             {
-                fileIds.Add(source.ConversationId);
-                texts = TextsOf(source.ConversationId, path);
+                if (Probe(source.ConversationId, path, out var stamp, out var length) is { } cached)
+                    texts[k] = cached;
+                else
+                    stale.Add((k, path, stamp, length));
             }
             else
-                texts = Array.Empty<string>();
-            if (ConversationSearchRules.Match(source.Title, texts, terms) is { } match)
-                hits.Add(new Hit(source.ConversationId, match.Snippet));
+                texts[k] = Array.Empty<string>();
+        }
+        if (stale.Count > 0)
+        {
+            Parallel.ForEach(stale, new ParallelOptions { MaxDegreeOfParallelism = ReadParallelism, CancellationToken = ct },
+                s => texts[s.Index] = Read(sources[s.Index].ConversationId, s.Path, s.Stamp, s.Length, epoch));
+        }
+
+        for (var k = 0; k < sources.Count; k++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (ConversationSearchRules.Match(sources[k].Title, texts[k], terms) is { } match)
+                hits.Add(new Hit(sources[k].ConversationId, match.Snippet));
         }
         foreach (var id in cache.Keys)
         {
-            if (!fileIds.Contains(id))
-                cache.TryRemove(id, out _);
+            if (!listed.Contains(id) && cache.TryRemove(id, out _))
+                Volatile.Write(ref dirty, 1);
         }
         return hits;
     }
 
-    /// <summary>items.json 的內文：修改時間與大小都沒變就用快取；讀不到、損毀時用上次的（沒有就是空的），下次再讀</summary>
-    private IReadOnlyList<string> TextsOf(string conversationId, string path)
+    /// <summary>
+    /// 這個檔要不要讀：修改時間與大小都沒變回快取的內文；檔案不在了回空的（快取丟掉）；看不了（被鎖住）回上次的（沒有就是空的）。
+    /// 回 null＝要讀（<paramref name="stamp"/>、<paramref name="length"/> 是這次看到的）
+    /// </summary>
+    private IReadOnlyList<string>? Probe(string conversationId, string path, out long stamp, out long length)
     {
-        long stamp, length;
+        (stamp, length) = (0, 0);
         try
         {
             var info = new FileInfo(path);
             if (!info.Exists)
             {
-                cache.TryRemove(conversationId, out _);
+                if (cache.TryRemove(conversationId, out _))
+                    Volatile.Write(ref dirty, 1);
                 return Array.Empty<string>();
             }
             (stamp, length) = (info.LastWriteTimeUtc.Ticks, info.Length);
@@ -89,52 +164,156 @@ internal sealed class ConversationSearchIndex
         {
             return cache.TryGetValue(conversationId, out var stale) ? stale.Texts : Array.Empty<string>();
         }
-        if (cache.TryGetValue(conversationId, out var hit) && hit.Stamp == stamp && hit.Length == length)
-            return hit.Texts;
+        return cache.TryGetValue(conversationId, out var hit) && hit.Stamp == stamp && hit.Length == length ? hit.Texts : null;
+    }
 
+    /// <summary>
+    /// 讀 items.json 的內文並記進快取；讀不到、損毀時用上次的（沒有就是空的），下次再讀。<paramref name="epoch"/> 是這次搜尋開始時的
+    /// <see cref="forgets"/>：這個對話在那之後被刪除的話不記進快取（這次的結果照樣用讀到的）
+    /// </summary>
+    internal IReadOnlyList<string> Read(string conversationId, string path, long stamp, long length, long epoch)
+    {
         Interlocked.Increment(ref fileReads);
-        var texts = ReadTexts(path);
+        var texts = ConversationSearchReader.ReadTexts(path);
         if (texts is null)
-            return hit?.Texts ?? Array.Empty<string>();
+            return cache.TryGetValue(conversationId, out var previous) ? previous.Texts : Array.Empty<string>();
         cache[conversationId] = new Cached(stamp, length, texts);
+        // 先放再看：刪除是先記號再拿掉，兩邊不管怎麼交錯，最後都不在快取裡
+        if (forgotten.TryGetValue(conversationId, out var at) && at > epoch)
+            cache.TryRemove(conversationId, out _);
+        Volatile.Write(ref dirty, 1);
         return texts;
     }
 
-    /// <summary>讀 items.json、只留搜得到的內文；讀不到或損毀回 null（不改名、不記錯誤：開對話時的讀取才處理）</summary>
-    internal static string[]? ReadTexts(string path)
+    /// <summary>讀 items.json、只留搜得到的內文；讀不到或損毀回 null</summary>
+    internal static string[]? ReadTexts(string path) => ConversationSearchReader.ReadTexts(path);
+
+    /// <summary>
+    /// 對話刪掉了（或搬進回收區）：快取與索引檔裡都不留它的內文。接了索引檔時在背景執行緒做（索引檔還沒載入時要先載入才拿得掉），
+    /// 沒接時只清記憶體
+    /// </summary>
+    public Task Forget(string conversationId)
     {
-        try
+        ArgumentNullException.ThrowIfNull(conversationId);
+        forgotten[conversationId] = Interlocked.Increment(ref forgets);
+        bool hasFile;
+        lock (loadGate)
+            hasFile = filePath is not null;
+        if (!hasFile)
         {
-            // 中樞存檔是寫暫存檔再取代：讀的時候允許別人寫入與取代，不擋住存檔
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
-            using var reader = new StreamReader(stream, Utf8);
-            // 時間欄位不解析成 DateTime（只要種類與文字）
-            using var json = new JsonTextReader(reader) { DateParseHandling = DateParseHandling.None };
-            var items = JsonSerializer.CreateDefault().Deserialize<List<SearchItem>>(json);
-            if (items is null)
-                return null;
-            var texts = new List<string>(items.Count);
-            foreach (var item in items)
-            {
-                if (item is not null && !string.IsNullOrEmpty(item.Text) && Enum.TryParse<AgentItemKind>(item.Kind, ignoreCase: false, out var kind)
-                    && Enum.IsDefined(kind) && ConversationSearchRules.IsSearchable(kind))
-                    texts.Add(item.Text);
-            }
-            return texts.ToArray();
+            cache.TryRemove(conversationId, out _);
+            return Task.CompletedTask;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        return Task.Run(() =>
         {
-            return null;
+            EnsureFileLoaded();
+            if (cache.TryRemove(conversationId, out _))
+            {
+                Volatile.Write(ref dirty, 1);
+                SaveIfDirty();
+            }
+        });
+    }
+
+    /// <summary>第一次用到時載入索引檔（沒有、讀不了、格式不認得都當成沒有：之後照常讀紀錄檔、存新的蓋掉）</summary>
+    private void EnsureFileLoaded()
+    {
+        if (fileLoaded)
+            return;
+        lock (loadGate)
+        {
+            if (fileLoaded || filePath is null)
+                return;
+            try
+            {
+                if (!File.Exists(filePath))
+                    return;
+                using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
+                using var reader = new BinaryReader(stream, Encoding.UTF8);
+                if (reader.ReadUInt32() != FileMagic)
+                    return;
+                var count = reader.ReadInt32();
+                if (count is < 0 or > MaxCount)
+                    return;
+                var loaded = new List<(string Id, Cached Entry)>(Math.Min(count, 4096));
+                for (var k = 0; k < count; k++)
+                {
+                    var id = reader.ReadString();
+                    var (stamp, length, n) = (reader.ReadInt64(), reader.ReadInt64(), reader.ReadInt32());
+                    if (n is < 0 or > MaxCount)
+                        return;
+                    var texts = new string[n];
+                    for (var t = 0; t < n; t++)
+                        texts[t] = reader.ReadString();
+                    loaded.Add((id, new Cached(stamp, length, texts)));
+                }
+                // 整份都讀得懂才用（讀到一半壞掉的不留半份）；這次執行已經讀過的檔比索引檔新，不蓋掉
+                foreach (var (id, entry) in loaded)
+                    cache.TryAdd(id, entry);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
+            {
+                Log.Info($"對話搜尋的索引檔讀不了，這次重新建立：{ex.GetType().Name}");
+            }
+            finally
+            {
+                fileLoaded = true;
+            }
         }
     }
 
-    /// <summary>items.json 裡搜尋要的兩個欄位（其他欄位略過；種類以字串讀，不認得的種類不算內文、也不讓整份讀不了）</summary>
-    private sealed class SearchItem
+    /// <summary>
+    /// 快取有變就寫進索引檔（寫暫存檔再取代）。搜尋回覆之後、刪除對話之後在背景執行緒呼叫；沒接索引檔、沒有變化時什麼都不做。
+    /// 寫不了只記一筆（下次有變化再寫）
+    /// </summary>
+    public void SaveIfDirty()
     {
-        [JsonProperty("Kind")]
-        public string? Kind { get; set; }
-
-        [JsonProperty("Text")]
-        public string? Text { get; set; }
+        string? path;
+        lock (loadGate)
+            path = filePath;
+        if (path is null)
+            return;
+        // 還沒載入就寫會把檔裡其他對話的內文蓋掉
+        EnsureFileLoaded();
+        lock (saveGate)
+        {
+            if (Interlocked.Exchange(ref dirty, 0) == 0)
+                return;
+            var temp = path + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                var entries = cache.ToArray();
+                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+                using (var writer = new BinaryWriter(stream, Encoding.UTF8))
+                {
+                    writer.Write(FileMagic);
+                    writer.Write(entries.Length);
+                    foreach (var (id, entry) in entries)
+                    {
+                        writer.Write(id);
+                        writer.Write(entry.Stamp);
+                        writer.Write(entry.Length);
+                        writer.Write(entry.Texts.Length);
+                        foreach (var text in entry.Texts)
+                            writer.Write(text);
+                    }
+                }
+                File.Move(temp, path, overwrite: true);
+                Interlocked.Increment(ref fileSaves);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Volatile.Write(ref dirty, 1);
+                Log.Info($"對話搜尋的索引檔寫不了：{ex.GetType().Name}");
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
     }
 }
