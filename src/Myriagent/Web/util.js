@@ -72,6 +72,19 @@ export function setHidden(el, hidden) {
 }
 
 /**
+ * 停放（2026-12-05 使用者回報：在對話與儀表板之間切換有點慢）：切到整頁的檢視時，被蓋住的那一邊不以 display: none 拿掉，
+ * 而是標 data-parked（app.css：content-visibility: hidden）——排好的版面與樣式留著、只是不算不畫，切回來不必從頭排版。
+ * 值沒變不寫；停放時焦點在裡面就移開（看不到的輸入框不能接著收按鍵）
+ */
+export function setParked(el, parked) {
+  if (el.hasAttribute('data-parked') === parked) return;
+  if (parked) {
+    el.setAttribute('data-parked', '');
+    if (el.contains(document.activeElement)) document.activeElement.blur();
+  } else el.removeAttribute('data-parked');
+}
+
+/**
  * 圖片載入完成才淡入（fx.css 的 .fx-img）：還沒載好時先透明，不會一下子跳出來；已經在快取裡（complete）的照常直接顯示，
  * 載入失敗拿掉 class（照常顯示破圖與替代文字）。減少動態與關掉動態效果時 CSS 不套，照常顯示
  */

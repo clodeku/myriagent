@@ -132,6 +132,7 @@ export class ConvView {
     this.qstate = new Map();
     this.stick = true;
     this.visible = false;
+    this.parked = false; // 停放中（park：整頁的檢視蓋著，版面留著）
     this.savedTop = null;
     // 送出中（sendrules.js）：按下送出、宿主的使用者訊息還沒到的那幾則，與沒有送出、不確定的 { key, text, files, afterSeq, node, timer, state, failure }
     this.sending = [];
@@ -658,11 +659,14 @@ export class ConvView {
   // ───── 顯示／隱藏 ─────
   show() {
     if (this.visible) return;
+    // 停放過的（park：切到儀表板等整頁的檢視）版面留著、捲動的位置也在，不重放淡入（整個工作區已經有進場）
+    const parked = this.parked;
+    this.parked = false;
     this.root.hidden = false;
     this.visible = true;
-    replayClass(this.root, 'fx-show', SHOW_FX_MS); // 切到這個分頁：內容淡入
+    if (!parked) replayClass(this.root, 'fx-show', SHOW_FX_MS); // 切到這個分頁：內容淡入
     if (this.stick) this.scrollToBottom();
-    else if (this.savedTop !== null) this.scroller.scrollTop = this.savedTop;
+    else if (!parked && this.savedTop !== null) this.scroller.scrollTop = this.savedTop;
     this.minimap.request();
     this.tick(Date.now());
     this.scheduleLazy(); // 在背景載入的分頁：切過來才把先不排版的項目換回實際高度
@@ -738,12 +742,26 @@ export class ConvView {
     this.loadLine.replaceChildren(icon('info'), h('span', { class: 'run-text', text: '這個對話一直沒有載入完成' }), this.loadTries, retry);
   }
 
-  hide() {
+  /**
+   * 切到儀表板等整頁的檢視（workspace.setChatVisible(false)）：照 hide 算看不到，但不拿掉——工作區停放（app.js、util.setParked），
+   * 排好的版面與捲動的位置留著，切回來不必從頭排版
+   */
+  park() {
     if (!this.visible) return;
     this.stopPeek();
+    this.visible = false;
+    this.parked = true;
+    pauseFramedVideos(this.root);
+  }
+
+  hide() {
+    if (!this.visible && !this.parked) return;
+    this.stopPeek();
+    // 停放中的被換掉（整頁的檢視時換了作用中的分頁）：捲動的位置在停放前就是這個，照樣讀（只排它自己）
     this.savedTop = this.scroller.scrollTop;
     this.root.hidden = true;
     this.visible = false;
+    this.parked = false;
     // 隱藏（display: none）不會讓影片停下來：切到別的分頁或儀表板時暫停回覆裡正在播的影片，免得在看不到的地方繼續出聲
     pauseFramedVideos(this.root);
   }

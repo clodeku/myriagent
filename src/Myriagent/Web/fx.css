@@ -827,7 +827,7 @@
 :root[data-window="inactive"] .acard .ring-col.locked .ring-wrap::before { animation-timing-function: steps(24) !important; }
 :root[data-window="inactive"] .acard .ring-col.locked .ring-wrap::after { animation-timing-function: steps(24) !important; }
 :root[data-window="inactive"] .acard .ring-col.locked .ring-sweep { animation-timing-function: steps(4) !important; }
-:root[data-window="inactive"] .acard .ring-col.locked .ring-cd > i::after { animation-timing-function: steps(3) !important; }
+:root[data-window="inactive"] .acard .ring-col.locked .ring-cd-fill::after { animation-timing-function: steps(3) !important; }
 /* 第九批：排程頁執行中的那幾列（燈一明一暗、左緣的光）也是狀態指示，同帳戶卡一格一格 */
 :root[data-window="inactive"] .sch-row[data-led="run"] > .led { animation-timing-function: steps(3) !important; }
 :root[data-window="inactive"] .sch-row[data-led="run"]::after { animation-timing-function: steps(6) !important; }
@@ -1716,17 +1716,17 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 .cbox[data-perm="auto"] { --fx-led: color-mix(in srgb, var(--tone-auto) 85%, transparent); }
 
 /* ───── 第十批（一次性）：換頁（app.js 的 setView）——對話的整個工作區淡入、往上滑一點；儀表板與排程頁改成區塊依序進場（每塊差 40ms，第 6 塊之後一起）。
-   系統要求減少動態時不播，關掉動態效果時縮成一瞬間 ───── */
+   系統要求減少動態時不播，關掉動態效果時縮成一瞬間。
+   區塊的進場 class（.fx-view-part）由 app.js 加在每個區塊自己身上，不寫成「.fx-view-in 底下的 *」：最右邊是 * 的後代規則讓 Chrome 只要有元素
+   加上 .fx-view-in 就把它底下整棵樹標成要重算樣式——切回對話時加在整個工作區上，實機的版面每次約 8,400 個元素、60 ms（2026-12-05） ───── */
 @media (prefers-reduced-motion: no-preference) {
   #workspace.fx-view-in { animation: fx-view-in 260ms var(--ease-out); }
-  .fx-view-in :is(.dash-inner, .sch-main) > *, .fx-view-in .sch-side { animation: fx-view-in 300ms var(--ease-out) backwards; }
-  .fx-view-in :is(.dash-inner, .sch-main) > :nth-child(2) { animation-delay: 40ms; }
-  .fx-view-in :is(.dash-inner, .sch-main) > :nth-child(3), .fx-view-in .sch-side { animation-delay: 80ms; }
-  .fx-view-in :is(.dash-inner, .sch-main) > :nth-child(4) { animation-delay: 120ms; }
-  .fx-view-in :is(.dash-inner, .sch-main) > :nth-child(5) { animation-delay: 160ms; }
-  .fx-view-in :is(.dash-inner, .sch-main) > :nth-child(n+6) { animation-delay: 200ms; }
-  .sf.fx-view-in > * { animation: fx-view-in 300ms var(--ease-out) backwards; }
-  .sf.fx-view-in > :nth-child(2) { animation-delay: 40ms; }
+  .fx-view-part { animation: fx-view-in 300ms var(--ease-out) backwards; }
+  :is(.dash-inner, .sch-main) > .fx-view-part:nth-child(2) { animation-delay: 40ms; }
+  :is(.dash-inner, .sch-main) > .fx-view-part:nth-child(3), .sch-side.fx-view-part { animation-delay: 80ms; }
+  :is(.dash-inner, .sch-main) > .fx-view-part:nth-child(4) { animation-delay: 120ms; }
+  :is(.dash-inner, .sch-main) > .fx-view-part:nth-child(5) { animation-delay: 160ms; }
+  :is(.dash-inner, .sch-main) > .fx-view-part:nth-child(n+6) { animation-delay: 200ms; }
 }
 @keyframes fx-view-in { from { opacity: 0; transform: translateY(8px); } }
 

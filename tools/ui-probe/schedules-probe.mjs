@@ -126,8 +126,8 @@ function pageState() {
     overflowX: main ? main.scrollWidth > main.clientWidth + 1 : null,
     agentTasks: Array.from(el.querySelectorAll('.sch-ab-tasks button')).map((b) => b.textContent),
     links: Array.from(el.querySelectorAll('.sch-ab-links .sch-link')).map((b) => b.textContent),
-    sidebarHidden: document.getElementById('sidebar').hidden,
-    workspaceHidden: document.getElementById('workspace').hidden,
+    sidebarHidden: (document.getElementById('sidebar').hidden || document.getElementById('sidebar').hasAttribute('data-parked')),
+    workspaceHidden: (document.getElementById('workspace').hidden || document.getElementById('workspace').hasAttribute('data-parked')),
   };
 }
 
@@ -298,7 +298,7 @@ export async function runSchedules(ctx, vp) {
   check('schedAgentCommand', !!ask && ask.path === '\\TkNotesSync' && ask.task === 'diagnose' && !!ask.accountId && !!ask.paneId, ask);
   const unwatch = await until(() => host.last('scheduleWatch', (m) => m.on === false), 3000);
   check('schedWatchOffWhenLeaving', !!unwatch, unwatch);
-  const view = await page.evaluate(() => ({ chat: !document.getElementById('workspace').hidden, sched: !document.getElementById('schedules').hidden }));
+  const view = await page.evaluate(() => ({ chat: !(document.getElementById('workspace').hidden || document.getElementById('workspace').hasAttribute('data-parked')), sched: !(document.getElementById('schedules').hidden || document.getElementById('schedules').hasAttribute('data-parked')) }));
   check('schedAgentSwitchesToChat', view.chat && !view.sched, view);
   host.data.dsched = {
     header: Object.assign({}, host.conv('c1').header, { conversationId: 'dsched', isDraft: true, title: '排程 TkNotesSync 的管理' }),

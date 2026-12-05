@@ -146,7 +146,7 @@ export async function runMonitor(ctx, vp) {
   // ── 深色、已配對 ──
   const app = await openApp('monitor-dark', { vp, layout: LAYOUT, remote, hostSetup: pumpSetup({ paired: true }) });
   const { page, host } = app;
-  check('monitorAutoOpenWide', await until(() => page.evaluate(() => !document.getElementById('monitor').hidden)), '1440 寬、沒選過：自動顯示');
+  check('monitorAutoOpenWide', await until(() => page.evaluate(() => !(document.getElementById('monitor').hidden || document.getElementById('monitor').hasAttribute('data-parked')))), '1440 寬、沒選過：自動顯示');
   check('monitorSentOnAfterInit', await until(() => host.monitorCmds.includes(true)), host.monitorCmds);
   await until(() => page.evaluate(() => document.querySelectorAll('#monitor .mon-dev[data-state="live"]').length >= 3), 5000);
   await sleep(2600);
@@ -295,15 +295,15 @@ export async function runMonitor(ctx, vp) {
   // Ctrl+Shift+M 收起：送 off、版面記 closed；再按一次打開又送 on
   const before = host.monitorCmds.length;
   await page.keyboard.press('Control+Shift+M');
-  const hidden = await until(() => page.evaluate(() => document.getElementById('monitor').hidden));
+  const hidden = await until(() => page.evaluate(() => (document.getElementById('monitor').hidden || document.getElementById('monitor').hasAttribute('data-parked'))));
   const offSent = await until(() => host.monitorCmds.length > before && host.monitorCmds[host.monitorCmds.length - 1] === false);
   const layoutClosed = await until(() => host.received.some((m) => m.cmd === 'layout' && m.layout && m.layout.monitor === 'closed'), 2000);
   check('monitorToggleOff', !!hidden && !!offSent && !!layoutClosed, { hidden, offSent, layoutClosed, cmds: host.monitorCmds });
   await page.click('#btnMonitor');
-  check('monitorToggleOn', await until(() => page.evaluate(() => !document.getElementById('monitor').hidden)) && await until(() => host.monitorCmds[host.monitorCmds.length - 1] === true));
+  check('monitorToggleOn', await until(() => page.evaluate(() => !(document.getElementById('monitor').hidden || document.getElementById('monitor').hasAttribute('data-parked')))) && await until(() => host.monitorCmds[host.monitorCmds.length - 1] === true));
   // 儀表板：面板藏起來、送 off；回到對話又送 on
   await page.click('#viewSwitch [data-view="dashboard"]');
-  const dashOff = await until(() => host.monitorCmds[host.monitorCmds.length - 1] === false && page.evaluate(() => document.getElementById('monitor').hidden));
+  const dashOff = await until(() => host.monitorCmds[host.monitorCmds.length - 1] === false && page.evaluate(() => (document.getElementById('monitor').hidden || document.getElementById('monitor').hasAttribute('data-parked'))));
   await page.click('#viewSwitch [data-view="chat"]');
   const chatOn = await until(() => host.monitorCmds[host.monitorCmds.length - 1] === true);
   check('monitorDashboardOff', !!dashOff && !!chatOn, host.monitorCmds);
@@ -322,7 +322,7 @@ export async function runMonitor(ctx, vp) {
 
   // ── 未配對、1100 寬：預設收起；打開後只有這台與提示 ──
   const un = await openApp('monitor-unpaired', { vp: { w: 1100, h: 700 }, layout: LAYOUT, hostSetup: pumpSetup({ paired: false }) });
-  const startHidden = await un.page.evaluate(() => document.getElementById('monitor').hidden);
+  const startHidden = await un.page.evaluate(() => (document.getElementById('monitor').hidden || document.getElementById('monitor').hasAttribute('data-parked')));
   const offFirst = await until(() => un.host.monitorCmds.length > 0 && un.host.monitorCmds[0] === false);
   await un.page.click('#btnMonitor');
   await until(() => un.page.evaluate(() => document.querySelector('#monitor .mon-dev[data-state="live"]')), 4000);
@@ -363,7 +363,7 @@ export async function runMonitor(ctx, vp) {
 
   // ── 窄視窗（700）：抽屜疊在右邊，預設收起 ──
   const narrow = await openApp('monitor-narrow', { vp: { w: 700, h: 760 }, layout: Object.assign({}, LAYOUT, { monitor: 'open' }), remote, hostSetup: pumpSetup({ paired: true }) });
-  const narrowStart = await narrow.page.evaluate(() => document.getElementById('monitor').hidden);
+  const narrowStart = await narrow.page.evaluate(() => (document.getElementById('monitor').hidden || document.getElementById('monitor').hasAttribute('data-parked')));
   await narrow.page.click('#btnMonitor');
   await until(() => narrow.page.evaluate(() => document.querySelectorAll('#monitor .mon-dev[data-state="live"]').length >= 3), 5000);
   await sleep(1500);

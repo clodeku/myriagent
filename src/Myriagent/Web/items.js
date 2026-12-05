@@ -129,6 +129,9 @@ function caretTyping(n) {
   const rest = () => {
     n._caretTimer = 0;
     if (!n.isConnected || !n.classList.contains('running')) { n.classList.remove('fx-typing'); return; }
+    // 對話區停放著（切到儀表板等整頁的檢視，app.js）：getAnimations 會逼瀏覽器把停放的整個對話區暫時排一次版，
+    // 不調動畫的時間（切回來游標照常閃，只是不和最後一次更新對齊）
+    if (n.closest('[data-parked]')) { n.classList.remove('fx-typing'); return; }
     const idle = performance.now() - n._typedAt;
     if (idle < CARET_REST_MS) { n._caretTimer = setTimeout(rest, CARET_REST_MS - idle); return; }
     n.classList.remove('fx-typing');

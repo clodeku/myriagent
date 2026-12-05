@@ -38,8 +38,8 @@ export async function runCollaboratorView(ctx) {
     const shown = (el) => !!el && el.offsetParent !== null && getComputedStyle(el).display !== 'none';
     return {
       collab: document.body.classList.contains('viewer-collab'),
-      chat: !document.getElementById('workspace').hidden,
-      dashboard: !document.getElementById('dashboard').hidden,
+      chat: (!document.getElementById('workspace').hidden && !document.getElementById('workspace').hasAttribute('data-parked')),
+      dashboard: (!document.getElementById('dashboard').hidden && !document.getElementById('dashboard').hasAttribute('data-parked')),
       viewSwitch: shown(document.getElementById('viewSwitch')),
       accounts: shown(document.querySelector('.sb-sec-accts')),
       newButtons: [...document.querySelectorAll('.sb-sec-hist .sb-head .ibtn, .strip-actions .ibtn')].filter((b) => shown(b) && /新對話/.test(b.title || '')).length,

@@ -740,7 +740,8 @@ async function scrollItem(page, conv, itemId, block = 'start') {
 }
 const visible = (page, sel) => page.evaluate((s) => {
   const el = document.querySelector(s);
-  if (!el) return false;
+  // 換檢視時沒在用的那幾塊是停放（app.js 的 setParked：content-visibility: hidden），不是拿掉：照樣有大小，但不畫
+  if (!el || el.closest('[data-parked]')) return false;
   const cs = getComputedStyle(el);
   const r = el.getBoundingClientRect();
   return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
@@ -3439,7 +3440,7 @@ async function runDashGrid() {
     await closeApp(calmApp);
     const names = (il.locked || []).map((l) => l.name);
     check('dashIdleLockedAlive', il.pulse === 'idle' && il.lockedCount === 1
-      && ['ring-wrap::before:fx-rot', 'ring-wrap::after:fx-rot', 'ring-sweep:fx-lock-pulse', '::after:fx-glide'].every((n) => names.includes(n))
+      && ['ring-wrap::before:fx-rot', 'ring-wrap::after:fx-rot', 'ring-sweep:fx-lock-pulse', 'ring-cd-fill::after:fx-glide'].every((n) => names.includes(n))
       && il.locked.every((l) => /^(opacity|transform|opacity\+transform)$/.test(l.props))
       && il.open.includes('ring-sweep:fx-rot') && il.open.includes('ring-wrap::after:fx-rot') && !il.open.includes('ring-sweep:fx-lock-pulse')
       && ['acard::before:fx-idle-bar', 'acard-scan:fx-standby-scan'].every((n) => il.card.some((l) => l.name === n)) && il.card.every((l) => /^(opacity|transform|opacity\+transform)$/.test(l.props))

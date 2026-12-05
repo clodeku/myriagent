@@ -303,6 +303,17 @@ input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); opaci
 .body { flex: 1; min-height: 0; display: flex; }
 /* 側欄＋工作區的大小（工作區的格狀看高度決定要不要捲動）；選單、對話框、提示都掛在 document.body，不在這個容器裡 */
 .body { container: shell / size; }
+/* 換檢視不拿掉、只停放（2026-12-05，app.js 的 applyChrome、util.setParked）：儀表板、排程整頁蓋在對話上，
+   不是目前的檢視時停放；對話那一邊（側欄、工作區、電腦狀態）在整頁的檢視底下停放、大小不變。
+   content-visibility: hidden 讓裡面不算樣式、不排版、不畫，但排好的結果留著，切回來大小一樣就直接沿用（display: none 會整個丟掉、
+   實機的版面切回對話要重排約 2,500 個元素）。停放的整頁檢視自己的框（底色）也不能畫、不能點：visibility: hidden。
+   停放的對話那一邊只剩自己的框，底色與框線也不畫：瀏覽器版斷線時儀表板半透明（dashboard.css 的 #dashboard[inert]），底下要和以前一樣只有頁面的底色
+   （只改它自己的屬性、不繼承，裡面留著的樣式與版面不受影響） */
+.body { position: relative; }
+.body > :is(.dash, .sched) { position: absolute; inset: 0; z-index: 1; }
+/* 要比 .ws、.sidebar、.mon 自己的底色具體（它們寫在後面） */
+.body > [data-parked] { content-visibility: hidden; background: none; border-color: transparent; box-shadow: none; }
+.body > [data-parked]:is(.dash, .sched) { visibility: hidden; }
 
 .topbar {
   height: 40px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 6px;

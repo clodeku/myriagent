@@ -432,7 +432,7 @@ const wsState = (app) => app.page.evaluate(() => {
     const act = p.querySelector('.tab.active');
     return { id: p.dataset.pane, tabs: [...p.querySelectorAll('.tab')].map((t) => t.dataset.key), active: act ? act.dataset.key : null };
   });
-  return { panes, chat: !document.getElementById('workspace').hidden, dashboard: !document.getElementById('dashboard').hidden };
+  return { panes, chat: (!document.getElementById('workspace').hidden && !document.getElementById('workspace').hasAttribute('data-parked')), dashboard: (!document.getElementById('dashboard').hidden && !document.getElementById('dashboard').hasAttribute('data-parked')) };
 });
 
 /** 某個對話的畫面：載入了沒、顯示中、項目數、輸入框的字、狀態列（文字與轉圈）、裝置行、標記（探針放的，看 DOM 有沒有重建） */

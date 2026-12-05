@@ -895,8 +895,13 @@ function createEntry(e) {
 // 以二分搜尋找出範圍。一次跳很遠時也是同一格就換好；萬一沒換到，那一格照樣由瀏覽器畫出來（content-visibility: auto 不會留白）
 let farFrame = 0;
 
-/** 照目前的捲動位置標出離看得到的範圍很遠的列（清單看不到時不動：重新看得到時框的大小變了，會再算一次） */
+/**
+ * 照目前的捲動位置標出離看得到的範圍很遠的列（清單看不到時不動：重新看得到時框的大小變了，會再算一次）。
+ * 側欄藏起來或停放著（切到儀表板等整頁的檢視，app.js）時不量：藏起來時量到 0、停放時量會逼瀏覽器把停放的側欄暫時排一次版；
+ * 停放時大小不變、ResizeObserver 不會再叫，切回來由 sidebarShown 補算
+ */
 function updateFarRows() {
+  if (els.root.hidden || els.root.hasAttribute('data-parked')) return;
   const sc = els.list.parentElement; // .sb-scroll（清單捲動的框）
   const h = sc.clientHeight;
   const rows = els.list.getElementsByClassName('crow');
@@ -908,6 +913,11 @@ function updateFarRows() {
   const from = first((r) => r.bottom - top > -h);
   const to = first((r) => r.top - top >= 2 * h);
   for (let i = 0; i < n; i++) rows[i].classList.toggle('crow-far', i < from || i >= to);
+}
+
+/** 側欄停放之後又看得到了（app.js 的 applyChrome）：停放期間清單可能重排過，離看得到的範圍很遠的列重算一次 */
+export function sidebarShown() {
+  if (els) scheduleFarRows();
 }
 
 function scheduleFarRows() {

@@ -451,7 +451,8 @@ const tstatus = (page) => page.evaluate(() => (window.myriagentHubTransport ? Ob
 function domState(page) {
   return page.evaluate(() => {
     const vis = (el) => {
-      if (!el || el.hidden) return false;
+      // 換檢視時沒在用的那幾塊是停放（app.js 的 setParked），不是拿掉：照樣有大小，但不畫
+      if (!el || el.hidden || el.closest('[data-parked]')) return false;
       const cs = getComputedStyle(el);
       const r = el.getBoundingClientRect();
       return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
@@ -1323,7 +1324,7 @@ async function runHubTokens() {
   await waitLive(app);
   // 瀏覽器版一開始是儀表板：切到對話檢視才有側欄
   await page.click('#viewSwitch [data-view="chat"]');
-  await page.waitForFunction(() => !document.getElementById('sidebar').hidden, null, { timeout: 3000 });
+  await page.waitForFunction(() => !(document.getElementById('sidebar').hidden || document.getElementById('sidebar').hasAttribute('data-parked')), null, { timeout: 3000 });
   const r0 = await until(async () => { const r = await page.evaluate(hubTokenRows); return r.la_c1 && r.la_c1.shown && r.la_c1.scrambling === 0 && r.la_c1.in === '128.0M' ? r : null; }, 4000)
     || await page.evaluate(hubTokenRows);
   // la_c1、la_x2 有電腦回報過（各電腦的合計），in 與 out 分開（精簡格式）；la_c4 已登入但沒有電腦回報過（例如用它的電腦還是舊版）：照舊顯示狀態那一行，不顯示 0；
@@ -1414,7 +1415,7 @@ async function runHubStartTimeout() {
 /** 桌面：切到儀表板（init 的 layout 沒有分頁時 workspace 會開新對話、切回對話檢視） */
 async function showDashboard(page) {
   await page.click('#viewSwitch [data-view="dashboard"]');
-  await page.waitForFunction(() => !document.getElementById('dashboard').hidden, null, { timeout: 3000 });
+  await page.waitForFunction(() => !(document.getElementById('dashboard').hidden || document.getElementById('dashboard').hasAttribute('data-parked')), null, { timeout: 3000 });
 }
 
 /** 儀表板上看得到的同步區塊 */
@@ -2015,7 +2016,7 @@ function answerOpen(msg, host) {
 
 async function showChat(page) {
   await page.click('#viewSwitch [data-view="chat"]');
-  await page.waitForFunction(() => !document.getElementById('sidebar').hidden, null, { timeout: 3000 });
+  await page.waitForFunction(() => !(document.getElementById('sidebar').hidden || document.getElementById('sidebar').hasAttribute('data-parked')), null, { timeout: 3000 });
 }
 
 async function runDesktopRemoteOnly() {

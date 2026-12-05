@@ -2423,7 +2423,7 @@ export async function runFx(ctx, vp) {
   {
     const by = Object.fromEntries(qAlive.locked.map((l) => [l.name, l]));
     const idle = qAlive.pulse === 'idle';
-    check('fxQuotaLockAlive', by['ring-wrap::before:fx-rot']?.dir === 'reverse' && !!by['ring-wrap::after:fx-rot'] && !!by['ring-sweep:fx-lock-pulse'] && !!by['::after:fx-glide']
+    check('fxQuotaLockAlive', by['ring-wrap::before:fx-rot']?.dir === 'reverse' && !!by['ring-wrap::after:fx-rot'] && !!by['ring-sweep:fx-lock-pulse'] && !!by['ring-cd-fill::after:fx-glide']
       && qAlive.locked.every((l) => /^(opacity|transform|opacity\+transform)$/.test(l.props)) && qAlive.sweep === 'block'
       && (!idle || (qAlive.scan === 'block' && qAlive.card.includes('acard::before:fx-idle-bar') && qAlive.card.includes('acard-scan:fx-standby-scan')
         && (!qAlive.open || qAlive.open.includes('ring-sweep:fx-rot')))), qAlive);

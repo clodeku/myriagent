@@ -640,7 +640,7 @@ function createRingCol(w, color, animateIn) {
   const label = h('div', { class: 'ring-label' });
   const reset = h('div', { class: 'ring-reset' });
   // 額度用完（鎖住）時的重置倒數條（fxrules.resetCountdown）：還剩多少時間到重置，20 格、每分鐘更新；只在鎖住時顯示
-  const cd = h('div', { class: 'ring-cd', hidden: true }, h('i', { 'aria-hidden': 'true' }));
+  const cd = h('div', { class: 'ring-cd', hidden: true }, h('i', { class: 'ring-cd-fill', 'aria-hidden': 'true' }));
   const burnNote = h('div', { class: 'ring-burn-note', hidden: true });
   const spark = h('div', { class: 'spark' });
   // 監聽器只綁這一次，處理器讀 renderSpark 放在 spark._spark 的目前資料（每次重畫都再綁一組會無上限累積）

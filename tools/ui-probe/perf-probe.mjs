@@ -676,7 +676,7 @@ const INACTIVE_STEPPED = [
   ['.macct-bar', '::after'], ['.macct-run', '::after'], ['.mmeter', '::before'], ['.mmeter', '::after'], ['.mtok-n', '::after'],
   ['.acard', '::before'], ['.acard-mark', '::before'], ['.ring-sweep', ''], ['.ring-wrap', '::before'], ['.ring-wrap', '::after'], ['.spark-end', '::after'],
   ['.sch-row > .led', ''], ['.sch-row', '::after'], // 第九批：排程頁執行中的那幾列（狀態指示）
-  ['.acard-scan', ''], ['.ring-cd > i', '::after'], // 第十六批：怠速的待命掃描線、鎖住的圓環倒數條的滑光
+  ['.acard-scan', ''], ['.ring-cd-fill', '::after'], // 第十六批：怠速的待命掃描線、鎖住的圓環倒數條的滑光
 ];
 const INACTIVE_MAX_STEPS_PER_SEC = 12;
 
@@ -737,6 +737,81 @@ async function steadyTransitions(page, ms, every) {
     await sleep(every);
   }
   return [...seen.entries()].filter(([, c]) => c / n >= 0.15).map(([k, c]) => k + ' ' + Math.round((c / n) * 100) + '%');
+}
+
+/**
+ * 切換檢視的延遲（2026-12-05 使用者回報：在對話與儀表板之間切換有點慢）：以真的滑鼠點頂部列的「儀表板」「對話」，
+ * 用 Event Timing 量每次點按從輸入到畫出下一格的毫秒數（duration）、處理器本身（processing）與之後到畫出來（render），
+ * 每次之間等 settleMs 讓畫面穩定。traceFile 給了時整段錄成追蹤（給 view-switch.py 拆各階段）
+ */
+async function viewSwitchRounds(page, rounds, settleMs, traceFile) {
+  await page.evaluate(() => {
+    window.__vs = [];
+    new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === 'click' || e.name === 'pointerup' || e.name === 'pointerdown') window.__vs.push({ name: e.name, start: e.startTime, duration: e.duration, ps: e.processingStart, pe: e.processingEnd }); })
+      .observe({ type: 'event', durationThreshold: 16, buffered: false });
+  });
+  const click = async (view) => {
+    const r = await page.evaluate((v) => { const b = document.querySelector('#viewSwitch [data-view="' + v + '"]').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; }, view);
+    const before = await page.evaluate(() => window.__vs.length);
+    await page.mouse.click(r.x, r.y);
+    await sleep(settleMs);
+    const got = await page.evaluate((n) => window.__vs.slice(n), before);
+    const c = got.find((e) => e.name === 'click') || null;
+    return c ? { duration: Math.round(c.duration), processing: Math.round(c.pe - c.ps), render: Math.round(c.start + c.duration - c.pe), inputDelay: Math.round(c.ps - c.start) } : { duration: '<16' };
+  };
+  // 有 traceFile 時整段都錄（追蹤本身也要時間，新舊都錄才比得起來）
+  let cdp = null;
+  const events = [];
+  if (traceFile) {
+    cdp = await page.context().newCDPSession(page);
+    cdp.on('Tracing.dataCollected', (e) => events.push(...e.value));
+    await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame', 'disabled-by-default-devtools.timeline.stack', 'blink', 'cc', 'blink.animations', 'v8.execute'] }, transferMode: 'ReportEvents' });
+    await sleep(300);
+  }
+  // MYRIAGENT_PERF_VIEWSWITCH_PROFILE=1：整段錄 JS 剖析，列出切換時自身耗時最多的網頁函式（只算 click 處理器裡的）
+  let prof = null;
+  if (process.env.MYRIAGENT_PERF_VIEWSWITCH_PROFILE) {
+    prof = await page.context().newCDPSession(page);
+    await prof.send('Profiler.enable');
+    await prof.send('Profiler.setSamplingInterval', { interval: 100 });
+    await prof.send('Profiler.start');
+  }
+  const out = { dashboard: [], chat: [] };
+  for (let i = 0; i < rounds; i++) {
+    out.dashboard.push(await click('dashboard'));
+    out.chat.push(await click('chat'));
+  }
+  if (prof) {
+    const { profile } = await prof.send('Profiler.stop');
+    await prof.detach().catch(() => {});
+    const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+    const parent = new Map();
+    for (const n of profile.nodes) for (const c of n.children || []) parent.set(c, n.id);
+    const self = new Map(), total = new Map();
+    const dt = profile.timeDeltas || [];
+    for (let i = 0; i < profile.samples.length; i++) {
+      // 只算 setView 底下的樣本
+      const chain = [];
+      for (let id = profile.samples[i]; id; id = parent.get(id)) chain.push(byId.get(id));
+      if (!chain.some((n) => n.callFrame.functionName === 'setView')) continue;
+      const key = (n) => (n.callFrame.url ? n.callFrame.url.split('/').pop() : '(native)') + ':' + (n.callFrame.lineNumber + 1) + ' ' + (n.callFrame.functionName || '(anonymous)');
+      const ms = (dt[i] || 0) / 1000;
+      self.set(key(chain[0]), (self.get(key(chain[0])) || 0) + ms);
+      for (const k of new Set(chain.map(key))) total.set(k, (total.get(k) || 0) + ms);
+    }
+    const top = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => Math.round(v / rounds / 2 * 10) / 10 + ' ms ' + k);
+    out.profile = { self: top(self), total: top(total) };
+  }
+  if (cdp) {
+    const done = new Promise((resolve) => cdp.once('Tracing.tracingComplete', resolve));
+    await cdp.send('Tracing.end');
+    await done;
+    await cdp.detach().catch(() => {});
+    fs.writeFileSync(traceFile, JSON.stringify({ traceEvents: events }));
+  }
+  const med = (a) => { const v = a.map((x) => x.duration).filter((x) => typeof x === 'number').sort((x, y) => x - y); return v.length ? v[Math.floor(v.length / 2)] : null; };
+  out.median = { dashboard: med(out.dashboard), chat: med(out.chat) };
+  return out;
 }
 
 export async function runPerf(ctx) {
@@ -920,6 +995,35 @@ export async function runPerf(ctx) {
     const table = Object.fromEntries(Object.entries(out).map(([n, r]) => [n, Object.fromEntries(Object.entries(r).map(([k, v]) => [k, med(v)]))]));
     check('perfLayoutBench', true, table);
     console.log(JSON.stringify(table, null, 1));
+    return;
+  }
+  // MYRIAGENT_PERF_VIEWSWITCH=<回合數>（2026-12-05）：窗格與分頁很多的版面（配 MYRIAGENT_PERF_MANY_EXTRA；照 many 串流，MYRIAGENT_PERF_BG_OFF 可逐項關掉），
+  // 點頂部列的「儀表板」「對話」來回切換，量每次點按到畫出畫面的毫秒數；MYRIAGENT_PERF_VIEWSWITCH_TRACE=<檔案> 整段錄成追蹤（view-switch.py）
+  if (process.env.MYRIAGENT_PERF_VIEWSWITCH) {
+    const opts = Object.fromEntries(String(process.env.MYRIAGENT_PERF_BG_OFF || '').split(',').filter(Boolean).map((k) => [k, true]));
+    const app = await openApp('perf-viewswitch', { vp: { w: 2480, h: 1400 }, layout: MANY_PANES, remote, hostSetup: manySetup([...MANY_SHOWN, ...MANY_HIDDEN]) });
+    if (process.env.MYRIAGENT_PERF_CSS) await app.page.addStyleTag({ content: process.env.MYRIAGENT_PERF_CSS });
+    await sleep(2500);
+    if (!opts.still) await startBgStream(app.page, app.host, 250, Object.assign({ shown: MANY_SHOWN, hidden: MANY_HIDDEN }, opts));
+    await sleep(2000);
+    const r = await viewSwitchRounds(app.page, Math.max(1, Number(process.env.MYRIAGENT_PERF_VIEWSWITCH) || 5), 1500, process.env.MYRIAGENT_PERF_VIEWSWITCH_TRACE || null);
+    // 切換之後停著的耗用（停放的那一邊不能讓停著的這一邊變貴）：到儀表板停 5 秒、回對話停 5 秒；running 是那時還在跑的無限循環動畫
+    const clickView = async (v) => {
+      const b = await app.page.evaluate((x) => { const r = document.querySelector('#viewSwitch [data-view="' + x + '"]').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, v);
+      await app.page.mouse.click(b.x, b.y);
+      await sleep(1500);
+    };
+    const running = () => app.page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().iterations === Infinity).length);
+    r.idle = {};
+    for (const v of ['dashboard', 'chat']) {
+      await clickView(v);
+      const m = await measure(app.page, 5000);
+      r.idle[v] = { thread: m.threadMsPerSec, busy: m.busyMsPerSec, style: m.styleMsPerSec, layout: m.layoutMsPerSec, recalcs: m.styleRecalcsPerSec, cpu: m.cpuMsPerSec || null, loops: await running() };
+    }
+    await closeApp(app);
+    check('perfViewSwitch', true, r);
+    console.log(JSON.stringify({ off: Object.keys(opts).join(',') || null, median: r.median, idle: r.idle, dashboard: r.dashboard, chat: r.chat }));
+    if (r.profile) console.log(JSON.stringify(r.profile, null, 1));
     return;
   }
   // MYRIAGENT_PERF_SIDEBAR_SHOTS=<資料夾>（2026-11-27）：窗格與分頁很多的版面＋側欄 MYRIAGENT_PERF_MANY_EXTRA 個對話，不串流、所有動畫停在同一個時間點，

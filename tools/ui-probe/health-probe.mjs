@@ -164,7 +164,7 @@ export async function runHealth(ctx, vp) {
   await page.click('.menu .menu-item');
   const fix = await until(() => host.last('healthFix'), 2000);
   check('healthFixMerge', !!fix && fix.task === 'merge' && fix.accountId === 'a1' && fix.targetAccountId === null && fix.paneId === 'p1', fix);
-  const chat = await until(() => page.evaluate(() => (document.getElementById('dashboard').hidden && !document.getElementById('workspace').hidden) || null), 2000);
+  const chat = await until(() => page.evaluate(() => ((document.getElementById('dashboard').hidden || document.getElementById('dashboard').hasAttribute('data-parked')) && (!document.getElementById('workspace').hidden && !document.getElementById('workspace').hasAttribute('data-parked'))) || null), 2000);
   check('healthFixSwitchesToChat', !!chat, chat);
 
   // 回到儀表板：再送一次 healthCheck；開明細

@@ -29,7 +29,7 @@
  *              launchAction／launchSelect／launchLog／launchRescan（只有桌面：執行列的按鈕、選目標、輸出、重新偵測，launchbar.js）
  * 效能：header／item／removeItem／composer 以 requestAnimationFrame 合併同一影格的更新；倒數與經過時間用單一 1 秒計時器、只更新可見元素。
  */
-import { h, debounce, replayClass } from './util.js';
+import { h, debounce, replayClass, setHidden, setParked } from './util.js';
 import { ride } from './fxclock.js';
 import { icon, brandMark } from './icons.js';
 import { post, onHostMessage, state, setAccounts, setConversations, setProviders, providerKeys, on, emit, hasBridge, isHub } from './store.js';
@@ -43,7 +43,7 @@ import { applySettings, onWake } from './theme.js';
 import { toast, handleEscape, hasLayer } from './ui.js';
 import * as ws from './workspace.js';
 import { refreshListLinks } from './conversation.js';
-import { initSidebar, renderAccounts, renderHistory, renderTokens, markActive, tickMinute as tickSidebar, applyConversationSearch, conversationsChanged, refreshContentSearch, setAccountsFoldable } from './sidebar.js';
+import { initSidebar, renderAccounts, renderHistory, renderTokens, markActive, tickMinute as tickSidebar, applyConversationSearch, conversationsChanged, refreshContentSearch, setAccountsFoldable, sidebarShown } from './sidebar.js';
 import { initDrawer } from './drawer.js';
 import * as dash from './dashboard.js';
 import * as sched from './schedules.js';
@@ -245,6 +245,35 @@ on('conv-header', (id) => { ws.refreshTab(id); if (id === ws.activeConversationI
 
 /** 換頁的進場（區塊最多錯開 5 × 40ms，各 300ms） */
 const VIEW_FX_MS = 560;
+/** 整頁的檢視裡依序進場的區塊（fx.css 的 .fx-view-part，延遲照它在父元素裡的位置）：儀表板與排程清單的各區塊、排程的明細欄 */
+function viewParts(page) {
+  if (page === workspaceEl) return [];
+  const out = [];
+  for (const box of page.querySelectorAll(':scope > .dash-inner, :scope > .sch-main')) out.push(...box.children);
+  const side = page.querySelector(':scope > .sch-side');
+  if (side) out.push(side);
+  return out;
+}
+
+/** 換頁那一段時間看著新的一頁有沒有重畫（見 playViewParts）；換頁結束或再換頁時停 */
+let viewPartsWatch = null;
+
+/**
+ * 新的一頁的區塊依序進場。排程頁切過去時會向宿主要資料、回覆到了整頁重畫（排程清單），
+ * 通常就在進場的那幾百毫秒裡：新畫的區塊沒有 class 的話直接整塊出現。所以這段時間看著那一頁，新加的區塊也補上
+ * （以前寫成「.fx-view-in 底下的 *」由 CSS 自動套到新元素，但那樣切回對話時整個工作區都要重算樣式，見 fx.css 第十批）
+ */
+function playViewParts(page) {
+  if (viewPartsWatch) { viewPartsWatch.disconnect(); viewPartsWatch = null; }
+  for (const part of viewParts(page)) replayClass(part, 'fx-view-part', VIEW_FX_MS);
+  if (page === workspaceEl || typeof MutationObserver !== 'function') return;
+  const watch = new MutationObserver(() => {
+    for (const part of viewParts(page)) if (!part.classList.contains('fx-view-part')) replayClass(part, 'fx-view-part', VIEW_FX_MS);
+  });
+  watch.observe(page, { childList: true, subtree: true });
+  viewPartsWatch = watch;
+  setTimeout(() => { if (viewPartsWatch === watch) { watch.disconnect(); viewPartsWatch = null; } }, VIEW_FX_MS);
+}
 
 function setView(v) {
   if (state.mode === 'popout') v = 'chat';
@@ -260,8 +289,10 @@ function setView(v) {
   ws.setChatVisible(v === 'chat');
   if (v === 'dashboard') { dash.render(true); dash.onShown(); }
   if (v === 'schedules') sched.onShown();
-  // 第十批：換頁時新的一頁淡入、往上滑一點，儀表板與排程頁的區塊依序進場（fx.css 的 .fx-view-in；一次性，只動 transform／opacity）
-  replayClass(v === 'dashboard' ? dashboardEl : v === 'schedules' ? schedulesEl : workspaceEl, 'fx-view-in', VIEW_FX_MS);
+  // 第十批：換頁時新的一頁淡入、往上滑一點，儀表板與排程頁的區塊依序進場（fx.css 的 .fx-view-in、.fx-view-part；一次性，只動 transform／opacity）
+  const page = v === 'dashboard' ? dashboardEl : v === 'schedules' ? schedulesEl : workspaceEl;
+  replayClass(page, 'fx-view-in', VIEW_FX_MS);
+  playViewParts(page);
   ws.refreshTabs();
   ws.scheduleLayout();
   updateTitle();
@@ -308,21 +339,35 @@ function applyChrome() {
   appEl.classList.toggle('view-dashboard', state.view === 'dashboard' || state.view === 'schedules');
   appEl.classList.toggle('view-schedules', state.view === 'schedules');
   appEl.classList.toggle('sidebar-collapsed', !!state.sidebarCollapsed);
-  dashboardEl.hidden = state.view !== 'dashboard';
-  schedulesEl.hidden = state.view !== 'schedules';
-  workspaceEl.hidden = state.view !== 'chat';
   // 手機版收起時不拿掉側欄：往左滑出畫面後才藏起來（app.css 的 visibility），遮罩跟著淡出
   const phone = phoneDrawer();
+  // 換檢視不拿掉、只停放（util.setParked，2026-12-05：實機的版面切回對話時 9 個窗格、側欄、電腦狀態面板都要從頭排版與繪製，約 300 ms）：
+  // 儀表板、排程整頁蓋在對話上（app.css 的 .body > :is(.dash, .sched)），不是目前的檢視時停放；對話這一邊在整頁的檢視底下停放。
+  // 手機版的側欄與電腦狀態是蓋在對話上的抽屜，照舊拿掉
+  const other = state.view !== 'chat';
+  const park = other && !phone;
+  for (const [el, v] of [[dashboardEl, 'dashboard'], [schedulesEl, 'schedules']]) {
+    setHidden(el, false);
+    setParked(el, state.view !== v);
+  }
+  setHidden(workspaceEl, other && !park);
+  setParked(workspaceEl, park);
   // 觸控叫出中（拖曳中或落定前，drawer.js）的面板先不藏
   const held = (el) => !!drawer && drawer.holds(el);
-  sidebarEl.hidden = (popout || state.view !== 'chat' || (!!state.sidebarCollapsed && !phone)) && !held(sidebarEl);
+  const sidebarInChat = !(popout || (!!state.sidebarCollapsed && !phone));
+  setHidden(sidebarEl, (!sidebarInChat || (other && !park)) && !held(sidebarEl));
+  const sidebarWasParked = sidebarEl.hasAttribute('data-parked');
+  setParked(sidebarEl, park && sidebarInChat && !held(sidebarEl));
+  if (sidebarWasParked && !sidebarEl.hasAttribute('data-parked')) sidebarShown();
   if (drawer) drawer.scrim.hidden = sidebarEl.hidden || !phone;
   if (phone && state.sidebarCollapsed && sidebarEl.contains(document.activeElement)) document.activeElement.blur(); // 鍵盤不留在看不到的搜尋框
   setAccountsFoldable(phone || handheld());
   btnSidebar.setAttribute('aria-pressed', String(!state.sidebarCollapsed));
   btnSidebar.title = (state.sidebarCollapsed ? '顯示側欄' : '隱藏側欄') + '（Ctrl+B）';
   const monShown = monitorShown();
-  monitorEl.hidden = !monShown && !held(monitorEl);
+  const monInChat = !popout && monitorOpen();
+  setHidden(monitorEl, !monShown && !(park && monInChat) && !held(monitorEl));
+  setParked(monitorEl, park && monInChat && !held(monitorEl));
   btnMonitor.setAttribute('aria-pressed', String(monShown));
   btnMonitor.title = (monShown ? '隱藏電腦狀態' : '顯示電腦狀態') + '（Ctrl+Shift+M）';
   btnMonitor.setAttribute('aria-label', monShown ? '隱藏電腦狀態' : '顯示電腦狀態');

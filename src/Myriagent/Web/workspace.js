@@ -1322,7 +1322,7 @@ export function setChatVisible(on) {
     const cv = p.active && convs.get(p.active);
     if (!cv) continue;
     if (on && deferredOpen.delete(p.active)) postOpen(p.active);
-    if (on) cv.show(); else cv.hide();
+    if (on) cv.show(); else cv.park();
   }
   reportVisible(false);
 }

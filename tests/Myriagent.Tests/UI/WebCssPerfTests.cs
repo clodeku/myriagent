@@ -182,6 +182,144 @@ public class WebCssPerfTests
     }
 
     /// <summary>
+    /// 平常操作就會切換、加在大容器上的 class 與屬性：換檢視（app.js 的 applyChrome：.app 的 view-*、sidebar-collapsed）、
+    /// 換頁進場（setView：工作區與整頁檢視的 fx-view-in）、手機版的抽屜（peek-*、drawer-*）、帳戶執行中（sidebar.js 的 acct-running）、
+    /// 視窗焦點（theme.js 的 :root[data-window]）
+    /// </summary>
+    private static readonly Regex ToggledAncestor = new(
+        @"\.(?:view-dashboard|view-schedules|sidebar-collapsed|acct-running|peek-left|peek-right|drawer-drag|drawer-settling|fx-view-in)(?![\w-])|\[data-window",
+        RegexOptions.Compiled);
+
+    /// <summary>:is()／:where() 與它的參數</summary>
+    private static readonly Regex IsWhere = new(@":(?:is|where)\((?<args>(?>[^()]+|\((?<depth>)|\)(?<-depth>))*(?(depth)(?!)))\)", RegexOptions.Compiled);
+
+    /// <summary>
+    /// 掛在會切換的 class、屬性（ToggledAncestor）底下，最右邊的複合選擇器卻沒有 class、id、屬性的選擇器（行號：選擇器）。
+    /// Chrome 依最右邊的條件決定「那個 class 變了要重算誰」：最右邊是 * 或只有虛擬類別時整棵子樹都要重算，只有標籤時整棵子樹裡的同名標籤都要重算。
+    /// 2026-12-05 量到：.fx-view-in :is(.dash-inner, .sch-main) &gt; * 讓切回對話時（setView 把 fx-view-in 加在整個工作區上）
+    /// 實機的版面每次重算約 8,400 個元素、約 60 ms；:root[data-window="inactive"] … .ring-cd &gt; i::after 讓視窗每次得到或失去焦點整頁的 i 都要重算。
+    /// 改成把 class 加在要變的元素自己身上（fx.css 的 .fx-view-part），或讓最右邊帶 class（:is()／:where() 的每個參數都帶也算）
+    /// </summary>
+    internal static IReadOnlyList<string> WideToggleSelectors(string css)
+    {
+        var code = Comment.Replace(css, m => new string('\n', m.Value.Count(ch => ch == '\n')));
+        var found = new List<string>();
+        foreach (Match rule in RuleHead.Matches(code))
+        {
+            var head = rule.Groups[1].Value;
+            if (head.TrimStart().StartsWith('@'))
+                continue;
+            var line = code.Take(rule.Groups[1].Index).Count(ch => ch == '\n') + 1 + head.TakeWhile(ch => ch == '\n' || ch == '\r' || ch == ' ').Count(ch => ch == '\n');
+            foreach (var selector in SplitTop(AttributePart.Replace(head, m => ToggledAncestor.IsMatch(m.Value) ? "[data-window]" : "[]"), ','))
+            {
+                var parts = Compounds(selector);
+                if (parts.Count < 2 || !parts.Take(parts.Count - 1).Any(ToggledAncestor.IsMatch))
+                    continue;
+                var last = Regex.Replace(parts[^1], @"::[\w-]+", "");
+                if (TopParens.Replace(last, "()").IndexOfAny(['.', '#', '[']) >= 0)
+                    continue;
+                if (IsWhere.Matches(last).Any(m => SplitTop(m.Groups["args"].Value, ',').All(a => a.IndexOfAny(['.', '#', '[']) >= 0)))
+                    continue;
+                found.Add(line + "：" + selector.Trim());
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>以最外層（不在括號裡）的分隔字元切開</summary>
+    private static List<string> SplitTop(string text, char sep)
+    {
+        var parts = new List<string>();
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '(')
+                depth++;
+            else if (text[i] == ')')
+                depth--;
+            else if (text[i] == sep && depth == 0)
+            {
+                parts.Add(text[start..i]);
+                start = i + 1;
+            }
+        }
+
+        parts.Add(text[start..]);
+        return parts;
+    }
+
+    /// <summary>選擇器的各個複合選擇器（以最外層的空白、&gt;、+、~ 切開；屬性的內容要先拿掉）</summary>
+    private static List<string> Compounds(string selector)
+    {
+        var parts = new List<string>();
+        var depth = 0;
+        var cur = new System.Text.StringBuilder();
+        foreach (var ch in selector.Trim())
+        {
+            if (ch == '(')
+                depth++;
+            else if (ch == ')')
+                depth--;
+            if (depth == 0 && (char.IsWhiteSpace(ch) || ch == '>' || ch == '+' || ch == '~'))
+            {
+                if (cur.Length > 0)
+                    parts.Add(cur.ToString());
+                cur.Clear();
+                continue;
+            }
+
+            cur.Append(ch);
+        }
+
+        if (cur.Length > 0)
+            parts.Add(cur.ToString());
+        return parts;
+    }
+
+    [Theory]
+    [InlineData(".fx-view-in :is(.dash-inner, .sch-main) > *, .fx-view-in .sch-side { animation: x 1s; }", 1)]
+    [InlineData(".fx-view-in :is(.dash-inner, .sch-main) > :nth-child(2) { animation-delay: 40ms; }", 1)]
+    [InlineData(":root[data-window=\"inactive\"] .acard .ring-col.locked .ring-cd > i::after { x: y; }", 1)]
+    [InlineData(".app.sidebar-collapsed .a span, .view-dashboard p { x: y; }", 2)]
+    [InlineData(".sched.fx-view-in > * { animation: x 1s; }", 1)]
+    [InlineData(".view-schedules .x :is(.a, b) { x: y; }", 1)]
+    public void 掛在會切換的class底下而最右邊沒有class的選擇器會被抓到(string css, int count)
+    {
+        WideToggleSelectors(css).Should().HaveCount(count);
+    }
+
+    [Theory]
+    [InlineData(".view-dashboard #btnSidebar { visibility: hidden; }")]
+    [InlineData(".view-dashboard .mon-toggle { visibility: hidden; }")]
+    [InlineData("#workspace.fx-view-in { animation: x 1s; }")]
+    [InlineData(":is(.dash-inner, .sch-main) > .fx-view-part:nth-child(2) { animation-delay: 40ms; }")]
+    [InlineData(":root[data-window=\"inactive\"] .acard .ring-col.locked .ring-cd-fill::after { x: y; }")]
+    [InlineData(".app:is(.peek-left, .peek-right) .body { position: relative; }")]
+    [InlineData(":root[data-window=\"inactive\"] :is(.a, .b)::after { x: y; }")]
+    [InlineData(".app.acct-running .brand-sweep[data-x=\"a b\"] { x: y; }")]
+    [InlineData(".md > * { margin: 0; }")]
+    [InlineData("@media (max-width: 10px) { .sidebar-collapsed .sidebar { x: y; } }")]
+    public void 最右邊帶class或沒掛在會切換的class底下的不算(string css)
+    {
+        WideToggleSelectors(css).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void 網頁的CSS沒有掛在會切換的class底下而最右邊沒有class的選擇器()
+    {
+        var dir = Path.Combine(MyriagentHubExe.RepoRoot(), "src", "Myriagent", "Web");
+        var files = Directory.GetFiles(dir, "*.css");
+        files.Select(Path.GetFileName).Should().Contain(new[] { "app.css", "fx.css" }, "要讀得到 Web/ 的樣式表");
+        foreach (var file in files)
+        {
+            WideToggleSelectors(File.ReadAllText(file)).Should().BeEmpty(
+                $"{Path.GetFileName(file)} 有掛在會切換的 class（換檢視、換頁進場、視窗焦點…）底下、最右邊卻沒有 class 的選擇器：那個 class 一變，整棵子樹（或同名的標籤）都要重算樣式；把 class 加在要變的元素自己身上（見 fx.css 的 .fx-view-part）");
+        }
+    }
+
+    /// <summary>
     /// token 計數器（2026-10-25）：帳戶卡有 .macct:has(.macct-run:not([hidden])) 的規則，卡片底下每插入、移除一個節點，Chrome 都要重新判斷 :has()
     /// 並重算整張卡。解碼每 45 ms 換一次每一格的字，以前以 textContent 換掉文字節點（失效追蹤：背景分頁執行中的情境 2 秒 822 次、主執行緒約三成），
     /// 改成只改原本那個文字節點的內容（setChar 的 data）
