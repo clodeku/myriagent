@@ -37,6 +37,8 @@ export const hasBridge = transport.available;
 export const newId = transport.newId; // 〔遠端〕瀏覽器版產生 ULID（上傳的 uploadId）；其他傳輸是 null
 /** 瀏覽器版（伺服器的 /app/，經 hub 連線） */
 export const isHub = transport.kind === 'hub';
+/** 瀏覽器有「在網頁中尋找」（Ctrl+F）：桌面版的 WebView2 關掉了（AgentWebView 的 AreBrowserAcceleratorKeysEnabled），content-visibility: hidden 的內容找不到也沒關係 */
+export const findInPage = transport.kind !== 'webview';
 
 const params = new URLSearchParams(location.search);
 // 宿主送出 index.html 時已把 <html data-theme> 換成目前的主題：init 到達前就沿用它，淺色主題才不會先畫一次深色

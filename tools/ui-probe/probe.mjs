@@ -156,6 +156,18 @@ async function serve(route, o = {}) {
 }
 
 // ───── 模擬 chrome.webview ─────
+// 桌面版離看得到的範圍很遠的對話項目是 content-visibility: hidden（.it-far，conversation.js 的 updateFar），裡面的元素沒有外框，
+// scrollIntoView 捲不過去、Playwright 也點不到。探針直接捲到項目裡的元素時先拿掉那一則的標記——等於捲過去之後 app 的捲動事件
+// 會做的事（app 自己捲到某一則一律捲那一則本身，見 scrollToItem）。只換這個方法，app 的其他行為照舊
+const FAR_REVEAL = `(() => {
+  const orig = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (...args) {
+    const it = this.closest && this.closest('.it.it-far');
+    if (it) { it._far = false; it.classList.remove('it-far'); }
+    return orig.apply(this, args);
+  };
+})();`;
+
 const MOCK = `(() => {
   const listeners = [];
   window.__posted = [];
@@ -713,6 +725,7 @@ async function openApp(name, o) {
   page.on('pageerror', (e) => log.errors.push(`[${name}] pageerror ${e.message}`));
   await page.addInitScript(MOCK);
   await page.addInitScript(fakeMic); // 輸入區的語音訊息：假的麥克風與錄音器（不碰這台真的麥克風）
+  await page.addInitScript(FAR_REVEAL);
   if (o.initScript) await page.addInitScript(o.initScript);
   await page.exposeFunction('__hostRecv', (msg) => host.recv(msg));
   await page.route(ORIGIN + '/**', (route) => serve(route, o));

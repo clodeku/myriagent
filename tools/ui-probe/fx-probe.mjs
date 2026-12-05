@@ -2213,6 +2213,70 @@ export async function runFx(ctx, vp) {
   check('fxEarlyPin', pinned.length === 5 && earlyOnes.length >= 4 && pinned.every((x) => x.scrollsAfter <= 1)
     && unpinned.length === 2 && unpinned.every((x) => x.grew === 0 && x.dist > 200 && x.scrolls === 0 && x.scrollsAfter === 0), { pinned, unpinned });
 
+  // 離畫面遠的項目（2026-12-05，conversation.js 的 updateFar、chat.css 的 .it-far）：桌面版把離捲動區看得到的範圍超過一個捲動區高度的項目
+  // 標成 content-visibility: hidden（不必每一格畫面算一次可見範圍）。看得到的範圍與 Chrome 預先畫的範圍（上下各半個捲動區）裡一個都不能有；
+  // 一下捲到最上面、正中間：捲動事件在影格的開頭送，同一格的 rAF 回呼時就要換好（之後才畫）。選取文字碰到這個對話的項目時全部拿掉
+  // （hidden 的內容複製不到），取消選取後再標；停放（切到儀表板）期間不重算、標記留著，切回來補算
+  const FAR_N = 120;
+  await page.evaluate(({ id, n }) => {
+    for (let i = 0; i < n; i++) window.__host({ type: 'item', conversationId: id, item: { id: 'fxfar' + i, kind: i % 5 ? 'Assistant' : 'User', status: 'Done', time: Date.now(), html: '<p>' + ('第 ' + i + ' 則：離畫面遠的項目。').repeat(1 + (i % 7)) + '</p>' } });
+  }, { id: C, n: FAR_N });
+  await sleep(800);
+  const farState = (target) => page.evaluate(({ sel, target }) => new Promise((resolve) => {
+    const sc = document.querySelector(sel + ' .scroller');
+    const measure = () => {
+      const v = sc.getBoundingClientRect();
+      const its = [...sc.querySelectorAll('.items > .it')];
+      const near = (e) => { const r = e.getBoundingClientRect(); return (r.width || r.height) && r.bottom > v.top - v.height / 2 && r.top < v.bottom + v.height / 2; };
+      const far = its.filter((e) => e.classList.contains('it-far'));
+      const shown = its.find((e) => near(e) && !e.classList.contains('it-far'));
+      return { total: its.length, far: far.length, badNear: far.filter(near).length, farCv: far.length ? getComputedStyle(far[0]).contentVisibility : null, nearCv: shown ? getComputedStyle(shown).contentVisibility : null };
+    };
+    if (target == null) { resolve(measure()); return; }
+    sc.scrollTop = target === 'mid' ? (sc.scrollHeight - sc.clientHeight) / 2 : target;
+    requestAnimationFrame(() => resolve(measure()));
+  }), { sel: SEL, target });
+  const farBottom = await farState(null);
+  const farTop = await farState(0);
+  await sleep(150);
+  const farMid = await farState('mid');
+  await sleep(150);
+  const farSel = await page.evaluate((sel) => new Promise((resolve) => {
+    const items = document.querySelector(sel + ' .items');
+    const r = document.createRange();
+    r.selectNodeContents(items);
+    const s = document.getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+    setTimeout(() => {
+      const during = items.querySelectorAll('.it-far').length;
+      s.removeAllRanges();
+      setTimeout(() => resolve({ during, after: items.querySelectorAll('.it-far').length }), 80);
+    }, 80);
+  }), SEL);
+  // 停放（切到儀表板，app.js 的 setParked）：不讀版面、標記留著；停放期間又來了項目（在正中間，不跟著最底），切回來的下一格補算
+  const farCount = () => page.evaluate((sel) => document.querySelectorAll(sel + ' .items > .it.it-far').length, SEL);
+  const farBeforePark = await farCount();
+  await host.send({ type: 'showView', view: 'dashboard' });
+  const parkedOn = await until(() => page.evaluate(() => document.getElementById('workspace').hasAttribute('data-parked') || null), 2000, 20);
+  await page.evaluate(({ id }) => {
+    for (let i = 0; i < 30; i++) window.__host({ type: 'item', conversationId: id, item: { id: 'fxfarp' + i, kind: 'Assistant', status: 'Done', time: Date.now(), html: '<p>停放期間來的第 ' + i + ' 則。</p>' } });
+  }, { id: C });
+  await sleep(400);
+  const farParked = await farCount();
+  await host.send({ type: 'showView', view: 'chat' });
+  await until(() => page.evaluate(() => !document.getElementById('workspace').hasAttribute('data-parked') || null), 2000, 20);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const farBack = await farState(null);
+  const farPark = { parkedOn: !!parkedOn, before: farBeforePark, parked: farParked, back: farBack };
+  await page.evaluate(({ id }) => { for (let i = 0; i < 30; i++) window.__host({ type: 'removeItem', conversationId: id, id: 'fxfarp' + i }); }, { id: C });
+  await page.evaluate(({ id, n }) => { for (let i = 0; i < n; i++) window.__host({ type: 'removeItem', conversationId: id, id: 'fxfar' + i }); }, { id: C, n: FAR_N });
+  await page.evaluate((sel) => { const sc = document.querySelector(sel + ' .scroller'); sc.scrollTop = sc.scrollHeight; }, SEL);
+  await sleep(400);
+  check('fxFarItems', [farBottom, farTop, farMid].every((x) => x.far > 0 && x.badNear === 0) && farBottom.farCv === 'hidden' && farBottom.nearCv === 'auto'
+    && farSel.during === 0 && farSel.after > 0
+    && farPark.parkedOn && farPark.parked === farPark.before && farPark.back.badNear === 0 && farPark.back.far > farPark.parked, { farBottom, farTop, farMid, farSel, farPark });
+
   // 第十一批：分享給協作人的標記——側欄列是小人像＋人數、分頁是小人像，滑過列出名稱；不分享了就拿掉
   const collab11 = { list: [{ id: 'u1', userName: 'ming', displayName: '小明' }, { id: 'u2', userName: 'hua', displayName: '小華' }], shares: { [C]: ['u1', 'u2'] } };
   await sendNow(page, [{ type: 'collaborators', collaborators: collab11 }]);

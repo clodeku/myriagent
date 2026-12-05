@@ -32,7 +32,7 @@
 import { h, debounce, replayClass, setHidden, setParked } from './util.js';
 import { ride } from './fxclock.js';
 import { icon, brandMark } from './icons.js';
-import { post, onHostMessage, state, setAccounts, setConversations, setProviders, providerKeys, on, emit, hasBridge, isHub } from './store.js';
+import { post, onHostMessage, state, setAccounts, setConversations, setProviders, providerKeys, on, emit, hasBridge, isHub, findInPage } from './store.js';
 import { retryNow } from './transport.js';
 import { remoteFromInit, applySync, applyDevices, trackDeviceLinks, nextLinkChange, reconnectGraceOf, connectionBanner, syncDot } from './remoterules.js';
 import { layoutDeviceFilter, applyItemPatch, patchReopenDue, mergeQueuedHeaders, earlyFlushWanted } from './liverules.js';
@@ -101,6 +101,8 @@ const coarseMq = window.matchMedia('(pointer: coarse)');
 const handheld = () => isHandheld({ coarsePointer: coarseMq.matches, userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints });
 // iPhone、iPad：app.css 依 data-os="ios" 讓開狀態列底下的模糊漸層、縮小手勢列上方的留白
 if (isAppleTouch({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints })) document.documentElement.dataset.os = 'ios';
+// 沒有「在網頁中尋找」（桌面版）：畫面外的側欄列與對話項目可以用 content-visibility: hidden（app.css 的 .crow-far、chat.css 的 .it-far）
+if (!findInPage) document.documentElement.dataset.find = 'none';
 
 applySettings(state.settings);
 // 瀏覽器版：一開始（applyChrome 之前）就標 mode-hub（沒有這台的 CLI 徽章、同步小點）
@@ -959,10 +961,19 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// 單一 1 秒計時器：只更新可見的經過時間；倒數與相對時間每分鐘更新
+// 單一 1 秒計時器：只更新可見的經過時間；倒數與相對時間每分鐘更新。
+// 更新畫面的部分在影格的開頭做（2026-12-05）：電腦狀態面板的轉速（getAnimations）等會逼瀏覽器先算好樣式，在計時器的工作裡算，
+// 整頁正在跑的動畫要多取樣一次（計時器的時間不是影格的時間）；影格的開頭本來就要取樣，改在那裡就只算一次。畫出來的是同一格
 let lastMinute = Math.floor(Date.now() / 60000);
+let secondFrame = 0;
 setInterval(() => {
   cmdtrack.sweep(Date.now()); // 〔遠端〕等不到結果的指令 150 秒後當成結果不明：放在 hidden 判斷之前，背景分頁的卡片也會解鎖（D5）
+  if (document.hidden || secondFrame) return;
+  secondFrame = requestAnimationFrame(tickSecond);
+}, 1000);
+
+function tickSecond() {
+  secondFrame = 0;
   if (document.hidden) return;
   const now = Date.now();
   for (const cv of ws.visibleConvs()) cv.tick(now);
@@ -971,7 +982,7 @@ setInterval(() => {
   mon.tick(now); // 電腦狀態面板：幾秒前、資料過時、量表外圈的轉動（面板看不到時直接返回）
   // 瀏覽器版的狀態列：「N 秒後重試」的倒數
   if (hubStatus && !hubStatus.el.hidden && state.connection && state.connection.retryAt) renderHubStatus(now);
-}, 1000);
+}
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && pending.size) flush();

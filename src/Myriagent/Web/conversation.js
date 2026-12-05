@@ -1,7 +1,7 @@
 // 一個開著的分頁＝一個 ConvView：保留自己的對話狀態與 DOM，非作用中時隱藏（切分頁不必重新 open）
 import { h, iconButton, baseName, fmtElapsed, setAcc, safeColor, replayClass, setHidden, copyToClipboard } from './util.js';
 import { icon } from './icons.js';
-import { post, state, accountOf, summaryOf, emit, providerKeys, isHub, isCollaborator, on, nextRequestId } from './store.js';
+import { post, state, accountOf, summaryOf, emit, providerKeys, isHub, isCollaborator, on, nextRequestId, findInPage } from './store.js';
 import { canManageCollaborators, openShareDialog } from './collab.js';
 import { sharedWith } from './collabrules.js';
 import { openMenu, openDialog, confirmDialog, choiceDialog, toast, spinner } from './ui.js';
@@ -9,7 +9,7 @@ import {
   originOf, deviceOf, deviceLine, deviceShortLine, statusLine, composerGate, cardGate, deleteConfirmText, deleteProgramsCheckbox, policyChoices, needsLocalOnlyConfirm, LOCAL_ONLY_CONFIRM_TEXT, loadChunks, LAZY_BATCH, loadRetryDelay, LOAD_RETRY_MS, loadWatchStep,
   attachGate, folderPickerGate, ownerRunning, mediaPolicyNote, peerOf, controllable, peerDraftDevices, peerDraftAccount, clearBoundary,
   latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
-  remoteAccountMenu, headerAccountId, findAccount, originLink,
+  remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
 import { deviceChoices, requestCopy, fetchFile, takeReloadDraft } from './liveview.js';
@@ -74,6 +74,17 @@ const SHORT_PANE = 360; // 對話窗格比這矮時標題列擠回一行（fitHe
 /** 開著的對話（刪除的確認與追蹤要找到畫面；側欄也會刪除開著的對話） */
 const views = new Map();
 
+// 選取的文字跨到離畫面遠的項目（.it-far 是 content-visibility: hidden，內容不排版）時複製不到：選取的範圍碰到哪個對話的項目，
+// 那個對話就先不標、已標的拿掉（farHeld），取消選取後再算（updateFar）。打字、移動游標時也會來，沒有選取的範圍時只比一個旗標
+if (!findInPage) document.addEventListener('selectionchange', () => {
+  const sel = document.getSelection();
+  const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+  for (const cv of views.values()) {
+    const held = !!range && cv.visible && range.intersectsNode(cv.itemsEl);
+    if (held !== cv.farHeld) { cv.farHeld = held; cv.updateFar(); }
+  }
+});
+
 /** 瀏覽器版：已連線而且這條連線收到過 init（桌面一律 true） */
 function hubLive() {
   return !isHub || !!(state.connection && state.connection.state === 'online' && state.hubInit);
@@ -133,6 +144,8 @@ export class ConvView {
     this.stick = true;
     this.visible = false;
     this.parked = false; // 停放中（park：整頁的檢視蓋著，版面留著）
+    this.farCount = 0; // 標成 .it-far 的項目數（updateFar）
+    this.farHeld = false; // 選取的文字在這個對話裡：不標（模組開頭的 selectionchange）
     this.savedTop = null;
     // 送出中（sendrules.js）：按下送出、宿主的使用者訊息還沒到的那幾則，與沒有送出、不確定的 { key, text, files, afterSeq, node, timer, state, failure }
     this.sending = [];
@@ -586,7 +599,7 @@ export class ConvView {
     // 內容長高（串流、圖片載入、展開、執行列的輸出打開）或窗格變矮（分割、抽屜）時，貼底的對話維持在最底。
     // ResizeObserver 在瀏覽器排完版之後才呼叫，這時讀 scrollHeight 不必再排一次版。串流的更新另由 app.js 提早套用後先貼好
     // （pinTarget／pinTo：在影格之前捲，捲動事件才不用多等一格），到這裡已經在最底、什麼都不做；影格先到的那幾次照舊靠它
-    this.resizeObs = new ResizeObserver(() => { if (this.stick && this.visible) this.scrollToBottom(); this.minimap.onLayout(); });
+    this.resizeObs = new ResizeObserver(() => { if (this.stick && this.visible) this.scrollToBottom(); this.minimap.onLayout(); this.updateFar(); });
     this.resizeObs.observe(this.thread);
     this.resizeObs.observe(this.scroller);
     // 窗格變大變小、標題的框變寬變窄（分割、顯示出來）時，重新決定標題列分不分兩行與跑馬燈
@@ -2070,6 +2083,41 @@ export class ConvView {
     const dist = sc.scrollHeight - top - sc.clientHeight;
     if (dist <= NEAR_BOTTOM) this.setStick(true);
     else if (dist > LEAVE_BOTTOM) { this.setStick(false); this.userScrolled = true; }
+    // 離畫面遠的項目（自己捲到最底的那一次不必：內容長高了，ResizeObserver 會算）。捲動事件在影格的開頭、畫之前送，捲進來的同一格就拿掉
+    this.updateFar();
+  }
+
+  /**
+   * 離捲動區看得到的範圍超過一個捲動區高度的項目標成 .it-far（chat.css：content-visibility: hidden；liverules.farSpan 的說明）。
+   * 捲動、內容或捲動區的大小變了（ResizeObserver，排完版、畫之前）時算；有選取文字的期間（farHeld）、藏起來、照實際高度排版時不標。
+   * 只寫變了的：每個節點記著自己標了沒有（_far）
+   */
+  updateFar() {
+    // 停放中（整頁的檢視蓋著）：不讀版面（會逼瀏覽器把停放的對話區排一次版），標記留著。捲動的位置沒變，停放期間項目變高、變多的話
+    // 切回來排版時 ResizeObserver 會再叫一次（fx-probe 的 fxFarItems 驗過）
+    if (this.parked) return;
+    const kids = this.itemsEl.children;
+    const n = kids.length;
+    if (this.farHeld || !this.visible || !farItemsWanted({ findInPage, runway: this.runway, count: n })) {
+      if (this.farCount) this.clearFar();
+      return;
+    }
+    const view = this.scroller.getBoundingClientRect();
+    if (!view.height) return;
+    const { from, to } = farSpan(n, (i) => { const r = kids[i].getBoundingClientRect(); return r.width || r.height ? r : null; }, view.top, view.height);
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const el = kids[i];
+      const far = i < from || i >= to;
+      if (far) count++;
+      if (el._far !== far) { el._far = far; el.classList.toggle('it-far', far); }
+    }
+    this.farCount = count;
+  }
+
+  clearFar() {
+    for (const el of this.itemsEl.children) if (el._far) { el._far = false; el.classList.remove('it-far'); }
+    this.farCount = 0;
   }
 
   /**
@@ -2355,6 +2403,7 @@ export class ConvView {
     this.setStick(false);
     const go = () => { if (node.isConnected) sc.scrollTop = Math.max(0, node.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 12); };
     go();
+    this.updateFar(); // 捲到的那一則與附近的馬上拿掉 .it-far（不等捲動事件），下兩個影格量到的是實際的高度
     requestAnimationFrame(() => { go(); requestAnimationFrame(go); });
     node.classList.remove('lp-flash');
     void node.offsetWidth; // 重新開始動畫

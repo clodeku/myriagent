@@ -135,14 +135,20 @@ function caretTyping(n) {
     const idle = performance.now() - n._typedAt;
     if (idle < CARET_REST_MS) { n._caretTimer = setTimeout(rest, CARET_REST_MS - idle); return; }
     n.classList.remove('fx-typing');
-    // 游標的動畫這時才建立（getAnimations 會先算好樣式）：時間從最後一次更新起算。減少動態、關掉動態效果時沒有動畫，什麼都不做
-    const md = n._md;
-    for (const a of md.getAnimations({ subtree: true })) {
-      if (!(a instanceof CSSAnimation) || !a.effect || a.effect.pseudoElement !== '::after') continue;
-      const t = a.effect.target;
-      const last = md.lastElementChild;
-      if (t === last || (last && t.parentElement === last && t === last.lastElementChild)) a.currentTime = performance.now() - n._typedAt;
-    }
+    // 游標的動畫這時才建立（getAnimations 會先算好樣式）：時間從最後一次更新起算。減少動態、關掉動態效果時沒有動畫，什麼都不做。
+    // 在影格的開頭讀（2026-12-05）：計時器的工作裡讀，整頁正在跑的動畫要多取樣一次（影格的開頭本來就要取樣）；
+    // 影格的時間（ts）就是這一格動畫的時間，從它算起，亮暗的時刻和以前一樣。這中間又有新的字（fx-typing 加回去了）就不必
+    n._caretFrame = requestAnimationFrame((ts) => {
+      n._caretFrame = 0;
+      if (!n.isConnected || n.classList.contains('fx-typing')) return;
+      const md = n._md;
+      for (const a of md.getAnimations({ subtree: true })) {
+        if (!(a instanceof CSSAnimation) || !a.effect || a.effect.pseudoElement !== '::after') continue;
+        const t = a.effect.target;
+        const last = md.lastElementChild;
+        if (t === last || (last && t.parentElement === last && t === last.lastElementChild)) a.currentTime = ts - n._typedAt;
+      }
+    });
   };
   n._caretTimer = setTimeout(rest, CARET_REST_MS);
 }

@@ -284,6 +284,9 @@ const SIX_STREAMS = ['c1', 'c3', 'c4', 'c5', 'c6', 'c7'];
  * 串流中的對話都帶 80 個已載入的項目（使用者、回覆、工具交錯，工具輸出約 3 KB；實機最後 80 項 120～470 KB）與 70 個指令
  * （實機一個帳戶的 commands 約 25 KB，每次 header 都帶）；標成執行中
  */
+// MYRIAGENT_PERF_MANY_ITEMS=<數量>（2026-12-05）：串流中的對話各帶這麼多個已載入的項目（預設 80）。開了很久的多窗格版面，看得到的對話合計可能有幾千個項目
+// （對話欄不會把舊的項目移出網頁），每一格要對每個 content-visibility: auto 的項目算一次可見範圍
+const STREAM_ITEMS = Math.max(1, Number(process.env.MYRIAGENT_PERF_MANY_ITEMS) || 80);
 function multiStreamSetup(ids) {
   const pump = pumpSetup({ paired: true });
   return (host) => {
@@ -298,8 +301,8 @@ function multiStreamSetup(ids) {
       c.header.commands = commands;
       if (!ids.includes(s.id)) continue;
       const items = [];
-      for (let i = 0; i < 80; i++) {
-        const id = s.id + '-s' + i, time = now - (80 - i) * 30e3;
+      for (let i = 0; i < STREAM_ITEMS; i++) {
+        const id = s.id + '-s' + i, time = now - (STREAM_ITEMS - i) * 30e3;
         if (i % 10 === 0) items.push({ id, seq: i, kind: 'User', status: 'Done', time, html: '<p>請幫我檢查第 ' + i + ' 段程式並修正。</p>' });
         else if (i % 4 === 0) items.push({ id, seq: i, kind: 'Assistant', status: 'Done', time, html: '<p>' + '已經確認了這一段的行為，接著修改。'.repeat(6) + '</p><pre><code class="language-csharp">var x = 1;\nConsole.WriteLine(x);</code></pre><ul><li>第一點</li><li>第二點</li></ul>' });
         else items.push({ id, seq: i, kind: 'Tool', status: 'Done', time, toolKind: i % 3 ? 'bash' : 'read', toolName: i % 3 ? '執行指令' : '讀取檔案', title: 'dotnet build Myriagent.slnx -c Release #' + i, detail: 'command: dotnet build', output: out });

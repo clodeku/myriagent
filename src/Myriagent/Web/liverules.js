@@ -2041,3 +2041,41 @@ export function originLink(entry, byId) {
   }
   return null;
 }
+
+// ───── 離畫面遠的項目不必每一格算可見範圍（2026-12-05）─────
+// 對話的項目是 content-visibility: auto（chat.css 的 .it）：畫面外的不排版、不畫，但 Chrome 每一格畫面都要對每一個算一次在不在可見範圍
+// （內部的 IntersectionObserver；藏起來的分頁不算）。對話欄不會把舊的項目移出網頁，
+// 開了很久的多窗格版面，看得到的對話合計可能有幾千個項目，每一格都要多花不少時間。離捲動區看得到的範圍超過一個捲動區高度的項目
+// 加上 .it-far（chat.css：content-visibility: hidden——一樣不排版、不畫，但不必每格算），快捲進來時拿掉。
+// Chrome 替 content-visibility: auto 預先畫好的範圍是捲動區的一半，標的範圍在那之外，看得到的畫面和以前一樣。
+// hidden 的內容瀏覽器的「在網頁中尋找」找不到：只給沒有這個功能的桌面版（WebView2 關掉了 Ctrl+F）；瀏覽器版、觸控裝置照舊。
+
+/** 項目少於這個數時不標（省下的很少） */
+export const FAR_ITEMS_MIN = 40;
+
+/** 這個對話要不要標離畫面遠的項目：沒有「在網頁中尋找」（桌面版）、不是照實際高度排版的（觸控裝置的項目是 content-visibility: visible）、項目夠多 */
+export function farItemsWanted({ findInPage, runway, count }) {
+  return !findInPage && !runway && count >= FAR_ITEMS_MIN;
+}
+
+/**
+ * 依序由上往下排的 count 個元素裡，離可見範圍（viewTop 起、viewHeight 高）超過一個 viewHeight 的：[0, from) 在上方、[to, count) 在下方。
+ * rectOf(i) 回第 i 個的 { top, bottom }（與 viewTop 同一個座標），不顯示的（display: none，收起的輪、/clear 之前的）回 null：
+ * 它沒有位置，當成「哪一邊都可以」——二分搜尋落在它上面時改看它後面第一個顯示的，後面都不顯示就當成在範圍裡。
+ * 所以標成遠方的、有顯示的元素一定離可見範圍超過一個 viewHeight（不顯示的元素被標了也無妨：顯示出來時內容的高度變了，ResizeObserver 會重算）
+ */
+export function farSpan(count, rectOf, viewTop, viewHeight) {
+  const first = (pred) => {
+    let lo = 0, hi = count;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      let j = m, r = rectOf(j);
+      while (!r && ++j < hi) r = rectOf(j);
+      if (!r || pred(r)) hi = m; else lo = j + 1;
+    }
+    return lo;
+  };
+  const from = first((r) => r.bottom - viewTop > -viewHeight);
+  const to = Math.max(from, first((r) => r.top - viewTop >= 2 * viewHeight));
+  return { from, to };
+}

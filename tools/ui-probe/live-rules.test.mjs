@@ -2061,3 +2061,100 @@ test('missingHeaderLists_省略的清單上一份也沒有才算對不上_只看
   assert.deepEqual(L.missingHeaderLists({ commands: [], models: [] }, { commands: [] }), []);
   assert.deepEqual(L.missingHeaderLists(null, null), []);
 });
+
+// ───── 離畫面遠的項目（2026-12-05）─────
+/** 高度 heights 的元素依序排（null＝不顯示），回 farSpan 用的 rectOf 與每個的位置 */
+function farLayout(heights, scrollTop = 0) {
+  let y = 0;
+  const rects = heights.map((hgt) => {
+    if (hgt == null) return null;
+    const r = { top: y - scrollTop, bottom: y + hgt - scrollTop };
+    y += hgt;
+    return r;
+  });
+  let reads = 0;
+  return { rects, rectOf: (i) => { reads++; return rects[i]; }, reads: () => reads };
+}
+/** 標成遠方的、有顯示的元素都離可見範圍超過一個 view 高（看得到或預先畫的範圍裡一個都沒標） */
+function farIsSafe(rects, span, viewTop, view) {
+  rects.forEach((r, i) => {
+    if (!r || (i >= span.from && i < span.to)) return;
+    const gap = i < span.from ? viewTop - r.bottom : r.top - (viewTop + view);
+    assert.ok(gap >= view, `第 ${i} 個離可見範圍只有 ${gap}px 卻被標成遠方`);
+  });
+}
+
+test('farSpan_上下各超過一個捲動區高度的標成遠方_範圍裡的不標', () => {
+  const view = 400;
+  // 100 個 100px 的元素，捲到 3000：看得到 3000～3400，上方 2600 以上、下方 3800 以下算遠
+  const { rects, rectOf } = farLayout(Array(100).fill(100), 3000);
+  const span = L.farSpan(100, rectOf, 0, view);
+  assert.deepEqual(span, { from: 26, to: 38 });
+  farIsSafe(rects, span, 0, view);
+  // 捲動區不在視窗最上面（viewTop 是捲動區的上緣）
+  const moved = farLayout(Array(100).fill(100), 3000 - 250);
+  assert.deepEqual(L.farSpan(100, moved.rectOf, 250, view), { from: 26, to: 38 });
+});
+
+test('farSpan_在最上面與最底下_沒有元素_全部在範圍裡', () => {
+  const view = 400;
+  const top = farLayout(Array(50).fill(100), 0);
+  assert.deepEqual(L.farSpan(50, top.rectOf, 0, view), { from: 0, to: 8 });
+  const bottom = farLayout(Array(50).fill(100), 5000 - view);
+  assert.deepEqual(L.farSpan(50, bottom.rectOf, 0, view), { from: 42, to: 50 });
+  assert.deepEqual(L.farSpan(0, () => null, 0, view), { from: 0, to: 0 });
+  const few = farLayout([100, 100, 100], 0);
+  assert.deepEqual(L.farSpan(3, few.rectOf, 0, view), { from: 0, to: 3 });
+});
+
+test('farSpan_跨在邊界上的元素不標_很高的元素蓋住整個範圍也不標', () => {
+  const view = 400;
+  // 第 0 個的下緣剛好在上方一個高度的地方（2600）：算遠；第 1 個跨過去：不算
+  const a = farLayout([2600, 300, 100, 100, 100, 5000, 100], 2600 + 400);
+  const span = L.farSpan(7, a.rectOf, 0, view);
+  assert.equal(span.from, 1);
+  farIsSafe(a.rects, span, 0, view);
+  // 一個 10000px 的元素蓋住可見範圍
+  const tall = farLayout([100, 100, 10000, 100, 100], 5000);
+  const s2 = L.farSpan(5, tall.rectOf, 0, view);
+  assert.ok(s2.from <= 2 && s2.to > 2);
+  farIsSafe(tall.rects, s2, 0, view);
+});
+
+test('farSpan_不顯示的元素在哪裡都不會讓範圍裡的元素被標成遠方', () => {
+  const view = 400;
+  // 隨機的高度與不顯示的元素（收起的輪、/clear 之前的），捲到隨機的位置：標成遠方的一定真的遠
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (let k = 0; k < 400; k++) {
+    const n = 1 + Math.floor(rnd() * 120);
+    const heights = Array.from({ length: n }, () => (rnd() < 0.3 ? null : Math.floor(20 + rnd() * 600)));
+    const total = heights.reduce((a, b) => a + (b || 0), 0);
+    const scroll = Math.floor(rnd() * Math.max(1, total));
+    const viewTop = Math.floor(rnd() * 900);
+    const lay = farLayout(heights, scroll - viewTop);
+    const span = L.farSpan(n, lay.rectOf, viewTop, view);
+    assert.ok(span.from >= 0 && span.from <= span.to && span.to <= n);
+    farIsSafe(lay.rects, span, viewTop, view);
+    // 有顯示的元素裡，真的在範圍裡的一定在 [from, to)
+    lay.rects.forEach((r, i) => {
+      if (r && r.bottom - viewTop > -view && r.top - viewTop < 2 * view) assert.ok(i >= span.from && i < span.to, `第 ${i} 個在範圍裡`);
+    });
+  }
+  // 全部不顯示：一個都不標
+  assert.deepEqual(L.farSpan(30, () => null, 0, view), { from: 0, to: 0 });
+});
+
+test('farSpan_只讀對數個元素的位置', () => {
+  const lay = farLayout(Array(2000).fill(80), 80000);
+  L.farSpan(2000, lay.rectOf, 0, 400);
+  assert.ok(lay.reads() <= 2 * 12, `讀了 ${lay.reads()} 次`);
+});
+
+test('farItemsWanted_桌面版_不是照實際高度排版_項目夠多才標', () => {
+  const base = { findInPage: false, runway: false, count: L.FAR_ITEMS_MIN };
+  assert.equal(L.farItemsWanted(base), true);
+  assert.equal(L.farItemsWanted({ ...base, findInPage: true }), false); // 瀏覽器版：hidden 的內容 Ctrl+F 找不到
+  assert.equal(L.farItemsWanted({ ...base, runway: true }), false); // 觸控裝置：項目照實際高度排版
+  assert.equal(L.farItemsWanted({ ...base, count: L.FAR_ITEMS_MIN - 1 }), false);
+});

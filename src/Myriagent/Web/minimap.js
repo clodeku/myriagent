@@ -29,26 +29,35 @@ export class Minimap {
     this.dirty = true;
     this.last = 0;
     this.timer = 0;
+    this.frame = 0;
     this.sig = '';
   }
 
   destroy() {
     clearTimeout(this.timer);
     this.timer = 0;
+    if (this.frame) cancelAnimationFrame(this.frame);
+    this.frame = 0;
   }
 
-  /** 有變動：標成要重量，最多每 THROTTLE_MS 量一次 */
+  /**
+   * 有變動：標成要重量，最多每 THROTTLE_MS 量一次。計時器到了在下一格的開頭量（2026-12-05）：量要讀版面、逼瀏覽器先算好樣式，
+   * 在計時器的工作裡讀，整頁正在跑的動畫要多取樣一次（影格的開頭本來就要取樣）；量完的標記畫在同一格
+   */
   request() {
     this.dirty = true;
-    if (this.timer || !this.conv.visible) return;
-    this.timer = setTimeout(() => { this.timer = 0; if (this.dirty) this.measure(); }, Math.max(0, this.last + THROTTLE_MS - Date.now()));
+    if (this.timer || this.frame || !this.conv.visible) return;
+    this.timer = setTimeout(() => {
+      this.timer = 0;
+      if (this.dirty) this.frame = requestAnimationFrame(() => { this.frame = 0; if (this.dirty) this.measure(); });
+    }, Math.max(0, this.last + THROTTLE_MS - Date.now()));
   }
 
   /** ResizeObserver 的回呼（剛排完版）：要重量而且離上次夠久就在這裡量，讀幾何不用多排一次版 */
   onLayout() {
     this.dirty = true;
     if (!this.conv.visible) return;
-    if (Date.now() - this.last >= THROTTLE_MS) { clearTimeout(this.timer); this.timer = 0; this.measure(); }
+    if (Date.now() - this.last >= THROTTLE_MS) { clearTimeout(this.timer); this.timer = 0; if (this.frame) cancelAnimationFrame(this.frame); this.frame = 0; this.measure(); }
     else this.request();
   }
 

@@ -199,6 +199,10 @@
 /* 例外：載入對話的那一下（conversation.js 的 it-lazy，只有觸控的瀏覽器版）。剛建的項目先不排版畫面外的，第一個畫面不必等整批排版完
    ；畫好之後不在觸控捲動時逐批拿掉，往上滑之前項目已經是實際的高度 */
 .it.it-lazy { content-visibility: auto; }
+/* 離捲動區看得到的範圍超過一個捲動區高度的項目（conversation.js 的 updateFar、liverules.farSpan）：和 content-visibility: auto
+   畫面外的時候一樣不排版、不畫、照記得的高度佔位，但不必每一格畫面算一次在不在可見範圍（看得到的對話合計幾千個項目時省得多）。
+   只有桌面版會標（hidden 的內容「在網頁中尋找」找不到，WebView2 沒有這個功能）；鍵盤聚焦在裡面的照常（hidden 的內容不能聚焦） */
+.it.it-far:not(:focus-within) { content-visibility: hidden; }
 .it:first-child { margin-top: 0; }
 .it-step { margin-top: 10px; padding-left: 20px; contain-intrinsic-size: auto 30px; }
 .it-step + .it-step { margin-top: 0; }
