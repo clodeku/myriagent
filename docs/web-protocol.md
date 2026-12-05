@@ -1225,7 +1225,7 @@ app 結束（使用者結束、Windows 登出或重新開機）或當掉時還�
   "detail": "…",                        // 展開後的輸入（純文字）
   "output": "…",                        // Tool：工具輸出尾段（純文字）；Approval／PlanApproval：拒絕或「繼續規劃」時附給代理的說明（「你的說明：…」），已決定的卡片顯示在結果下方；〔熱更新〕產生這張卡的 CLI 程序重開後，卡片改為 Cancelled、output 為「CLI 已重新啟動，這張卡已失效；代理會視需要重新提出」（它對到的還沒核准的 Tool 卡：「CLI 已重新啟動，這個操作還沒有核准，沒有執行；代理會視需要重新提出」）
   "diff": [ { "t": "hunk", "s": "@@ -1,3 +1,4 @@" }, { "t": "del", "s": "舊的一行" }, { "t": "add", "s": "新的一行" }, { "t": "ctx", "s": "不變的一行" } ] | null,
-  "diffStats": { "add": 3, "del": 1 } | null,   // 整份差異的統計：diff 超過 800 行會截斷（最後一行 hunk「⋯ 還有 N 行未顯示（+A −D）」），統計仍含截掉的行
+  "diffStats": { "add": 3, "del": 1 } | null,   // 整份差異的統計：diff 超過 800 行會截斷（最後一行 hunk「⋯ 還有 N 行未顯示（+A −D）」），統計仍含截掉的行；超過 65,536 字的一行只留開頭、接「…（這一行共 N 字，只保留開頭 M 字）」（整行是 base64 這類權杖字元時開頭不留：「…（這一行共 N 字，太長沒有保留）」；以前存的在載入紀錄時截短）
   "filePath": "C:\\repo\\proj\\a.cs" | null,   // 讀寫的檔案（點了用 openPath／revealPath）
   "decision": "allow",                  // Approval：allow | allowSession | deny；Question：answered | skip；PlanApproval：acceptEdits | manual | keepPlanning
   "canAllowForSession": true,

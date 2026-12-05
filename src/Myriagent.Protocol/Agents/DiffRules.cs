@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Myriagent.Sync;
 
 namespace Myriagent.Agents;
 
@@ -7,12 +8,22 @@ namespace Myriagent.Agents;
 /// 編輯類工具的行差異（畫面上像 VS Code 那樣以紅綠逐行顯示）：
 /// Claude 的 Edit／MultiEdit 給的是 old_string／new_string，以最長共同子序列算行差異；Write 是整個新檔（全部新增）；
 /// Codex 的 fileChange：修改檔案帶 unified diff 文字，逐行分類；新增／刪除檔案只帶檔案原文，整段當新增／刪除。
-/// 結果只為顯示：太長截斷（截斷提示行記下截掉的新增／刪除行數，統計照樣算進去）、長段未變更的內容收合成一行。
+/// 結果只為顯示：太長截斷（截斷提示行記下截掉的新增／刪除行數，統計照樣算進去）、太長的一行只留開頭（<see cref="CapLine"/>）、
+/// 長段未變更的內容收合成一行。
 /// </summary>
 internal static partial class DiffRules
 {
     /// <summary>單一差異最多保留幾行（超過截斷並註明）</summary>
     public const int MaxLines = 800;
+
+    /// <summary>
+    /// 差異的一行最多幾個字（2026-12-05 擁有者決定，<see cref="CapLine"/>）：代理寫 .b64 這類檔時差異是一整行幾 MB 的 base64，
+    /// 存進 items.json、留在記憶體、送到網頁與同步都沒有用（一個對話有幾十張這種卡片時合計上百 MB）。說明也算在上限裡
+    /// </summary>
+    public const int MaxLineChars = 64 * 1024;
+
+    /// <summary>截短的一行後面接的說明最多幾個字（數字到十位數也放得下）：開頭只留 <see cref="MaxLineChars"/> 減掉它</summary>
+    private const int LongLineNoteReserve = 64;
 
     /// <summary>變更前後保留的未變更行數</summary>
     public const int ContextLines = 3;
@@ -256,12 +267,60 @@ internal static partial class DiffRules
     private static List<AgentDiffLine> Truncate(List<AgentDiffLine> lines)
     {
         if (lines.Count <= MaxLines)
-            return lines;
-        var result = lines.Take(MaxLines).ToList();
+            return CapLines(lines);
+        var result = CapLines(lines.Take(MaxLines).ToList());
         var (add, del) = Stats(lines.GetRange(MaxLines, lines.Count - MaxLines));
         var counts = add > 0 || del > 0 ? string.Create(CultureInfo.InvariantCulture, $"（+{add:N0} −{del:N0}）") : string.Empty;
         result.Add(new AgentDiffLine("hunk", string.Create(CultureInfo.InvariantCulture, $"⋯ 還有 {lines.Count - MaxLines:N0} 行未顯示{counts}")));
         return result;
+    }
+
+    /// <summary>
+    /// 超過 <see cref="MaxLineChars"/> 的一行只留開頭，後面接「…（這一行共 N 字，只保留開頭 M 字）」，連同說明不超過上限
+    /// （截過的再截一次不變）。切點前連續的權杖字元一併去掉（同同步的截斷，<see cref="CredentialLeakRules.SafeLength"/>：
+    /// 切點可能落在權杖中間，剩下的片段比對不到、上傳時遮蔽不了），所以整行都是這種字元（base64）時開頭一個字都不留。
+    /// 不切在代理字元的中間。沒超過回原本那一行（同一個物件）
+    /// </summary>
+    public static AgentDiffLine CapLine(AgentDiffLine line)
+    {
+        if (line?.S is not { Length: > MaxLineChars } text)
+            return line!;
+        var keep = MaxLineChars - LongLineNoteReserve;
+        if (char.IsHighSurrogate(text[keep - 1]))
+            keep--;
+        keep = CredentialLeakRules.SafeLength(text[..keep]);
+        if (keep > 0 && char.IsHighSurrogate(text[keep - 1]))
+            keep--;
+        var note = keep > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"…（這一行共 {text.Length:N0} 字，只保留開頭 {keep:N0} 字）")
+            : string.Create(CultureInfo.InvariantCulture, $"…（這一行共 {text.Length:N0} 字，太長沒有保留）");
+        return line with { S = text[..keep] + note };
+    }
+
+    /// <summary>有沒有超過 <see cref="MaxLineChars"/> 的行（載入以前存的紀錄時找要截短的，AgentHub.LongDiffLines.cs）</summary>
+    public static bool HasLongLine(IReadOnlyList<AgentDiffLine>? diff)
+    {
+        if (diff is null)
+            return false;
+        foreach (var line in diff)
+        {
+            if (line?.S is { Length: > MaxLineChars })
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>每一行照 <see cref="CapLine"/>（就地換掉超過的那幾行，回同一份清單）</summary>
+    public static List<AgentDiffLine> CapLines(List<AgentDiffLine> lines)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (lines[i]?.S is { Length: > MaxLineChars })
+                lines[i] = CapLine(lines[i]);
+        }
+
+        return lines;
     }
 
     private static int ParseCount(string value)

@@ -256,4 +256,81 @@ public class DiffRulesTests
         DiffRules.SplitLines("a\n\nb").Should().Equal("a", "", "b");
         DiffRules.SplitLines(null).Should().BeEmpty();
     }
+
+    [Fact]
+    public void CapLine_超過上限只留開頭_說明寫原本的字數_連同說明不超過上限()
+    {
+        var capped = DiffRules.CapLine(new AgentDiffLine("add", new string('中', 100_000)));
+
+        capped.T.Should().Be("add");
+        capped.S.Should().Be(new string('中', 65_472) + "…（這一行共 100,000 字，只保留開頭 65,472 字）");
+        capped.S.Length.Should().BeLessThanOrEqualTo(DiffRules.MaxLineChars);
+    }
+
+    [Fact]
+    public void CapLine_整行都是base64_開頭一個字都不留()
+    {
+        var capped = DiffRules.CapLine(new AgentDiffLine("add", new string('A', 300_000) + "=="));
+
+        capped.S.Should().Be("…（這一行共 300,002 字，太長沒有保留）", "整行都是權杖字元：留下的開頭可能是半截的權杖，上傳時比對不到、遮蔽不了");
+    }
+
+    [Fact]
+    public void CapLine_切點落在權杖中間_切點前的權杖字元一併去掉()
+    {
+        var text = new string('中', 65_450) + "ghp_" + new string('a', 36) + new string('中', 50_000);
+
+        var capped = DiffRules.CapLine(new AgentDiffLine("ctx", text));
+
+        capped.S.Should().Be(new string('中', 65_450) + "…（這一行共 115,490 字，只保留開頭 65,450 字）");
+    }
+
+    [Fact]
+    public void CapLine_不切在代理字元的中間()
+    {
+        // 代理字元對從索引 1 開始：切點 65,472 落在一對的中間
+        var text = "(" + string.Concat(Enumerable.Repeat(char.ConvertFromUtf32(0x1F600), 50_000));
+
+        var capped = DiffRules.CapLine(new AgentDiffLine("add", text));
+
+        var head = capped.S[..capped.S.IndexOf('…')];
+        head.Length.Should().Be(65_471);
+        char.IsLowSurrogate(head[^1]).Should().BeTrue();
+        new System.Text.UTF8Encoding(false, true).Invoking(e => e.GetBytes(capped.S)).Should().NotThrow("沒有落單的代理字元");
+    }
+
+    [Fact]
+    public void CapLine_沒超過的回同一個物件_截過的再截一次不變()
+    {
+        var atLimit = new AgentDiffLine("add", new string('x', DiffRules.MaxLineChars));
+        DiffRules.CapLine(atLimit).Should().BeSameAs(atLimit, "剛好在上限的不截");
+
+        var kept = DiffRules.CapLine(new AgentDiffLine("add", new string('中', 200_000)));
+        DiffRules.CapLine(kept).Should().BeSameAs(kept);
+        var dropped = DiffRules.CapLine(new AgentDiffLine("add", new string('A', 200_000)));
+        DiffRules.CapLine(dropped).Should().BeSameAs(dropped);
+    }
+
+    [Fact]
+    public void FromNewFile與FromUnified_太長的一行截短_其他行與統計照舊()
+    {
+        var huge = new string('中', 70_000);
+
+        var created = DiffRules.FromNewFile(Lines("first", huge, "last"));
+        Show(created).Should().Equal("add:first", "add:" + new string('中', 65_472) + "…（這一行共 70,000 字，只保留開頭 65,472 字）", "add:last");
+        DiffRules.Stats(created).Should().Be((3, 0));
+
+        var patched = DiffRules.FromUnified(Lines("@@ -1,1 +1,1 @@", "-" + huge, "+short"));
+        patched.Select(l => l.T).Should().Equal("hunk", "del", "add");
+        patched.Max(l => l.S.Length).Should().BeLessThanOrEqualTo(DiffRules.MaxLineChars);
+        patched[^1].S.Should().Be("short");
+    }
+
+    [Fact]
+    public void HasLongLine_只看有沒有超過上限的行()
+    {
+        DiffRules.HasLongLine(null).Should().BeFalse();
+        DiffRules.HasLongLine([new AgentDiffLine("add", new string('x', DiffRules.MaxLineChars))]).Should().BeFalse();
+        DiffRules.HasLongLine([new AgentDiffLine("ctx", "a"), new AgentDiffLine("add", new string('x', DiffRules.MaxLineChars + 1))]).Should().BeTrue();
+    }
 }
