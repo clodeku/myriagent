@@ -1218,6 +1218,22 @@ export async function runFx(ctx, vp) {
   await until(() => page.evaluate((s) => !document.querySelector(s).hidden, SEL), 1500, 10);
   check('fxTabIn', !!tabIn && tabIn.fresh && tabIn.others === 1, tabIn);
 
+  // 看不到的對話（背景分頁）收到 activity 只記下數字、不點燈（網路燈是整台電腦的，以前每則都替每個開著的對話點燈、排熄燈的計時器）；
+  // 看得到的照常亮。切過去時說明補上量到的速率，還在亮的時間內的燈照樣亮（減少動態時亮 900 ms，切換來得及）
+  const hidSel = `.conv[data-conv="${tabConv.id}"]`;
+  const ledsAt = (sel) => page.evaluate((x) => Object.fromEntries(Array.from(document.querySelectorAll(x + ' .ci-led')).map((l) => [l.dataset.led, { on: l.classList.contains('on'), title: l.title }])), sel);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await sendNow(page, [{ type: 'activity', ms: 250, conversations: [{ id: tabConv.id, data: 5_000, disk: 0 }], net: { rx: 4_096, tx: 1_024 } }]);
+  const hidLeds = await ledsAt(hidSel);
+  const shownLeds = await ledsAt(SEL);
+  await page.click(`.tab[data-key="${tabConv.id}"]`);
+  const woke = await until(async () => { const x = await ledsAt(hidSel); return x.data && x.data.on ? x : null; }, 800, 10);
+  await page.click(`.tab[data-key="${C}"]`);
+  await until(() => page.evaluate((x) => !document.querySelector(x).hidden, SEL), 1500, 10);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  check('fxActivityLedsHidden', !!hidLeds.data && !hidLeds.data.on && !hidLeds.net.on && shownLeds.net.on && !shownLeds.data.on
+    && !!woke && woke.net.on && /19\.5 KB\/s/.test(woke.data.title) && /↓ 16\.0 KB\/s/.test(woke.net.title), { hidLeds, shownLeds, woke });
+
   // ───── 第四批（主要 app）：過載重試的倒數、背景程式晶片、Ultracode、程式碼框行號 ─────
   // 過載重試：「60 秒後自動重試」提示下方有倒數條（Web Animations 在縮）；提早開始執行＝取消（倒數條收掉、不閃），快到時間才開始＝重試開始了（框閃一下綠）
   const retryNote = (id, ago) => item(id, { kind: 'Notice', noticeKind: 'overloadRetry', time: Date.now() - ago,

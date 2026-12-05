@@ -1,7 +1,7 @@
 // 執行列（宿主的 launchStatus／launchLog；只有桌面這台的對話）：工作資料夾是視窗程式專案時，標題列第二行（git 晶片後面）的
 // 建置並執行、暫停／繼續、停止、重新建置並執行，選目標的晶片、執行模式（Debug／Release）的晶片、狀態與「輸出」鈕；輸出面板另外掛在輸入區上方（outEl）。
 // 規則在 launchrules.js，文字一律 textContent
-import { h, copyToClipboard, replayClass } from './util.js';
+import { h, copyToClipboard, replayClass, setHidden } from './util.js';
 import { icon } from './icons.js';
 import { post } from './store.js';
 import { openMenu, toast, spinner, hasLayer } from './ui.js';
@@ -147,15 +147,15 @@ export class LaunchBar {
     this.tick(Date.now());
   }
 
-  /** 每秒（只在可見時）：狀態的經過時間 */
+  /** 每秒（只在可見時）：狀態的經過時間。值沒變不寫（hidden、data-* 每寫一次 Chrome 都要重算那個元素的樣式，util.setHidden） */
   tick(now) {
     if (!this.launch) return;
     const v = statusView(this.launch, now);
-    this.statusEl.dataset.tone = v.tone;
-    this.statusSpin.hidden = !v.spin;
+    if (this.statusEl.dataset.tone !== v.tone) this.statusEl.dataset.tone = v.tone;
+    setHidden(this.statusSpin, !v.spin);
     if (this.statusText.textContent !== v.text) this.statusText.textContent = v.text;
     if (this.statusEl.title !== v.title) this.statusEl.title = v.title;
-    this.statusEl.hidden = !v.text;
+    setHidden(this.statusEl, !v.text);
   }
 
   // ───── 按鈕與快捷鍵 ─────

@@ -298,6 +298,7 @@ export class Composer {
     this.cpuScale = 0;
     this.cpuShown = false;
     this.cpuDrawAt = 0;
+    this.cpuMissed = false; // 看不到的期間有沒畫的一格（wakeActivity 補畫）
     // 語音訊息（voicemsg.js）：錄音交給對話所在的電腦，在那台轉成逐字稿、連錄音檔交給代理（代理先用文字複誦再照做）；
     // 手機與平板的瀏覽器版改用系統的語音辨識，說的話直接打進輸入框
     this.voice = createVoiceMessage(this);
@@ -816,26 +817,49 @@ export class Composer {
     for (const k of ['data', 'net', 'disk']) this.leds[k].title = ledTitle(k, this.ledLast[k] || null, Date.now());
   }
 
-  /** 宿主的 activity（AgentHub.Activity.cs）：這個對話的資料流與硬碟、整台電腦的網路，有動靜的燈亮一下（activityrules.ledPulse） */
+  /**
+   * 宿主的 activity（AgentHub.Activity.cs）：這個對話的資料流與硬碟、整台電腦的網路，有動靜的燈亮一下（activityrules.ledPulse）。
+   * 看不到的對話（背景分頁、停放中）只記下數字、不動畫面：網路燈是整台電腦的，以前每則 activity（每秒 2～4 則）都替每個開著的對話
+   * 點燈、排熄燈的計時器、改說明。切回來時 wakeActivity 照記下的補上（還在亮的時間內的燈照樣亮、說明是最新的）
+   */
   applyActivity(message) {
     if (isHub || this.isReplica()) return;
     const pulse = ledPulse(message, this.conv.id);
-    const hold = calmMotion() ? LED_HOLD_CALM_MS : LED_HOLD_MS;
     const now = Date.now();
+    const seen = this.conv.visible;
     for (const k of ['data', 'net', 'disk']) {
       const p = pulse[k];
       if (!p.on) continue;
       this.ledLast[k] = { rate: p.rate, rx: p.rx, tx: p.tx, at: now };
-      const led = this.leds[k];
-      led.classList.add('on');
-      clearTimeout(led._off);
-      led._off = setTimeout(() => led.classList.remove('on'), hold);
-      led.title = ledTitle(k, this.ledLast[k], now);
+      if (seen) this.lightLed(k, now);
     }
     const mem = memOf(message, this.conv.id);
     if (mem !== null) this.cpuMem = mem;
     const cpu = cpuOf(message, this.conv.id);
     if (cpu !== null) this.addCpu(cpu, now, message.ms);
+  }
+
+  /** 燈亮到 ledLast 那一次之後 hold 毫秒（減少動態時亮久一點） */
+  lightLed(k, now) {
+    const last = this.ledLast[k];
+    const left = (calmMotion() ? LED_HOLD_CALM_MS : LED_HOLD_MS) - (now - last.at);
+    const led = this.leds[k];
+    clearTimeout(led._off);
+    if (left <= 0) { led.classList.remove('on'); return; }
+    led.classList.add('on');
+    led._off = setTimeout(() => led.classList.remove('on'), left);
+    led.title = ledTitle(k, last, now);
+  }
+
+  /** 對話切回看得到（ConvView.show）：看不到的期間只記下的燈號、CPU 波形補上 */
+  wakeActivity() {
+    if (isHub || this.isReplica()) return;
+    const now = Date.now();
+    for (const k of ['data', 'net', 'disk']) {
+      if (this.ledLast[k]) this.lightLed(k, now);
+      this.leds[k].title = ledTitle(k, this.ledLast[k] || null, now);
+    }
+    if (this.cpuShown && this.cpuMissed) this.drawCpu(now, true, 0, true);
   }
 
   /** 記一格 CPU 並重畫；太久沒有新的一格（這一輪結束、背景工作也沒了）就收起來 */
@@ -864,8 +888,11 @@ export class Composer {
    * 顏色沿著時間依每一格的負載；最左邊淡出。只在收到一格時畫（執行中每秒 4 次），兩格之間的平移交給合成器（canvas 的 transform 動畫，
    * 從目前的位置接著移，cpuSlideFrom）；視窗沒有焦點或要求減少動態時不平移、最多每秒畫一次。右邊寫最新的百分比，顏色同那一格
    */
-  drawCpu(now, force, ms) {
-    const slow = document.documentElement.dataset.window === 'inactive' || calmMotion();
+  drawCpu(now, force, ms, still = false) {
+    // 看不到的對話不畫（宿主剛換分頁時可能還送了一格）：canvas 沒有版面，平移的動畫合成器接不了、要主執行緒每一格推進；切回來時 wakeActivity 補畫
+    if (!this.conv.visible) { this.cpuMissed = true; return; }
+    this.cpuMissed = false;
+    const slow = still || document.documentElement.dataset.window === 'inactive' || calmMotion();
     if (!force && slow && now - this.cpuDrawAt < CPU_SLOW_DRAW_MS) return;
     this.cpuDrawAt = now;
     const light = document.documentElement.dataset.theme === 'light';

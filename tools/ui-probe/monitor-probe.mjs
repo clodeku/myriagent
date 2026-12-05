@@ -356,6 +356,23 @@ export async function runMonitor(ctx, vp) {
   });
   check('monitorStandalone', soloView.cards === 1 && !soloView.lat && !soloView.rtt && soloView.two && soloView.gauges === 2 && soloView.fills
     && soloView.foot === '' && !/配對|延遲/.test(soloView.text), soloView);
+  // 藏起來的延遲走勢不補間（monitor.js 的 drawChart）：沒有版面的元素上的動畫合成器接不了，要主執行緒每一格推進——
+  // 一筆接一筆，主執行緒就一直每秒 60 格。看得到的網路走勢照樣滑動（不是因為根本沒有補間才通過）
+  const hiddenTween = await solo.page.evaluate(async () => {
+    let hidden = 0, shown = 0;
+    const t0 = performance.now();
+    while (performance.now() - t0 < 2600) {
+      for (const ch of document.querySelectorAll('#monitor .mon-chart')) {
+        const n = ch.querySelectorAll('.mon-slide, .mon-headpos');
+        let k = 0;
+        for (const e of n) k += e.getAnimations().filter((a) => a.playState === 'running').length;
+        if (ch.hidden) hidden += k; else shown += k;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { hidden, shown, hiddenCharts: document.querySelectorAll('#monitor .mon-chart[hidden]').length };
+  });
+  check('monitorHiddenChartStill', hiddenTween.hiddenCharts === 1 && hiddenTween.hidden === 0 && hiddenTween.shown > 0, hiddenTween);
   check('monitorNoOverflowStandalone', (await overflowOf(solo.page)).length === 0, await overflowOf(solo.page));
   await shot(solo.page, 'monitor-standalone-1100');
   clearInterval(solo.host.statsTimer);

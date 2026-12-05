@@ -322,7 +322,9 @@
 .ci-leds { display: inline-flex; align-items: center; gap: 9px; }
 .ci-led { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; letter-spacing: .06em; color: var(--text-3); cursor: default; }
 .ci-led[hidden] { display: none; }
-.ci-led > i { width: 6px; height: 6px; flex: none; border-radius: 1px; background: var(--hud-line); }
+/* 暗著的燈也帶同樣大小、透明的光暈：光暈會改變繪製的範圍，亮一下就多一個光暈、暗了又拿掉，每次亮暗 Chrome 都要整頁重新分配合成圖層
+   （PaintArtifactCompositor::Update；網路燈是整台電腦的、每個對話一起閃）。範圍不變時只重畫那幾個點，看起來一樣 */
+.ci-led > i { width: 6px; height: 6px; flex: none; border-radius: 1px; background: var(--hud-line); box-shadow: 0 0 6px transparent; }
 .ci-led.on { color: var(--text-2); }
 .ci-led.on > i { background: var(--led); box-shadow: 0 0 6px color-mix(in srgb, var(--led) var(--fx-glow), transparent); }
 .ci-led[data-led="run"] { --led: var(--green); }

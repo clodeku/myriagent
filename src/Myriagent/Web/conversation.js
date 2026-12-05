@@ -682,6 +682,7 @@ export class ConvView {
     else if (!parked && this.savedTop !== null) this.scroller.scrollTop = this.savedTop;
     this.minimap.request();
     this.tick(Date.now());
+    this.composer.wakeActivity(); // 看不到的期間只記下的燈號與 CPU 波形
     this.scheduleLazy(); // 在背景載入的分頁：切過來才把先不排版的項目換回實際高度
     this.requestOlderPump(); // 觸控裝置：看不到的期間沒放進 DOM 的較早項目接著放
     this.armLoadWatch();
@@ -1861,7 +1862,7 @@ export class ConvView {
   renderRestartWait(now) {
     const text = this.restartCur ? restartWaitText(this.restartCur, now) : '';
     if (this.restartWait.textContent !== text) this.restartWait.textContent = text;
-    this.restartWait.hidden = !text;
+    setHidden(this.restartWait, !text); // 每秒都會到這裡：值沒變不寫
   }
 
   /** 「立即套用」：說明會中斷什麼、確認後送 cliApplyNow {conversationId}（確認框開著時狀態變得不能套用就不送） */

@@ -54,10 +54,11 @@ const setAttr = (el, k, v) => { if (el.getAttribute(k) !== v) el.setAttribute(k,
 const setStyle = (el, k, v) => { if (el.style.getPropertyValue(k) !== v) el.style.setProperty(k, v); };
 /** 分格長條的填色（monitor.css 的 .mon-seg-fill）：以 transform 從左邊縮放到百分比，不改 width（不重排版面，轉場交給合成器） */
 /**
- * 能不能播補間：沒有要求減少動態、沒有關掉動態效果、頁面看得到（看不到時動畫不走，回來會一次跳完）、視窗有焦點
- * （沒有焦點時只留狀態指示——同 fx.css 的 inactive 區段：補間雖然交給合成器，每一段還是多幾個合成圖層）。不能補間時和以前一樣每筆直接換
+ * 能不能播補間：面板顯示著、沒有要求減少動態、沒有關掉動態效果、頁面看得到（看不到時動畫不走，回來會一次跳完）、視窗有焦點
+ * （沒有焦點時只留狀態指示——同 fx.css 的 inactive 區段：補間雖然交給合成器，每一段還是多幾個合成圖層）。不能補間時和以前一樣每筆直接換。
+ * 面板藏起來、停放（換到儀表板）時別台的資料照樣進來重畫：那時的元素沒有版面，補間合成器接不了、要主執行緒每一格推進
  */
-const canTween = () => !calmMotion() && document.visibilityState === 'visible' && document.documentElement.dataset.window !== 'inactive';
+const canTween = () => shown && !calmMotion() && document.visibilityState === 'visible' && document.documentElement.dataset.window !== 'inactive';
 // 捲出面板的卡片不補間（seen 記在卡片元素上；還沒量到的當成看得到）
 let seenObs = null;
 function watchSeen(el) {
@@ -273,6 +274,8 @@ function updateCard(c, row, now, redrawCharts) {
   updateHardware(c, s);
   updateDisks(c, s.disks);
 
+  // 從來沒有延遲（未配對的這台、一直沒連上）：不畫空的延遲走勢；單機版一律不畫。要在重畫之前決定：藏起來的圖不補間（drawChart）
+  if (c.rtt) setHidden(c.rtt.el, solo || (s.rttMs === null && !points.some((p) => p.rtt !== null && p.rtt !== undefined)));
   // 走勢圖：只在這台有新樣本時重畫（同一份資料會隨別台的更新重送）；第一次畫（或隔了一段沒資料）不滑動
   if (redrawCharts || c.charted !== true) {
     const slide = redrawCharts && c.charted === true ? gap : 0;
@@ -284,8 +287,6 @@ function updateCard(c, row, now, redrawCharts) {
   setText(c.net.legend.tx, R.fmtRate(s.netTx));
   refreshHover(c.net, now);
   if (c.rtt) {
-    // 從來沒有延遲（未配對的這台、一直沒連上）：不畫空的延遲走勢；單機版一律不畫
-    setHidden(c.rtt.el, solo || (s.rttMs === null && !points.some((p) => p.rtt !== null && p.rtt !== undefined)));
     setText(c.rtt.legend.rtt, s.rttMs === null ? R.latencyLevel(null, row.self && !row.paired).text : R.fmtRtt(s.rttMs) + ' ms');
     refreshHover(c.rtt, now);
   }
@@ -563,7 +564,9 @@ function drawChart(ch, points, keys, floor, fmt, nice, slideMs = 0) {
   const last = win.length ? win[win.length - 1] : null;
   ch.map = last ? { t1: last.t, span: R.spanOf(win) } : null;
   const now = performance.now();
-  const tween = slideMs > 0 && prevMax === ch.max && canTween();
+  // 藏起來的圖（單機版、沒有延遲的延遲走勢）不補間：沒有版面的元素上的動畫合成器接不了（compositeFailed 131104），
+  // 改由主執行緒每一格推進——一筆接一筆、補間又比取樣間隔長，主執行緒就一直每秒 60 格
+  const tween = slideMs > 0 && prevMax === ch.max && !ch.el.hidden && canTween();
   for (const k of keys) {
     const p = R.sparkPaths(points, k, CW, ch.height, ch.max, R.SLIDE_LEAD_MS);
     setAttr(ch.paths[k].line, 'd', p.line);
