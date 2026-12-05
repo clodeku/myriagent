@@ -1632,6 +1632,9 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
                 turnUuidStarted = true;
                 // 插入的那則被讀到了：畫面上「已插入這一輪」的那一行收掉
                 steerRead = pendingSteer?.Uuid == turnUuid ? turnUuid : null;
+                // 讀走了就取消不了（CancelSteerAsync 只在開始之前試）：還原點不留，不然它一直擋著放開程序（DetachBlocker 的 steer）
+                if (steerRead != null)
+                    pendingSteer = null;
                 // 排隊時按了停止：中斷停的是前面那一輪（CLI 回 still_queued），接著開始的這則要再停一次
                 reinterrupt = running && interruptRequested && interruptSent && payloadSent;
                 generation = turnGeneration;
@@ -2180,6 +2183,8 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
         turnAccepted = false;
         awaitingQueuedTurn = false;
         pendingRequests.Clear();
+        // 取消插入只在執行中做：這一輪結束了還原點就沒用了（留著的話一直以 steer 擋著放開程序，2026-12-05 實機擋住 app 更新）
+        pendingSteer = null;
         return final;
     }
 

@@ -224,6 +224,30 @@ public sealed class ClaudeSessionTurnDetachTests : ClaudeSessionFakeCliTestsBase
         (await other.AttachProcessAsync(broken, Settings("h2turn", started: true) with { ProcessHost = host })).Should().BeFalse("一輪中的狀態沒有檢查點：接不回去");
     }
 
+    /// <summary>
+    /// 2026-12-05 實機：插入過訊息的對話，這一輪早就結束了還一直以 steer 擋著 app 更新——取消插入用的還原點只有取消與換程序時才清掉。
+    /// 插入的那則被 CLI 讀走（之後取消不了）、這一輪結束時都要清掉
+    /// </summary>
+    [Theory]
+    [InlineData("steermerge", "working", "merged:補充")]
+    [InlineData("steernext", "counting", "next:補充")]
+    public async Task 插入過訊息的這一輪結束之後_放得開_不再以插入擋住app更新(string scenario, string before, string after)
+    {
+        using var host = NewHost();
+        using var session = new ClaudeAgentSession();
+        using var log = new EventLog(session);
+        await session.SendAsync(Input("開始"), Settings(scenario) with { ProcessHost = host });
+        await log.UntilAsync(e => e is AgentTextCompletedEvent t && t.Text == before);
+
+        (await session.SteerAsync(Input("補充"))).Should().BeTrue();
+        var events = await log.UntilAsync(e => e is AgentTurnCompletedEvent);
+
+        events.OfType<AgentTextCompletedEvent>().Select(e => e.Text).Should().Contain(after);
+        session.IsRunning.Should().BeFalse();
+        await WaitDetachableAsync(session);
+        session.DetachBlocker.Should().BeNull("插入的那則已經做完：沒有東西要還原，不然這個對話會一直擋著 app 更新");
+    }
+
     public new void Dispose()
     {
         base.Dispose();
