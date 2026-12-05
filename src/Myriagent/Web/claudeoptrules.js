@@ -137,6 +137,29 @@ export function canReadSteerNow(steered, header) {
   return !!(steered && steered.id && header && header.running === true && header.canBackground === true);
 }
 
+/**
+ * Claude 帳戶要先回答 Anthropic 更新的使用條款（Header.claudeTerms：{account, action, url}；CLI 2.1.337 起拒絕啟動）→ 輸入框上方那一行；
+ * action 是 terminal 給「開終端機處理」（claudeTermsTerminal），web 而且有 https 網址給「到 claude.ai 同意」（openLink）；不認得的回 null
+ */
+export function claudeTermsView(ct) {
+  if (!ct || typeof ct !== 'object') return null;
+  const account = typeof ct.account === 'string' && ct.account ? '「' + ct.account + '」' : '這個帳戶';
+  const text = account + '要先回答 Anthropic 更新的使用條款，Claude 才能開始';
+  if (ct.action === 'terminal') {
+    return {
+      text, button: '開終端機處理', cmd: 'claudeTermsTerminal', href: null,
+      title: '會開一個終端機視窗執行這個帳戶的 claude：在裡面看完條款並回答，關掉視窗後再送一次訊息。',
+    };
+  }
+  if (ct.action === 'web' && typeof ct.url === 'string' && /^https:\/\//i.test(ct.url)) {
+    return {
+      text, button: '到 claude.ai 同意', cmd: 'openLink', href: ct.url,
+      title: '在瀏覽器開 ' + ct.url + '：網頁登入的要是同一個帳戶，同意之後再送一次訊息。',
+    };
+  }
+  return null;
+}
+
 /** 安全機制把對話換到別的模型（Header.modelSwitch：{from, to}）→ 輸入框上方那一行；沒有回 null */
 export function modelSwitchView(ms) {
   if (!ms || typeof ms !== 'object' || typeof ms.to !== 'string' || !ms.to) return null;

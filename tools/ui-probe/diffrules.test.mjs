@@ -106,3 +106,15 @@ test('diffrules.js 沒有 import、不碰 DOM；syntax.js 的差異上色只放 
   const syn = readFileSync(path.join(webDir, 'syntax.js'), 'utf8');
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(syn));
 });
+
+test('上色的檔名：有路徑用路徑；指令卡只有一個檔案時用它（拿掉括號附註）、好幾個不上色；其他用標題', () => {
+  assert.equal(D.diffLangName({ toolKind: 'edit', filePath: 'C:/a/b.cs', title: 'x.py' }), 'C:/a/b.cs');
+  assert.equal(D.diffLangName({ toolKind: 'edit', title: 'src/x.py' }), 'src/x.py');
+  const one = [L('hunk', 'C:\repo\a.py'), L('hunk', '@@ -1,1 +1,1 @@'), L('del', 'a'), L('add', 'b')];
+  assert.equal(D.diffLangName({ toolKind: 'bash', title: 'python fix.cs', diff: one }), 'C:\repo\a.py', '指令的標題不算');
+  assert.equal(D.diffLangName({ toolKind: 'bash', title: 'x', diff: [L('hunk', 'C:\a.md（內容沒有顯示）')] }), 'C:\a.md');
+  const two = [...one, L('hunk', 'C:\repo\b.js'), L('hunk', '⋯ 另外還改了 3 個檔案')];
+  assert.equal(D.diffLangName({ toolKind: 'bash', title: 'sed -i x a.py', diff: two }), '', '好幾個檔案不猜語言');
+  assert.equal(D.diffLangName({ toolKind: 'bash', title: 'npm run build.js' }), '');
+  assert.equal(D.diffLangName(null), '');
+});

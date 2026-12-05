@@ -167,3 +167,15 @@ export function diffSegments(lines, tokenize) {
     return r ? applyRanges(pieces, r) : pieces.map(([type, t]) => [type, t, false]);
   });
 }
+
+/**
+ * 差異要照哪個檔名的副檔名上色（items.js 的 renderDiff 第二個參數）：有檔案路徑用它；指令的卡片（Bash 指令改了哪些檔案，
+ * 標題是指令本身，拿它猜語言會猜錯）只有一個檔案時用那個檔案的標題行，好幾個檔案就不上色；其他照舊用標題
+ */
+export function diffLangName(item) {
+  if (!item) return '';
+  if (item.filePath) return item.filePath;
+  if (item.toolKind !== 'bash') return item.title || '';
+  const heads = (item.diff || []).filter((l) => l && l.t === 'hunk' && typeof l.s === 'string' && !l.s.startsWith('@@') && !l.s.startsWith('⋯'));
+  return heads.length === 1 ? heads[0].s.replace(/（[^（）]*）$/, '') : '';
+}

@@ -48,13 +48,17 @@ internal sealed record AgentToolStartedEvent(
 
 internal sealed record AgentToolOutputEvent(string ToolId, string Delta) : AgentEvent;
 
-/// <summary>工具結束；MediaPaths＝工具產出、要顯示在畫面上的圖片／影片；ArtifactMarkdown＝完成後更新的 Markdown 產物全文</summary>
+/// <summary>
+/// 工具結束；MediaPaths＝工具產出、要顯示在畫面上的圖片／影片；ArtifactMarkdown＝完成後更新的 Markdown 產物全文；
+/// Diff＝工具結束才知道的檔案差異（Claude 的 Bash 指令改了哪些檔案，ClaudeStreamRules.BashEditDiffOf），卡片原本沒有差異時才填
+/// </summary>
 internal sealed record AgentToolCompletedEvent(
     string ToolId,
     AgentItemStatus Status,
     string? Output,
     IReadOnlyList<string> MediaPaths,
-    string? ArtifactMarkdown = null) : AgentEvent;
+    string? ArtifactMarkdown = null,
+    IReadOnlyList<AgentDiffLine>? Diff = null) : AgentEvent;
 
 /// <param name="Source">不是代理自己問的、畫在卡片標頭的來源（MCP 伺服器的 elicitation：「MCP：伺服器名稱」）；null＝代理問的</param>
 internal sealed record AgentQuestionEvent(
@@ -119,6 +123,12 @@ internal sealed record AgentTurnCompletedEvent(AgentTurnOutcome Outcome, string?
     /// 中樞等一下自動重試（OverloadRetryRules）。只有 Outcome 是 Failed 時才不是 None
     /// </summary>
     public AgentServerBusy ServerBusy { get; init; }
+
+    /// <summary>
+    /// CLI 拒絕開始的原因（Claude 的 startup_failure_reason，ClaudeStartupFailureRules；2.1.337 起 app 一律請 CLI 送這一則）：
+    /// 會話只在 resume_target_not_found（或沒有原因的舊版 CLI）時改開新對話接手，使用條款之類的拒絕照常失敗，不丟掉原本的 CLI 對話。其他代理一律 null
+    /// </summary>
+    public string? StartupFailure { get; init; }
 }
 
 /// <summary>一輪失敗的原因是不是可自動重試的 API 暫時無法服務或網路瞬斷、是哪一種（中樞依種類決定等待時間、提示說法與連續自動重試上限，OverloadRetryRules）</summary>
@@ -185,6 +195,12 @@ internal sealed record AgentQuotaExhaustedEvent(AgentProvider Provider, DateTime
 internal sealed record AgentLoginLostEvent(AgentProvider Provider, bool TimeLimit) : AgentEvent;
 
 internal sealed record AgentNoticeEvent(string Message, bool IsError) : AgentEvent;
+
+/// <summary>
+/// Claude 拒絕啟動：這個帳戶還沒回答 Anthropic 更新的使用條款（startup_failure_reason consumer_terms_*，ClaudeStartupFailureRules）。
+/// 中樞在輸入框上方常駐一行：Terminal＝「開終端機處理」（以這個帳戶的設定資料夾開 claude），Web＝到 Url 同意
+/// </summary>
+internal sealed record AgentTermsRequiredEvent(ClaudeTermsAction Action, string? Url) : AgentEvent;
 
 /// <summary>
 /// 代理主動要通知使用者（Claude 的 PushNotification 工具，主對話或子代理）：CLI 在 app 的程序裡只會推到開著 Remote Control 的手機，

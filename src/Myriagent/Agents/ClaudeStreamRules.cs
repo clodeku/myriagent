@@ -228,6 +228,27 @@ internal static partial class ClaudeStreamRules
     /// <summary>沒人看：一秒一行</summary>
     public const string StreamHoldUnwatchedMs = "1000";
 
+    /// <summary>
+    /// 已知原因的啟動失敗一律寫成結構化的 result（startup_failure_reason；2.1.337 起有 consumer_terms_* 等）：沒設時有些原因只寫 stderr
+    /// （resume_target_not_found 等幾種本來就寫）。實測見 protocol-notes「Claude：Bash 改了哪些檔案、啟動失敗的原因…（2.1.337）」
+    /// </summary>
+    public const string StartupFailureResultsVariable = "CLAUDE_CODE_STARTUP_FAILURE_RESULTS";
+
+    /// <summary>
+    /// 2.1.337 起自動模式「沒辦法檢查」的動作（permission_denials[].auto_mode_unchecked）會讓原本成功的一輪變成 is_error＋errors 尾端一句說明；
+    /// 設了這個 CLI 就不改，app 自己照 permission_denials 列出沒執行的動作（<see cref="AutoModeUncheckedNotice"/>）
+    /// </summary>
+    public const string DisableUncheckedActionsErrorVariable = "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR";
+
+    /// <summary>
+    /// 背景指令的預設時限（毫秒；2.1.336 起）：CLI 取「預設 30 分鐘」與這個值較大的一個，上限是 CLI 的背景上限 2 小時
+    /// （到了時限 CLI 停掉指令並通知代理；11/20～12/05 有 12 次等下載、部署、回填跑完的背景指令在 30 分鐘被停掉）
+    /// </summary>
+    public const string BackgroundTimeoutVariable = "BASH_DEFAULT_BACKGROUND_TIMEOUT_MS";
+
+    /// <summary>背景指令的預設時限：2 小時（CLI 的上限）</summary>
+    public const string BackgroundTimeoutMs = "7200000";
+
     /// <summary>推理強度的環境變數：CLI 以它蓋過 --effort 與 apply_flag_settings 的 effortLevel（實測 2.1.310：回 success 但強度不變）</summary>
     public const string EffortLevelVariable = "CLAUDE_CODE_EFFORT_LEVEL";
 
@@ -878,6 +899,12 @@ internal static partial class ClaudeStreamRules
             // 沒人看的對話以 set_has_subscribers 改成第二個值（BuildSetWatchedRequest）；舊版不認得就照舊
             [StreamHoldVariable] = StreamHoldMs,
             [StreamHoldUnwatchedVariable] = StreamHoldUnwatchedMs,
+            // 啟動失敗一律有結構化的原因（使用條款要先回答等，ClaudeStartupFailureRules）
+            [StartupFailureResultsVariable] = "1",
+            // 自動模式沒辦法檢查的動作不把整輪標成錯誤（app 自己列出來，AutoModeUncheckedNotice）
+            [DisableUncheckedActionsErrorVariable] = "1",
+            // 背景指令到 2 小時才被停掉（使用者在 settings.json 的 env 另外設的，CLI 以那個為準）
+            [BackgroundTimeoutVariable] = BackgroundTimeoutMs,
         };
         if (EffortEnvironmentValue(effort) is { } level)
             env[EffortLevelVariable] = level;
@@ -1665,6 +1692,56 @@ internal static partial class ClaudeStreamRules
         return text.Length > 0 ? new AgentPlanStep { Text = text, Status = status } : null;
     }
 
+    /// <summary>
+    /// Bash 指令改了哪些檔案（2026-12-05 實測 2.1.337；docs/protocol-notes.md「Claude：Bash 改了哪些檔案、啟動失敗的原因…（2.1.337）」）：工具結果那則 user 訊息的
+    /// tool_use_result.bashEditDiff {files:[{filePath, hunks:[{oldStart, oldLines, newStart, newLines, lines}]}], changedFiles, moreFiles, screened}。
+    /// 自動與完全自動模式下由 CLI 自己判斷要不要算（大的 repo 不算；CLAUDE_CODE_BASH_EDIT_DIFF 可以強制，app 不設），其他模式沒有。
+    /// screened 是 true、或 tool_result_meta 標了外掛改寫過這個結果（rewritten_by_plugin／screened_by_plugin）時只列檔名（CLI 的說明要宿主這樣做）。
+    /// 同一則訊息有好幾個工具結果時，只有 tool_result_meta 指明是 <paramref name="toolUseId"/> 的才算；沒有改到檔案、格式不對回 null
+    /// </summary>
+    public static List<AgentDiffLine>? BashEditDiffOf(JObject? root, string toolUseId, int toolResultsInMessage)
+    {
+        if (root?["tool_use_result"] is not JObject toolResult || toolResult["bashEditDiff"] is not JObject diff)
+            return null;
+        var meta = (root["tool_result_meta"] as JArray)?.OfType<JObject>().ToList() ?? new List<JObject>();
+        var mine = meta.FirstOrDefault(m => m.Value<string>("id") == toolUseId);
+        if (mine == null && (toolResultsInMessage != 1 || meta.Count > 0))
+            return null;
+        bool hidden = diff.Value<bool?>("screened") == true
+                      || mine != null && (mine.Value<bool?>("rewritten_by_plugin") == true || mine.Value<bool?>("screened_by_plugin") == true);
+
+        var files = new List<StructuredFileDiff>();
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in (diff["files"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
+        {
+            var path = TextOf(file["filePath"]);
+            if (string.IsNullOrWhiteSpace(path) || !listed.Add(path))
+                continue;
+            var hunks = new List<StructuredHunk>();
+            foreach (var hunk in (file["hunks"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
+            {
+                var lines = (hunk["lines"] as JArray)?.Where(l => l.Type == JTokenType.String).Select(l => l.Value<string>()!).ToList();
+                if (lines == null)
+                    continue;
+                hunks.Add(new StructuredHunk(IntOf(hunk["oldStart"]), IntOf(hunk["oldLines"]), IntOf(hunk["newStart"]), IntOf(hunk["newLines"]), lines));
+            }
+            files.Add(new StructuredFileDiff(path, hunks, hidden));
+        }
+        var others = new List<string>();
+        foreach (var token in (diff["changedFiles"] as JArray) ?? new JArray())
+        {
+            if (TextOf(token) is { } path && !string.IsNullOrWhiteSpace(path) && listed.Add(path))
+                others.Add(path);
+        }
+        int more = Math.Max(0, IntOf(diff["moreFiles"]));
+        if (files.Count == 0 && others.Count == 0 && more == 0)
+            return null;
+        return DiffRules.FromStructuredFiles(files, others, more);
+
+        static string? TextOf(JToken? token) => token?.Type == JTokenType.String ? token.ToString() : null;
+        static int IntOf(JToken? token) => token?.Type is JTokenType.Integer or JTokenType.Float ? (int)Math.Clamp(token.Value<double>(), 0, int.MaxValue) : 0;
+    }
+
     /// <summary>tool_result 的內容（字串或區塊陣列）轉純文字；圖片區塊以「[圖片]」表示</summary>
     public static string ExtractToolResultText(JToken? content)
     {
@@ -1802,6 +1879,79 @@ internal static partial class ClaudeStreamRules
         return UsageRules.IsClaudeQuotaRejection(message["quotaLimits"] as JObject)
                || UsageRules.IsClaudeQuotaRejection(parameters?["rate_limit_info"] as JObject)
                || rejectedThisTurn;
+    }
+
+    /// <summary>CLI 在 errors 最後一項的尾端加的標記：這一輪其實成功，只是自動模式沒辦法檢查某些動作（2.1.337 起）</summary>
+    public const string AutoModeUncheckedMark = "[auto_mode_unchecked]";
+
+    /// <summary>
+    /// result 是不是「原本成功、只因自動模式沒辦法檢查某些動作才變成 is_error」（2.1.337 起；app 設了 <see cref="DisableUncheckedActionsErrorVariable"/>
+    /// 就不會這樣，這是保險）：subtype 是 success、errors 最後一項以 <see cref="AutoModeUncheckedMark"/> 結尾
+    /// </summary>
+    public static bool IsAutoModeUncheckedOnly(JObject? result)
+        => result?.Value<string>("subtype") == "success"
+           && result["errors"] is JArray { Count: > 0 } errors
+           && errors[^1].Type == JTokenType.String
+           && errors[^1].ToString().TrimEnd().EndsWith(AutoModeUncheckedMark, StringComparison.Ordinal);
+
+    /// <summary>沒執行的動作最多列幾項（其餘寫「等 N 項」）</summary>
+    private const int MaxUncheckedListed = 5;
+
+    /// <summary>
+    /// 自動模式沒辦法檢查、所以沒有執行的動作（result 的 permission_denials 裡帶 auto_mode_unchecked 的；2.1.337 起）：
+    /// 「no_check_in_session」＝這個工作階段做不了安全檢查（重試也一樣，要換權限模式），「no_verdict」＝這次檢查沒有給出判斷（檢查服務暫時故障，可以重試）。
+    /// 不是判斷成不安全，CLI 只是沒執行。沒有這種動作回 null
+    /// </summary>
+    public static string? AutoModeUncheckedNotice(JObject? result)
+    {
+        var denials = (result?["permission_denials"] as JArray)?.OfType<JObject>()
+            .Where(d => d["auto_mode_unchecked"]?.Type == JTokenType.String)
+            .ToList();
+        if (denials is not { Count: > 0 })
+            return null;
+        var labels = new List<string>();
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var denial in denials)
+        {
+            var label = UncheckedActionLabel(denial);
+            if (counts.TryGetValue(label, out var n))
+            {
+                counts[label] = n + 1;
+                continue;
+            }
+            counts[label] = 1;
+            labels.Add(label);
+        }
+        var listed = labels.Take(MaxUncheckedListed).Select(l => counts[l] > 1 ? $"{l}（{counts[l]} 次）" : l);
+        var list = string.Join("、", listed) + (labels.Count > MaxUncheckedListed ? $" 等 {labels.Count} 項" : string.Empty);
+        bool noCheck = denials.Any(d => d.Value<string>("auto_mode_unchecked") == "no_check_in_session");
+        var why = noCheck ? "這個工作階段做不了安全檢查" : "安全檢查這次沒有給出判斷，可能是檢查服務暫時故障";
+        var fix = noCheck ? "要執行的話請換別的權限模式（重試也一樣）。" : "要執行的話可以再送一次讓 Claude 重試，或換別的權限模式。";
+        return $"自動模式沒辦法檢查 Claude 想做的動作（{why}），這些沒有執行：{list}。這不是判斷成不安全，只是沒有執行；{fix}";
+    }
+
+    /// <summary>沒執行的動作怎麼寫：工具名稱，Bash 接指令的第一行、檔案工具接路徑、網路工具接網址（太長截短）</summary>
+    private static string UncheckedActionLabel(JObject denial)
+    {
+        var tool = denial.Value<string>("tool_name");
+        tool = string.IsNullOrWhiteSpace(tool) ? "工具" : tool.Trim();
+        var input = denial["tool_input"] as JObject;
+        string? target = null;
+        foreach (var key in new[] { "command", "file_path", "notebook_path", "path", "url" })
+        {
+            if (input?[key]?.Type == JTokenType.String && input[key]!.ToString().Trim() is { Length: > 0 } value)
+            {
+                target = value;
+                break;
+            }
+        }
+        if (target == null)
+            return tool;
+        var line = target.Split('\n')[0].Trim();
+        const int max = 60;
+        if (line.Length > max)
+            line = line[..(char.IsHighSurrogate(line[max - 1]) ? max - 1 : max)] + "…";
+        return $"{tool}「{line}」";
     }
 
     /// <summary>失敗的 result 帶 api_error usage_limit_reached（2.1.310 起 result 也帶，同 assistant 合成訊息的 api_error）</summary>
@@ -2297,7 +2447,7 @@ internal sealed partial class ClaudeStreamParser
                 // 停止的標記（app 或 claude.ai／Claude App 按停止都有）：只影響這一輪 result 的判讀，不顯示
                 if (ClaudeStreamRules.IsInterruptMarker(message["message"] as JObject))
                     interruptMarkerSeen = true;
-                ParseUser(message["message"] as JObject, result);
+                ParseUser(message, result);
                 break;
             case "control_request":
                 result.ControlRequest = ParseControlRequest(message);
@@ -2320,6 +2470,16 @@ internal sealed partial class ClaudeStreamParser
             case "result":
                 retryNoticeShown = false;
                 result.TurnCompleted = ParseResult(message);
+                // 拒絕啟動（startup_failure_reason）：已知原因換成中文說明；要先回答使用條款的另外通知中樞（輸入框上方給處理的按鈕）
+                if (ClaudeStartupFailureRules.Of(message) is { } startup)
+                {
+                    result.TurnCompleted = result.TurnCompleted with { ErrorMessage = startup.Message, StartupFailure = startup.Reason };
+                    if (startup.Terms is { } terms)
+                        result.Events.Add(new AgentTermsRequiredEvent(terms, startup.TermsUrl));
+                }
+                // 自動模式沒辦法檢查、所以沒執行的動作：一則提示列出來（這一輪照常算完成）
+                if (ClaudeStreamRules.AutoModeUncheckedNotice(message) is { } uncheckedNotice)
+                    result.Events.Add(new AgentNoticeEvent(uncheckedNotice, IsError: false));
                 // 被停止的一輪（例如在手機上按停止）是 error_during_execution：顯示成已停止，不是失敗
                 if (interruptMarkerSeen && result.TurnCompleted.Outcome == AgentTurnOutcome.Failed)
                     result.TurnCompleted = result.TurnCompleted with { Outcome = AgentTurnOutcome.Interrupted, ErrorMessage = null };
@@ -2935,10 +3095,11 @@ internal sealed partial class ClaudeStreamParser
     [GeneratedRegex(@"^Task #(\S+) created successfully")]
     private static partial Regex TaskCreatedPattern();
 
-    private void ParseUser(JObject? message, ClaudeParseResult result)
+    private void ParseUser(JObject root, ClaudeParseResult result)
     {
-        if (message?["content"] is not JArray content)
+        if ((root["message"] as JObject)?["content"] is not JArray content)
             return;
+        int toolResults = content.OfType<JObject>().Count(b => b.Value<string>("type") == "tool_result");
 
         foreach (var token in content)
         {
@@ -2989,7 +3150,9 @@ internal sealed partial class ClaudeStreamParser
                 media.Add(path);
             }
 
-            result.Events.Add(new AgentToolCompletedEvent(toolUseId, isError ? AgentItemStatus.Failed : AgentItemStatus.Done, output, media));
+            // Bash 指令改了哪些檔案（自動模式下 CLI 附的 bashEditDiff）：畫成工具卡的差異
+            var diff = name is "Bash" or "PowerShell" ? ClaudeStreamRules.BashEditDiffOf(root, toolUseId, toolResults) : null;
+            result.Events.Add(new AgentToolCompletedEvent(toolUseId, isError ? AgentItemStatus.Failed : AgentItemStatus.Done, output, media, Diff: diff));
         }
     }
 
@@ -3095,7 +3258,9 @@ internal sealed partial class ClaudeStreamParser
             usage = new AgentUsage(input, u.Value<long?>("output_tokens") ?? 0, u.Value<long?>("cache_read_input_tokens") ?? 0, message.Value<double?>("total_cost_usd"));
         }
 
-        if (!isError && subtype == "success")
+        // 自動模式沒辦法檢查某些動作才變成 is_error 的（2.1.337 起；app 已設 CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR，這是保險）：照常算完成，
+        // 沒執行的動作另外以提示列出（AutoModeUncheckedNotice）
+        if (subtype == "success" && (!isError || ClaudeStreamRules.IsAutoModeUncheckedOnly(message)))
             return new AgentTurnCompletedEvent(AgentTurnOutcome.Completed, null, usage);
 
         string? error = null;

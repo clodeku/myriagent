@@ -306,6 +306,28 @@ export async function runClaudeOpt(ctx, vp) {
   check('claudeOptModelSwitch', !ms0 && !!ms1 && ms1.text === '安全機制把這個對話換成 Opus 4.8（原本是 Fable 5.2）' && ms1.button === '換回 Fable 5.2' && ms1.icon
     && !!msSent && msSent.conversationId === 'c1' && !ms2, { ms0, ms1, msSent, ms2 });
 
+  // 帳戶要先回答更新的使用條款（Header.claudeTerms，2026-12-05，CLI 2.1.337）：終端機的給「開終端機處理」、網頁的給「到 claude.ai 同意」，拿掉就收起來
+  const ctOf = () => page.evaluate((s) => {
+    const q = document.querySelector(s + ' [data-field="claudeTerms"]');
+    return q && !q.hidden && q.getBoundingClientRect().height > 0
+      ? { text: q.querySelector('.steer-sum').textContent, button: q.querySelector('.btn').textContent, title: q.title, icon: !!q.querySelector('svg') } : null;
+  }, sel);
+  const ct0 = await ctOf();
+  await push({ claudeTerms: { account: 'Claude 主帳戶', action: 'terminal', url: null } });
+  const ct1 = await ctOf();
+  await page.locator(`${sel} .dock`).screenshot({ path: outFile('claudeopt-claudeterms-dark.png') });
+  await page.click(`${sel} [data-field="claudeTermsAction"]`);
+  const ctSent = await until(() => host.last('claudeTermsTerminal'), 2000);
+  await push({ claudeTerms: { account: 'Claude 主帳戶', action: 'web', url: 'https://claude.ai/settings/terms' } });
+  const ct2 = await ctOf();
+  await page.click(`${sel} [data-field="claudeTermsAction"]`);
+  const ctLink = await until(() => host.last('openLink'), 2000);
+  await push({ claudeTerms: undefined });
+  const ct3 = await ctOf();
+  check('claudeOptClaudeTerms', !ct0 && !!ct1 && ct1.text === '「Claude 主帳戶」要先回答 Anthropic 更新的使用條款，Claude 才能開始' && ct1.button === '開終端機處理' && ct1.icon
+    && !!ctSent && ctSent.conversationId === 'c1'
+    && !!ct2 && ct2.button === '到 claude.ai 同意' && !!ctLink && ctLink.href === 'https://claude.ai/settings/terms' && !ct3, { ct0, ct1, ctSent, ct2, ctLink, ct3 });
+
   // 額度用完、等重置後自動接著做（Header.quotaWait）：輸入區上方一行與「取消等待」
   await push({ quotaWait: { until: Date.now() + 2.5 * 3600e3, account: 'Claude 主帳戶' } });
   const qw = await page.evaluate((s) => {

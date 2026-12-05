@@ -84,8 +84,9 @@ public class ClaudeStreamRulesTests
         ClaudeStreamRules.BuildEnvironmentOverrides(null).Keys.Should().Equal(new[]
             {
                 "DISABLE_AUTOUPDATER", "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "CLAUDE_CODE_STREAM_EVENT_HOLD_MS", "CLAUDE_CODE_STREAM_EVENT_NO_SUBSCRIBER_HOLD_MS",
+                "CLAUDE_CODE_STARTUP_FAILURE_RESULTS", "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR", "BASH_DEFAULT_BACKGROUND_TIMEOUT_MS",
             },
-            "沒指定強度就不設強度（只有一律都帶的關閉自動更新、檔案檢查點與逐字片段合併）");
+            "沒指定強度就不設強度（只有一律都帶的關閉自動更新、檔案檢查點、逐字片段合併、啟動失敗的原因、自動模式的錯誤標記與背景指令時限）");
         ClaudeStreamRules.BuildEnvironmentOverrides(null)["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"].Should().Be("1", "回溯的 rewind_files 要它");
         ClaudeStreamRules.BuildEnvironmentOverrides(" ").Should().NotContainKey("CLAUDE_CODE_EFFORT_LEVEL");
     }

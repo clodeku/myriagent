@@ -480,6 +480,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 case "quotaWaitCancel":
                     CancelQuotaWait(Conv());
                     break;
+                case "claudeTermsTerminal":
+                    // 開終端機回答 Claude 更新的使用條款（AgentHub.ClaudeTerms.cs）
+                    OpenClaudeTermsTerminal(view, Conv());
+                    break;
                 case "modelSwitchBack":
                     // 安全機制換過的模型換回對話設定的（AgentHub.ModelRefusal.cs）
                     _ = SwitchModelBackAsync(view, Conv());

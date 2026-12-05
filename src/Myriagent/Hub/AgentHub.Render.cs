@@ -979,6 +979,8 @@ internal sealed partial class AgentHub
         // 安全機制把對話換到別的模型（AgentHub.ModelRefusal.cs；沒有就不帶）
         if (RenderModelSwitch(c) is { } modelSwitch)
             header["modelSwitch"] = modelSwitch;
+        if (RenderClaudeTerms(c) is { } claudeTerms)
+            header["claudeTerms"] = claudeTerms;
         // 前景有指令或子代理在跑、可以移到背景（AgentHub.MoveToBackground.cs；不能就不帶）
         if (CanMoveToBackground(c))
             header["canBackground"] = true;

@@ -26,6 +26,8 @@ internal sealed partial class AgentHub
         switch (ev)
         {
             case AgentSessionStartedEvent started:
+                // CLI 啟動成功：要先回答的使用條款已經回答了（AgentHub.ClaudeTerms.cs）
+                ForgetClaudeTerms(c);
                 if (!string.IsNullOrWhiteSpace(started.SessionId))
                 {
                     bool changed = c.Meta.SessionId != started.SessionId || !c.Meta.SessionStarted || c.Meta.SessionAccountId != c.Meta.AccountId;
@@ -150,6 +152,8 @@ internal sealed partial class AgentHub
                         toolItem.Output = AgentHubRules.TrimToolOutput(done.Output);
                     if (done.Status == AgentItemStatus.Done && !string.IsNullOrEmpty(done.ArtifactMarkdown))
                         toolItem.Text = done.ArtifactMarkdown;
+                    if (done.Diff is { Count: > 0 } && toolItem.Diff is not { Count: > 0 })
+                        toolItem.Diff = done.Diff.ToList();
                     foreach (var media in done.MediaPaths.Where(p => AgentAttachmentRules.IsLocalDrivePath(p) && fileExists(p)))
                     {
                         if (!toolItem.MediaPaths.Contains(media, StringComparer.OrdinalIgnoreCase))
@@ -352,6 +356,10 @@ internal sealed partial class AgentHub
 
             case AgentModelRefusalEvent refusal:
                 OnModelRefusal(c, refusal);
+                break;
+
+            case AgentTermsRequiredEvent terms:
+                OnTermsRequired(c, terms);
                 break;
 
             case AgentReplyModelEvent reply:

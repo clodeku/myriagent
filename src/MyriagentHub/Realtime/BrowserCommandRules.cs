@@ -86,6 +86,8 @@ internal static class BrowserCommandRules
         "quotaWaitCancel",
         // 安全機制換過的模型換回來：以那台活著的 Claude 程序（瀏覽器版的標頭沒有 modelSwitch）
         "modelSwitchBack",
+        // 開終端機回答 Claude 更新的使用條款：在那台開主控台視窗（瀏覽器版的標頭沒有 claudeTerms）
+        "claudeTermsTerminal",
         // 匯入本機外部 CLI 歷史對話：唯讀掃描與匯入這台電腦上的 CLI 對話紀錄（瀏覽器版無此按鈕）
         "listExternalConversations", "importExternalConversation", "openCodexThread",
         // 延伸成新對話：複製那台的對話資料夾與 Claude 逐字稿（瀏覽器版的選單沒有這一項）

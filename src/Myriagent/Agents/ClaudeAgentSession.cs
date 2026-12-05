@@ -2138,8 +2138,10 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
                 watch.Evidence = true;
             }
 
-            // 只在這一輪還沒回報給中樞時自動改開新對話（寫入先失敗、已回報送出失敗的就不要在背景重跑）
-            resumeFailed = running && resumedProcess && !initSeen && completed.Outcome == AgentTurnOutcome.Failed && lastInput != null && lastSettings != null;
+            // 只在這一輪還沒回報給中樞時自動改開新對話（寫入先失敗、已回報送出失敗的就不要在背景重跑）；
+            // CLI 說了拒絕的原因、而且不是找不到對話的（使用條款等）照常失敗（ClaudeStartupFailureRules.AllowsFreshSession）
+            resumeFailed = running && resumedProcess && !initSeen && completed.Outcome == AgentTurnOutcome.Failed && lastInput != null && lastSettings != null
+                && ClaudeStartupFailureRules.AllowsFreshSession(completed.StartupFailure);
             if (resumeFailed)
             {
                 retryInput = lastInput;

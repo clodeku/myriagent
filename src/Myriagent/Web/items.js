@@ -12,6 +12,7 @@ import { calmMotion } from './theme.js';
 import { burstFrom } from './fxburst.js';
 import { tokenCounter } from './tokenfx.js';
 import { queueHighlight, queueDiff, queueGutter } from './syntax.js';
+import { diffLangName } from './diffrules.js';
 import { commandLang, commandParts, detailLang, outputLang, guessLang } from './syntaxrules.js';
 import { enhanceMermaidBlock, queueMermaid, flushMermaid } from './mermaid.js';
 import { framedVideo } from './framedvideo.js';
@@ -783,7 +784,7 @@ function renderToolBody(n, item, ctx) {
     const previewMd = h('div', { class: 'md t-art-md' });
     setHtml(previewMd, item.detailHtml, ctx);
     if (item.diff && item.diff.length) {
-      const diffEl = renderDiff(item.diff, item.filePath || item.title);
+      const diffEl = renderDiff(item.diff, diffLangName(item));
       let mode = n._artTab === 'diff' ? 'diff' : 'preview';
       const pvBtn = h('button', { type: 'button', class: 't-art-tab', text: '預覽' });
       const dfBtn = h('button', { type: 'button', class: 't-art-tab', text: '差異' });
@@ -804,7 +805,7 @@ function renderToolBody(n, item, ctx) {
       b.append(section('預覽', previewMd));
     }
   } else if (item.diff && item.diff.length) {
-    b.append(section('差異', renderDiff(item.diff, item.filePath || item.title)));
+    b.append(section('差異', renderDiff(item.diff, diffLangName(item))));
   }
   let out = null;
   if (item.output) {
@@ -1190,7 +1191,7 @@ function createApproval(item, ctx) {
     n.append(cmd);
   }
   if (item.filePath && item.filePath !== item.title) n.append(fileLink(item.filePath, ctx));
-  if (item.diff && item.diff.length) n.append(renderDiff(item.diff, item.filePath || item.title));
+  if (item.diff && item.diff.length) n.append(renderDiff(item.diff, diffLangName(item)));
   if (item.detail) {
     const det = h('details', { class: 'ap-detail' }, h('summary', {}, icon('chevRight', 'sum-chev'), h('span', { text: '詳細內容' })), detailPre(item));
     det.open = ctx.expanded.has(item.id);

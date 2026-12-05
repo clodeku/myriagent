@@ -245,3 +245,18 @@ test('modelSwitchView_安全機制換過的模型與換回鈕_沒有接手的模
   assert.equal(R.modelSwitchView({ to: 5 }), null);
   assert.equal(R.modelSwitchView(null), null);
 });
+
+test('claudeTermsView_要先回答使用條款_終端機給開終端機_網頁給同意網址_不認得的不顯示', () => {
+  const t = R.claudeTermsView({ account: '工作', action: 'terminal', url: null });
+  assert.equal(t.text, '「工作」要先回答 Anthropic 更新的使用條款，Claude 才能開始');
+  assert.equal(t.button, '開終端機處理');
+  assert.equal(t.cmd, 'claudeTermsTerminal');
+  const w = R.claudeTermsView({ action: 'web', url: 'https://claude.ai/settings/terms' });
+  assert.equal(w.text, '這個帳戶要先回答 Anthropic 更新的使用條款，Claude 才能開始');
+  assert.equal(w.cmd, 'openLink');
+  assert.equal(w.href, 'https://claude.ai/settings/terms');
+  assert.equal(R.claudeTermsView({ action: 'web', url: 'javascript:alert(1)' }), null, '只開 https');
+  assert.equal(R.claudeTermsView({ action: 'web' }), null, '沒有網址就沒有按鈕可按');
+  assert.equal(R.claudeTermsView({ action: 'other' }), null);
+  assert.equal(R.claudeTermsView(null), null);
+});

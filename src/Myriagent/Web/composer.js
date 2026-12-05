@@ -28,7 +28,7 @@ import { calmMotion } from './theme.js';
 import { tempFx } from './fxburst.js';
 import { createVoiceMessage } from './voicemsg.js';
 import { LEDS, LED_LABEL, LED_HOLD_MS, LED_HOLD_CALM_MS, ledPulse, ledTitle, CPU_WAVE_STEP, CPU_WAVE_HEIGHT, CPU_WAVE_CANVAS, CPU_STALE_MS, CPU_SLOW_DRAW_MS, cpuOf, pushCpu, cpuWaveScale, cpuWavePoints, cpuColor, cpuSlideFrom, cpuSlideMs, cpuText, cpuTitle, memOf, memText } from './activityrules.js';
-import { styleLabel, styleMenu, showStyle, agentLocked, defaultAgentDesc, steeredLabel, canReadSteerNow, modelSwitchView, agentChipShown, styleChipShown, claudeMenuEntries, cacheResumeWarning, quotaWaitView, cacheCountdown, quotaWaitCells } from './claudeoptrules.js';
+import { styleLabel, styleMenu, showStyle, agentLocked, defaultAgentDesc, steeredLabel, canReadSteerNow, modelSwitchView, claudeTermsView, agentChipShown, styleChipShown, claudeMenuEntries, cacheResumeWarning, quotaWaitView, cacheCountdown, quotaWaitCells } from './claudeoptrules.js';
 
 const MAX_PASTE = 30 * 1024 * 1024;
 /** Chromium 把剪貼簿裡的點陣圖（截圖、Office 複製時附帶的 CF_DIB）包成這個檔名的 image/png */
@@ -349,9 +349,24 @@ export class Composer {
     });
     this.msEl = h('div', { class: 'steered modelswitch', hidden: true, dataset: { field: 'modelSwitch' } },
       h('div', { class: 'steer-head' }, icon('warning', 'steer-ic'), this.msText, this.msBtn));
+    // Claude 帳戶要先回答更新的使用條款（Header.claudeTerms，2026-12-05）：常駐到 CLI 成功啟動為止
+    this.ctSig = '';
+    this.ctView = null;
+    this.ctText = h('span', { class: 'steer-sum' });
+    this.ctBtn = h('button', { type: 'button', class: 'btn sm steer-cancel', dataset: { field: 'claudeTermsAction' } });
+    this.ctBtn.addEventListener('click', () => {
+      const v = this.ctView;
+      if (!v) return;
+      if (v.cmd === 'openLink') post({ cmd: 'openLink', href: v.href });
+      else post({ cmd: v.cmd, conversationId: this.conv.id });
+      this.ctBtn.disabled = true;
+      setTimeout(() => { this.ctBtn.disabled = false; }, 5000);
+    });
+    this.ctEl = h('div', { class: 'steered modelswitch', hidden: true, dataset: { field: 'claudeTerms' } },
+      h('div', { class: 'steer-head' }, icon('warning', 'steer-ic'), this.ctText, this.ctBtn));
     // 輸入框草稿的同步（draftsync.js）：別處有不同的草稿、這裡又正在打時，在輸入框上方提示「換成它／保留這裡的」
     this.draftSync = createDraftSync(this);
-    this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
+    this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.ctEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
 
     this.ta.addEventListener('input', () => {
       this.draftSync.input();
@@ -429,6 +444,7 @@ export class Composer {
     if (!isHub && this.uploads.length && hd && hd.isDraft && !hd.deviceId) this.uploadsClosed();
     this.renderQuotaWait(hd);
     this.renderModelSwitch(hd);
+    this.renderClaudeTerms(hd);
     this.renderSteered(); // 「立即讀到」看標頭的 canBackground
     this.renderToolbar();
     this.renderInfo();
@@ -606,6 +622,21 @@ export class Composer {
     setText(this.msBtn, v.button);
     this.msEl.title = v.title;
     this.msBtn.disabled = false;
+  }
+
+  /** 輸入框上方「要先回答更新的使用條款」與處理的按鈕（Header.claudeTerms；只有桌面這台的對話） */
+  renderClaudeTerms(hd) {
+    const v = isHub || this.isReplica() ? null : claudeTermsView(hd && hd.claudeTerms);
+    const sig = v ? v.text + '|' + v.cmd + '|' + (v.href || '') : '';
+    if (sig === this.ctSig) return;
+    this.ctSig = sig;
+    this.ctView = v;
+    setHidden(this.ctEl, !v);
+    if (!v) return;
+    setText(this.ctText, v.text);
+    setText(this.ctBtn, v.button);
+    this.ctEl.title = v.title;
+    this.ctBtn.disabled = false;
   }
 
   /** 輸入區上方「已插入這一輪：…」、立即讀到（backgroundTasks）與取消（cancelSteer）：宿主說取消了才把文字放回輸入框（steerCancelled） */

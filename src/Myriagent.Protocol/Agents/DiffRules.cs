@@ -90,6 +90,44 @@ internal static partial class DiffRules
         return Truncate(result);
     }
 
+    /// <summary>
+    /// 一個指令改了好幾個檔案（Claude 的 Bash 結果 tool_use_result.bashEditDiff）：每個檔案先一行標題（檔案路徑），
+    /// 再接 CLI 給的各段（@@ 標題＋「+」「-」「 」開頭的行；CRLF 檔的行尾 \r 拿掉）。同 Codex 的本輪變更卡（TurnDiffRules.Display）。
+    /// <see cref="StructuredFileDiff.ContentHidden"/>＝CLI 標了 screened 或外掛改寫過結果：只列檔名、不畫內容（CLI 的說明要宿主這樣做）。
+    /// <paramref name="otherFiles"/>＝有改到、但沒有附差異的檔案；<paramref name="moreFiles"/>＝CLI 連檔名都沒列出來的檔案數
+    /// </summary>
+    public static List<AgentDiffLine> FromStructuredFiles(IReadOnlyList<StructuredFileDiff> files, IReadOnlyList<string>? otherFiles = null, int moreFiles = 0)
+    {
+        var result = new List<AgentDiffLine>();
+        foreach (var file in files)
+        {
+            if (file.ContentHidden)
+            {
+                result.Add(new AgentDiffLine("hunk", file.Path + "（內容沒有顯示）"));
+                continue;
+            }
+            result.Add(new AgentDiffLine("hunk", file.Path));
+            foreach (var hunk in file.Hunks)
+            {
+                result.Add(new AgentDiffLine("hunk", string.Create(CultureInfo.InvariantCulture,
+                    $"@@ -{hunk.OldStart},{hunk.OldLines} +{hunk.NewStart},{hunk.NewLines} @@")));
+                foreach (var raw in hunk.Lines)
+                {
+                    if (string.IsNullOrEmpty(raw) || raw[0] == '\\')
+                        continue;
+                    var kind = raw[0] switch { '+' => "add", '-' => "del", ' ' => "ctx", _ => null };
+                    var text = kind != null ? raw[1..] : raw;
+                    result.Add(new AgentDiffLine(kind ?? "ctx", text.EndsWith('\r') ? text[..^1] : text));
+                }
+            }
+        }
+        foreach (var path in otherFiles ?? Array.Empty<string>())
+            result.Add(new AgentDiffLine("hunk", path + "（沒有差異內容）"));
+        if (moreFiles > 0)
+            result.Add(new AgentDiffLine("hunk", string.Create(CultureInfo.InvariantCulture, $"⋯ 另外還改了 {moreFiles:N0} 個檔案")));
+        return Truncate(result);
+    }
+
     private static bool IsFileHeader(string line)
         => line.StartsWith("index ", StringComparison.Ordinal)
            || line.StartsWith("+++", StringComparison.Ordinal) || line.StartsWith("---", StringComparison.Ordinal)

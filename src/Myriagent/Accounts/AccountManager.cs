@@ -2515,6 +2515,37 @@ internal sealed class AccountManager : IDisposable
         return response == null ? "Claude 沒有回應，請重新登入" : ClaudeLoginRules.DescribeError(response.Error);
     }
 
+    /// <summary>開終端機視窗的出口（OpenClaudeTerminal）：(CLI, 工作資料夾, 帳戶環境)。測試換成記錄器，不開真的視窗</summary>
+    internal Func<AgentLauncher, string, Action<IDictionary<string, string?>>, Process?> StartTerminal { get; set; }
+        = (launcher, cwd, env) => CliRunner.StartConsole(launcher, Array.Empty<string>(), env, "Claude", cwd);
+
+    /// <summary>
+    /// 以這個 Claude 帳戶（帳戶的設定資料夾與環境）開主控台視窗跑互動的 claude：回答 Anthropic 更新的使用條款
+    /// （CLI 2.1.337 起沒有終端機的 claude 遇到還沒回答的條款就拒絕啟動，AgentHub.ClaudeTerms.cs）。工作資料夾不存在時用使用者資料夾。
+    /// 回 null＝已開啟；否則是給使用者看的原因
+    /// </summary>
+    public string? OpenClaudeTerminal(string accountId, string? workingDirectory)
+    {
+        if (Find(accountId) is not { Provider: AgentProvider.Claude } account)
+            return "找不到這個 Claude 帳戶";
+        if (ResolveLauncher(AgentProvider.Claude) is not { } launcher)
+            return "找不到 Claude Code，請先在設定頁安裝";
+        var cwd = !string.IsNullOrWhiteSpace(workingDirectory) && Directory.Exists(workingDirectory)
+            ? workingDirectory
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        try
+        {
+            StartTerminal(launcher, cwd, env => AccountRules.ApplyEnvironment(account, env))?.Dispose();
+            Log.Info($"已開啟終端機讓帳戶 {account.Id} 回答 Claude 的使用條款");
+            return null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or IOException)
+        {
+            Log.Warn($"開終端機回答使用條款失敗：{ex.Message}");
+            return $"開不了終端機視窗：{ex.Message}";
+        }
+    }
+
     /// <summary>
     /// Claude：開主控台視窗跑 claude auth login（會開瀏覽器），視窗關閉後重新檢查（app 內登入不可用時）。有預期信箱（帳戶目錄，D12）而且是單純的 ASCII 信箱時
     /// 帶 --email（npm 版的 claude 是 .cmd、cmd 會重新解析參數，不合格的一律不帶）

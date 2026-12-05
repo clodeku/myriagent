@@ -262,6 +262,13 @@ internal sealed class AgentPlanStep
 /// <summary>差異的一行：t＝add／del／ctx／hunk</summary>
 internal sealed record AgentDiffLine(string T, string S);
 
+/// <summary>CLI 給的一個檔案的差異（Claude 的 bashEditDiff.files[]）：給 DiffRules.FromStructuredFiles</summary>
+/// <param name="ContentHidden">只列檔名、不畫內容（CLI 標了 screened，或外掛改寫過這個結果）</param>
+internal sealed record StructuredFileDiff(string Path, IReadOnlyList<StructuredHunk> Hunks, bool ContentHidden = false);
+
+/// <summary>一段差異：行是 unified diff 的樣子（第一個字元是「+」「-」「 」）</summary>
+internal sealed record StructuredHunk(int OldStart, int OldLines, int NewStart, int NewLines, IReadOnlyList<string> Lines);
+
 /// <summary>
 /// 這台電腦發給附件或代理產出媒體的參照（設計 14.11 D14；docs/sync-protocol.md 14.3）：同步與網頁只看 <see cref="Ref"/>，
 /// 本機路徑不離開電腦（伺服器只存 device_id＋ref）。<see cref="AttachmentId"/> 與 <see cref="MediaPath"/> 恰有一個，

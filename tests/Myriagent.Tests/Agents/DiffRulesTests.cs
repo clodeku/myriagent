@@ -333,4 +333,46 @@ public class DiffRulesTests
         DiffRules.HasLongLine([new AgentDiffLine("add", new string('x', DiffRules.MaxLineChars))]).Should().BeFalse();
         DiffRules.HasLongLine([new AgentDiffLine("ctx", "a"), new AgentDiffLine("add", new string('x', DiffRules.MaxLineChars + 1))]).Should().BeTrue();
     }
+
+    [Fact]
+    public void FromStructuredFiles_每個檔案一行標題_各段照CLI給的行_CRLF行尾拿掉()
+    {
+        var files = new[]
+        {
+            new StructuredFileDiff(@"C:\repo\a.cs", new[]
+            {
+                new StructuredHunk(5, 3, 5, 3, new[] { " {\r", "-    int x = 1;", "+    int x = 2;\r", "\\ No newline at end of file", "" }),
+            }),
+            new StructuredFileDiff(@"C:\repo\new.py", new[] { new StructuredHunk(0, 0, 1, 2, new[] { "+a", "+b" }) }),
+        };
+
+        var diff = DiffRules.FromStructuredFiles(files);
+
+        Show(diff).Should().Equal(
+            @"hunk:C:\repo\a.cs", "hunk:@@ -5,3 +5,3 @@", "ctx:{", "del:    int x = 1;", "add:    int x = 2;",
+            @"hunk:C:\repo\new.py", "hunk:@@ -0,0 +1,2 @@", "add:a", "add:b");
+        DiffRules.Stats(diff).Should().Be((3, 1));
+    }
+
+    [Fact]
+    public void FromStructuredFiles_不畫內容的只列檔名_沒附差異與沒列出的檔案另外註明()
+    {
+        var hidden = new StructuredFileDiff(@"C:\repo\secret.env", new[] { new StructuredHunk(1, 1, 1, 1, new[] { "-A=1", "+A=2" }) }, ContentHidden: true);
+
+        var diff = DiffRules.FromStructuredFiles(new[] { hidden }, new[] { @"C:\repo\logo.png" }, moreFiles: 1200);
+
+        Show(diff).Should().Equal(@"hunk:C:\repo\secret.env（內容沒有顯示）", @"hunk:C:\repo\logo.png（沒有差異內容）", "hunk:⋯ 另外還改了 1,200 個檔案");
+        DiffRules.Stats(diff).Should().Be((0, 0), "沒畫出來的內容不算");
+    }
+
+    [Fact]
+    public void FromStructuredFiles_太長照樣截斷_統計包含截掉的()
+    {
+        var lines = Enumerable.Range(0, DiffRules.MaxLines + 50).Select(i => "+L" + i).ToList();
+
+        var diff = DiffRules.FromStructuredFiles(new[] { new StructuredFileDiff("big.txt", new[] { new StructuredHunk(0, 0, 1, lines.Count, lines) }) });
+
+        diff.Should().HaveCount(DiffRules.MaxLines + 1);
+        DiffRules.Stats(diff).Should().Be((lines.Count, 0));
+    }
 }

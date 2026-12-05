@@ -52,6 +52,14 @@ public abstract class ClaudeSessionFakeCliTestsBase : IDisposable
             Emit ('{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"errors":["No conversation found with session ID: ' + $sessionId + '"]}')
             exit 1
         }
+        if (($scenario -eq 'termsrefuse' -or $scenario -eq 'resumemissing') -and $resume) {
+            # 2.1.337 with CLAUDE_CODE_STARTUP_FAILURE_RESULTS: refuses to start with startup_failure_reason (no system/init)
+            Start-Sleep -Milliseconds 200
+            if ($scenario -eq 'termsrefuse') { $reason = 'consumer_terms_review_in_terminal'; $text = 'Please review the updated Consumer Terms by running claude in a terminal.' }
+            else { $reason = 'resume_target_not_found'; $text = 'No conversation found with session ID: ' + $sessionId }
+            Emit ('{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"errors":[' + (Js $text) + '],"startup_failure_reason":"' + $reason + '"}')
+            exit 1
+        }
         if ($scenario -eq 'modereject') { [Environment]::CurrentDirectory = [IO.Path]::GetTempPath() }
 
         $in = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $utf8)
@@ -1419,6 +1427,40 @@ public sealed class ClaudeSessionFakeCliTests2 : ClaudeSessionFakeCliTestsBase
 
 public sealed class ClaudeSessionFakeCliTests3 : ClaudeSessionFakeCliTestsBase
 {
+    [Fact]
+    public async Task 續接時CLI以使用條款拒絕開始_照常失敗_不改開新對話_發出要回答使用條款()
+    {
+        using var session = new ClaudeAgentSession();
+        using var log = new EventLog(session);
+
+        await session.SendAsync(Input("你好"), Settings("termsrefuse", started: true));
+        var events = await log.UntilAsync(e => e is AgentTurnCompletedEvent, seconds: 60);
+
+        events.OfType<AgentNoticeEvent>().Should().NotContain(n => n.Message.Contains("找不到原本的 Claude 對話紀錄"), "開新的也一樣被拒，還會換掉原本的 CLI 對話");
+        var done = events.OfType<AgentTurnCompletedEvent>().Single();
+        done.Outcome.Should().Be(AgentTurnOutcome.Failed);
+        done.StartupFailure.Should().Be("consumer_terms_review_in_terminal");
+        done.ErrorMessage.Should().StartWith("這個 Claude 帳戶還沒回答 Anthropic 更新的使用條款").And.EndWith("Please review the updated Consumer Terms by running claude in a terminal.");
+        events.OfType<AgentTermsRequiredEvent>().Should().ContainSingle().Which.Action.Should().Be(ClaudeTermsAction.Terminal);
+        log.Drain(300).OfType<AgentTurnCompletedEvent>().Should().BeEmpty("這一輪只結束一次");
+        session.IsRunning.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task 續接時CLI說找不到對話_照舊改開新對話接手()
+    {
+        using var session = new ClaudeAgentSession();
+        using var log = new EventLog(session);
+
+        await session.SendAsync(Input("你好"), Settings("resumemissing", started: true));
+        var events = await log.UntilAsync(e => e is AgentTurnCompletedEvent, seconds: 60);
+
+        events.OfType<AgentNoticeEvent>().Should().Contain(n => n.Message.Contains("找不到原本的 Claude 對話紀錄"));
+        events.OfType<AgentTurnCompletedEvent>().Single().Outcome.Should().Be(AgentTurnOutcome.Completed);
+        Text(events).Should().Be("ok", "改開的新對話把這則訊息跑完");
+        log.Drain(300).OfType<AgentTurnCompletedEvent>().Should().BeEmpty("這一輪只結束一次");
+    }
+
     [Fact]
     public async Task 遠端訊息_那一輪還沒結束就從app送出_接手成為這一輪_遠端的result不算()
     {
