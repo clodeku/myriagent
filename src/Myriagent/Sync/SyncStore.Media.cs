@@ -145,13 +145,23 @@ internal sealed partial class SyncStore
 
     // ── 項目欄位 blob（步 10）：published_items 的截斷記號與來源摘要 ──
 
-    /// <summary>送出的是截斷版（<c>published_items.truncated</c>）、沒有移除的項目，依對話與 Ord 排序</summary>
+    /// <summary>
+    /// <c>published_items.truncated</c> 要寫的值：0＝完整送出；1＝截斷版，可能換得成 blob 版（D32 重排）；2＝截斷版，而且是在可以走 blob 時決定的
+    /// （<see cref="PublishRecord.BlobTried"/>：內容沒變就再投影也一樣，不重排）。舊版以 <c>truncated != 0</c> 讀，2 照樣當成截斷（回滾之後照舊重排）。
+    /// 婉拒 blob 的規則改了、要讓以前記 2 的重新判斷時，把它們改回 1 就好
+    /// </summary>
+    internal static int TruncatedCode(PublishRecord record) => !record.Truncated ? 0 : record.BlobTried ? 2 : 1;
+
+    /// <summary>
+    /// D32 要重排的項目：送出的是截斷版、截斷時還不能走 blob（<c>published_items.truncated</c> 是 1；2 的不排，見 <see cref="TruncatedCode"/>）、
+    /// 沒有移除，依對話與 Ord 排序
+    /// </summary>
     public IReadOnlyList<(string ConversationId, string ItemId)> LoadTruncatedItems()
     {
         ThrowIfDisposed();
         using var cmd = Command(null, """
             SELECT conversation_id, item_id FROM published_items
-            WHERE truncated != 0 AND removed = 0 ORDER BY conversation_id, ord, item_id
+            WHERE truncated = 1 AND removed = 0 ORDER BY conversation_id, ord, item_id
             """);
         using var reader = cmd.ExecuteReader();
         var items = new List<(string, string)>();

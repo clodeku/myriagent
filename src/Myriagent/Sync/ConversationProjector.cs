@@ -16,7 +16,12 @@ namespace Myriagent.Sync;
 /// <param name="WireSha256">線上的摘要（<see cref="PublishDigestRules.Wire"/>）</param>
 /// <param name="Truncated">送出的是截斷過（或換成佔位）的版本（D16）</param>
 /// <param name="Removed">這一筆是 <c>conv.itemRemoved</c>：摘要清掉、記「已移除」，Ord 保留（不重用）</param>
-internal sealed record PublishRecord(string ConversationId, string? ItemId, long? Ord, string? SrcSha256, string? WireSha256, bool Truncated, bool Removed = false);
+/// <param name="BlobTried">
+/// 截斷是在可以走 blob 的時候決定的（只在 <paramref name="Truncated"/> 時有意義）：blob 以內容為由婉拒（很長的 base64 片段、換不成 blob、
+/// 不合格、遮蔽之後放不下），或 blob 版每欄也截到 4 MB。內容沒變就再投影一次結果也一樣，<c>published_items.truncated</c> 記 2、
+/// D32 的重排（<c>RequeueTruncatedForMedia</c>）不再排它（不然這種項目每次啟動都要把整份紀錄重讀、重新投影一次，結果每次都一樣）
+/// </param>
+internal sealed record PublishRecord(string ConversationId, string? ItemId, long? Ord, string? SrcSha256, string? WireSha256, bool Truncated, bool Removed = false, bool BlobTried = false);
 
 /// <summary>投影好的一筆項目：outbox 的一列與它的發布紀錄</summary>
 internal sealed record ProjectedItem(OutboxAppend Append, PublishRecord Record);
@@ -67,7 +72,7 @@ internal sealed partial class ConversationProjector(IItemMediaHook? mediaHook = 
         var source = PublishDigestRules.Source(snapshot);
         snapshot = MediaHook?.AssignRefs(wireId, snapshot) ?? snapshot;
         var clean = Scrub(snapshot, scrubbed);
-        if (TryBlobs(wireId, epoch, clean, snapshot, source, ver) is { } blobbed)
+        if (TryBlobs(wireId, epoch, clean, snapshot, source, ver, out var blobDeclined) is { } blobbed)
             return blobbed;
         var fieldBudget = PublishFitRules.FieldBudgetBytes;
         var itemBudget = PublishFitRules.ItemBudgetBytes;
@@ -76,7 +81,7 @@ internal sealed partial class ConversationProjector(IItemMediaHook? mediaHook = 
             var cut = PublishFitRules.Truncate(clean, fieldBudget, itemBudget, out var truncated);
             var (append, wire, problem) = Build(wireId, epoch, cut, snapshot, ver);
             if (append is not null)
-                return new ProjectedItem(append, new PublishRecord(wireId, snapshot.Id, snapshot.Ord, source, PublishDigestRules.Wire(wire!), truncated.Count > 0));
+                return new ProjectedItem(append, new PublishRecord(wireId, snapshot.Id, snapshot.Ord, source, PublishDigestRules.Wire(wire!), truncated.Count > 0, BlobTried: blobDeclined));
             if (problem != SyncErrorCodes.TooLarge)
                 return Drop(wireId, snapshot.Id, problem);
             fieldBudget /= 2;
@@ -87,7 +92,7 @@ internal sealed partial class ConversationProjector(IItemMediaHook? mediaHook = 
         var (oversized, oversizedWire, oversizedProblem) = Build(wireId, epoch, PublishFitRules.Oversized(clean), snapshot, ver);
         return oversized is null
             ? Drop(wireId, snapshot.Id, oversizedProblem)
-            : new ProjectedItem(oversized, new PublishRecord(wireId, snapshot.Id, snapshot.Ord, source, PublishDigestRules.Wire(oversizedWire!), true));
+            : new ProjectedItem(oversized, new PublishRecord(wireId, snapshot.Id, snapshot.Ord, source, PublishDigestRules.Wire(oversizedWire!), true, BlobTried: blobDeclined));
     }
 
     /// <summary>

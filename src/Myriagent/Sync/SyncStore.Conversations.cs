@@ -34,7 +34,7 @@ internal sealed record PublishMetaRow(
 /// <summary><c>published_items</c> 的一列：項目配到的 Ord（不重用）與摘要（null＝要重送）</summary>
 /// <param name="SrcSha256">投影前的摘要（PublishDigestRules.Source）</param>
 /// <param name="WireSha256">線上的摘要（PublishDigestRules.Wire）</param>
-/// <param name="Truncated">送出的是截斷過的版本（WP4.7 協商出 media1 後重送）</param>
+/// <param name="Truncated">送出的是截斷過的版本（WP4.7 協商出 media1 後重送；<c>truncated</c> 是 1 或 2，見 <see cref="SyncStore.TruncatedCode"/>）</param>
 /// <param name="Removed">已送 conv.itemRemoved</param>
 internal sealed record PublishedItemRow(string ItemId, long Ord, string? SrcSha256, string? WireSha256, bool Truncated, bool Removed);
 
@@ -423,7 +423,7 @@ internal sealed partial class SyncStore
                     throw new ArgumentException("項目的發布紀錄沒有 Ord", nameof(write));
                 upsert.Parameters.Clear();
                 Bind(upsert, ("$id", record.ConversationId), ("$item", record.ItemId), ("$ord", ord), ("$src", record.SrcSha256), ("$wire", record.WireSha256),
-                    ("$truncated", record.Truncated ? 1 : 0));
+                    ("$truncated", TruncatedCode(record)));
                 upsert.ExecuteNonQuery();
             }
         }

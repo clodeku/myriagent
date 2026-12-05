@@ -385,6 +385,7 @@ public sealed class ItemBlobTests
         ConversationWire.TryReadItem(last, rig.Blobs.Read, out var read).Should().BeTrue();
         read!.Output.Should().StartWith(OmittedMark, "output 留結尾（同 WP4.3）").And.EndWith(item.Output![^100..]);
         (await rig.PublishedAsync(c, item)).Truncated.Should().BeTrue("PublishRecord.Truncated：每欄截到 4 MB 也算截斷");
+        (await rig.H.Inspect(v => v.Store!.LoadTruncatedItems())).Should().BeEmpty("blob 版也截過：再投影一次也一樣，D32 不再重排");
     }
 
     [Fact]
@@ -405,7 +406,13 @@ public sealed class ItemBlobTests
         var sent = rig.Sent(c, item).Should().ContainSingle().Subject;
         IsTruncated(sent, "output").Should().BeTrue("照 WP4.3 截斷（每欄 ≤30 KB，DLP 整段解得到）");
         (await rig.PublishedAsync(c, item)).Truncated.Should().BeTrue();
+        (await rig.H.Inspect(v => v.Store!.LoadTruncatedItems())).Should().BeEmpty("blob 以內容為由婉拒：D32 不再重排");
     }
+
+    /// <summary>很長的 base64 片段（像 base64 指令的輸出、每 76 字折行）</summary>
+    private static string Base64Output(int bytes)
+        => "$ base64 image.png" + (char)10
+           + string.Join((char)10, Convert.ToBase64String(Encoding.UTF8.GetBytes(new string('x', bytes))).Chunk(76).Select(chunk => new string(chunk)));
 
     // ───────────────────────────── 截斷過的項目重送（D32） ─────────────────────────────
 
@@ -442,6 +449,48 @@ public sealed class ItemBlobTests
         await rig.ReconnectAsync();
         await rig.SettleAsync();
         rig.Blobs.Heads.Should().Be(heads);
+    }
+
+    [Fact]
+    public async Task RequeueTruncatedForMedia_blob以內容婉拒的重排一次後記下來_重新啟動不再重新投影()
+    {
+        // blob 以內容為由婉拒的項目（例：很多張 base64 的差異卡）以前每次啟動都排進重送，整份紀錄重讀、重新投影，
+        // 結果每次都是「不走 blob，照舊截斷」
+        await using var rig = new Rig(media: false);
+        await rig.StartAsync();
+        var c = await rig.NewAsync();
+        var encoded = rig.Item(c, Tool(Base64Output(120_000)));
+        var plain = rig.Item(c, Tool(Words(40_000, "plain")));
+        ItemBlobRules.LongestBase64Run(encoded.Output!).Should().BeGreaterThan(ItemBlobRules.DlpDecodeWindowChars, "這個測試的前提");
+        await rig.SettleAsync();
+        (await rig.H.Inspect(v => v.Store!.LoadTruncatedItems())).Select(k => k.ItemId).Should().BeEquivalentTo([encoded.Id, plain.Id], "截斷時還沒有 media1：兩筆都要重排");
+        var encodedSent = rig.Sent(c, encoded).Count;
+
+        rig.H.Server.Features = WithMedia;
+        await rig.ReconnectAsync();
+        await rig.SettleAsync(8);
+
+        BlobRef(rig.Sent(c, plain)[^1], "output")!.Blob.Should().Be(Sha(MaskedOutput(plain)), "一般的長文字換成 blob 版");
+        rig.Sent(c, encoded).Should().HaveCount(encodedSent, "base64 的那筆重新投影的結果和送過的一樣：不重送");
+        (await rig.PublishedAsync(c, encoded)).Truncated.Should().BeTrue("仍是截斷版");
+        (await rig.H.Inspect(v => v.Store!.LoadTruncatedItems())).Should().BeEmpty("base64 的那筆記下「blob 以內容為由婉拒」，之後不再重排");
+
+        // 重新啟動（新的引擎、這次執行第一次協商出 media1）：不再排進重送、不再投影
+        var puts = rig.Blobs.Puts.Count;
+        await rig.RestartAsync();
+        await rig.SettleAsync(8);
+        (await rig.H.StateAsync()).Should().Be(SyncEngineState.Live);
+        (await rig.H.Inspect(v => v.ProjectedItems)).Should().Be(0, "內容沒變的項目一筆都不重新投影");
+        rig.Sent(c, encoded).Should().HaveCount(encodedSent);
+        rig.Blobs.Puts.Should().HaveCount(puts);
+
+        // 內容變了照常投影（照樣婉拒 blob、送新的截斷版）
+        encoded.Output = Base64Output(130_000);
+        rig.Changed(c, encoded);
+        await rig.SettleAsync();
+        var last = rig.Sent(c, encoded).Should().HaveCount(encodedSent + 1).And.Subject.Last();
+        IsTruncated(last, "output").Should().BeTrue();
+        (await rig.H.Inspect(v => v.Store!.LoadTruncatedItems())).Should().BeEmpty();
     }
 
     [Fact]
