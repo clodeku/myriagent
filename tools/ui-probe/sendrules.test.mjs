@@ -171,7 +171,34 @@ test('繼續鈕的自訂指令：去頭尾空白、空的用預設、太長截�
   assert.equal(S.continueTitle({ text: '  ' }), '繼續：送出「進度如何呢如果還沒做完就繼續」', '空的用預設');
 });
 
-test('enterSends：手機、平板的 Enter 換行，其他依設定', () => {
+test('enterHandheld：看系統、不看觸控指標——Windows 二合一照電腦的設定', () => {
+  const H = (userAgent, maxTouchPoints = 0) => S.enterHandheld({ userAgent, maxTouchPoints });
+  const WIN = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0';
+  assert.equal(H(WIN, 10), false, 'Surface（觸控 10 點、拆下鍵盤蓋時主要指標變觸控）照電腦的設定');
+  assert.equal(H(WIN, 0), false);
+  assert.equal(H('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15', 0), false, 'Mac');
+  assert.equal(H('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15', 5), true, 'iPadOS 的 Safari 自稱 Macintosh');
+  assert.equal(H('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', 5), true);
+  assert.equal(H('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', 5), true);
+  assert.equal(H('Mozilla/5.0 (Linux; Android 15; SM-X910) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', 10), true, 'Android 平板');
+  assert.equal(S.enterHandheld(), false, '沒有資料當電腦');
+});
+
+test('enterMode、enterSendTitle：電腦依漫遊的設定，手機、平板依這台自己的', () => {
+  const M = (o) => S.enterMode(o);
+  assert.equal(M({}), 'enter', '電腦沒有設定當開著');
+  assert.equal(M({ enterToSend: true }), 'enter');
+  assert.equal(M({ enterToSend: false }), 'ctrl');
+  assert.equal(M({ handheld: true, enterToSend: true }), 'button', '手機、平板不看漫遊的值');
+  assert.equal(M({ handheld: true, enterToSend: false, handheldEnterToSend: true }), 'enter', '這台自己開了');
+  assert.equal(M({ handheld: true, handheldEnterToSend: false }), 'button');
+  assert.equal(M({ enterToSend: false, handheldEnterToSend: true }), 'ctrl', '電腦不看手機的值');
+  assert.equal(S.enterSendTitle('enter'), '送出（Enter）');
+  assert.equal(S.enterSendTitle('ctrl'), '送出（Ctrl+Enter）');
+  assert.equal(S.enterSendTitle('button'), '送出');
+});
+
+test('enterSends：手機、平板預設 Enter 換行（開了這台的 Enter 送出才送），其他依設定', () => {
   const E = (o) => S.enterSends(o);
   // 桌面、開著 Enter 送出
   assert.equal(E({ enterToSend: true }), true);
@@ -184,7 +211,7 @@ test('enterSends：手機、平板的 Enter 換行，其他依設定', () => {
   assert.equal(E({ enterToSend: false, ctrlKey: true }), true);
   assert.equal(E({ enterToSend: false, ctrlKey: true, shiftKey: true }), false);
   assert.equal(E({ enterToSend: false, metaKey: true }), false, '桌面照舊只認 Ctrl');
-  // 手機、平板：不管設定，Enter 一律換行
+  // 手機、平板：預設（這台沒開）不管漫遊的設定，Enter 換行
   assert.equal(E({ handheld: true, enterToSend: true }), false);
   assert.equal(E({ handheld: true, enterToSend: false }), false);
   assert.equal(E({ handheld: true }), false);
@@ -192,6 +219,11 @@ test('enterSends：手機、平板的 Enter 換行，其他依設定', () => {
   assert.equal(E({ handheld: true, metaKey: true }), true, 'iPad 實體鍵盤的 ⌘+Enter');
   assert.equal(E({ handheld: true, metaKey: true, shiftKey: true }), false);
   assert.equal(E({ handheld: true, ctrlKey: true, altKey: true }), false);
+  // 手機、平板開了這台的 Enter 送出：Enter 送出、Shift+Enter 換行
+  assert.equal(E({ handheld: true, handheldEnterToSend: true }), true);
+  assert.equal(E({ handheld: true, handheldEnterToSend: true, enterToSend: false }), true, '不看漫遊的值');
+  assert.equal(E({ handheld: true, handheldEnterToSend: true, shiftKey: true }), false);
+  assert.equal(E({ handheld: true, handheldEnterToSend: true, altKey: true }), false);
 });
 
 test('menuRefocusesInput：手機、平板只有本來就在打字才把焦點放回輸入框', () => {

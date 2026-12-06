@@ -991,7 +991,8 @@ async function runMobileComposer() {
   // 手機（390×664、觸控）：整頁剛好是看得到的高度、輸入框在畫面內而且打得了字，字級至少 16px（iOS 點進去不自動放大）。
   // iOS 的 100vh 比看得到的區域高（輸入區被瀏覽器工具列蓋住）這件事 Chromium 模擬不出來，由 live-rules 的 CSS 掃描守（vh 一律配 dvh）
   const id = LF.CONV.idle;
-  const app = await openWithLayout('mobile-composer', layoutOf([[[id], id]]), { open: { vp: { w: 390, h: 664 }, hasTouch: true } });
+  // 手機的使用者代理：Enter 換不換行看系統、不看觸控（sendrules.enterHandheld），只有觸控、使用者代理是 Windows 的是 Surface 的平板姿勢
+  const app = await openWithLayout('mobile-composer', layoutOf([[[id], id]]), { open: { vp: { w: 390, h: 664 }, hasTouch: true, userAgent: ANDROID_UA } });
   await waitLoaded(app, [id]);
   const { page } = app;
   await page.click('#btnSidebar'); // 窄螢幕的側欄是蓋在工作區上的抽屜，先收起來（同 runChat390）
@@ -1023,7 +1024,7 @@ async function runMobileComposer() {
       title: el.title, inView: r.left >= 0 && r.right <= window.innerWidth, online: el.dataset.online };
   }, id);
   check('hubMobileDeviceName', !!dev && dev.name === 'OFFICE-PC' && dev.nameSeen && dev.iconSeen && !dev.textSeen && dev.inView && /在 OFFICE-PC 執行/.test(dev.title), dev);
-  // 觸控操作的 Enter 只換行、不送出（sendrules.enterSends，2026-10-29 使用者要求）：設定開著 Enter 送出也一樣，送出鈕照樣送得出去
+  // 手機的 Enter 預設只換行、不送出（sendrules.enterSends，2026-10-29 使用者要求）：電腦共用的設定開著 Enter 送出也一樣，送出鈕照樣送得出去
   await page.keyboard.press('Enter');
   await page.keyboard.type('第二行');
   await sleep(300);
@@ -1088,6 +1089,46 @@ async function runMobileComposer() {
   check('hubMobileMenuNoKeyboard', idlePerm.active !== 'input' && !idlePerm.menu && idleModel.active !== 'input' && !idleModel.menu
     && idleDismiss.active !== 'input' && !idleDismiss.menu && typingPerm.active === 'input' && typingModel.active === 'input',
     { idlePerm, idleModel, idleDismiss, typingPerm, typingModel });
+
+  // 手機設定頁的「Enter 送出」改的是這台自己的（2026-12-06 使用者回報：開著 Enter 送出按 Enter 還是送不出去——以前手機上的開關顯示各裝置
+  // 共用的值〔開著〕，Enter 卻一律換行）：預設關、說明寫只套用在這台；打開之後 Enter 送出、不送 setting（不改電腦的），關回去又換行
+  const enterRow = '.dlg-settings .set-row[data-setting="enterToSend"]';
+  const settingCmds = () => app.hub.cmds('setting').length;
+  const toggleEnter = async () => {
+    await page.tap('#btnSettings');
+    await page.waitForSelector('.dlg-settings .set-tab[data-tab="chat"]');
+    await page.tap('.dlg-settings .set-tab[data-tab="chat"]');
+    await page.waitForSelector(enterRow);
+    await sleep(150);
+    const before = await page.$eval(enterRow, (r) => ({ on: r.querySelector('input').checked, desc: r.querySelector('.set-desc').textContent }));
+    await page.tap(enterRow + ' .switch');
+    await sleep(150);
+    const after = await page.$eval(enterRow + ' input', (i) => i.checked);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.dlg-settings', { state: 'detached', timeout: 3000 }).catch(() => {});
+    await sleep(150);
+    return { before, after };
+  };
+  const set0 = settingCmds();
+  const sendsBefore = app.hub.cmds('send').length;
+  const on = await toggleEnter();
+  await page.tap(taSel(id));
+  await page.fill(taSel(id), '手機開了 Enter 送出');
+  await page.keyboard.press('Enter');
+  await sleep(400);
+  const onSent = app.hub.cmds('send').length === sendsBefore + 1;
+  const onState = await composerOf();
+  const stored = await page.evaluate(() => localStorage.getItem('myriagent.handheldEnterToSend'));
+  const off = await toggleEnter();
+  await page.tap(taSel(id));
+  await page.fill(taSel(id), '關回去');
+  await page.keyboard.press('Enter');
+  await sleep(300);
+  const offState = await composerOf();
+  check('hubMobileEnterOwnSetting', !on.before.on && /只套用在這台手機或平板/.test(on.before.desc) && on.after && onSent && onState.value === ''
+    && stored === '1' && off.before.on && !off.after && offState.value === '關回去' + String.fromCharCode(10) && offState.sendTitle === '送出'
+    && app.hub.cmds('send').length === sendsBefore + 1 && settingCmds() === set0 && (await page.evaluate(() => localStorage.getItem('myriagent.handheldEnterToSend'))) === null,
+  { on, onSent, onState, stored, off, offState, settings: settingCmds() - set0 });
   await HP.closePage(app);
 }
 
@@ -3198,6 +3239,7 @@ async function runVoiceDictationIos() {
 }
 
 const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1';
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36';
 
 /**
  * 聽寫時的音量格（第十一批，2026-11-08）：iPhone 的聽寫本來就先開著麥克風、每 100 ms 讀一次音量（voicemsg.js 的 gumHold），
@@ -6665,7 +6707,7 @@ const SCENARIOS = [
   { checks: ['hubDraftRecreatedAfterServerRestart'], run: runDraftRecreate },
   { checks: ['hubConversationClosedClosesPane'], run: runClosedClosesPane },
   { checks: ['hubChat390NoHScroll', 'hubPhoneNoPageZoom'], run: runChat390 },
-  { checks: ['hubMobileComposer', 'hubMobileDeviceName', 'hubMobileEnterNewline', 'hubMobileSendApart', 'hubMobileMenuNoKeyboard'], run: runMobileComposer },
+  { checks: ['hubMobileComposer', 'hubMobileDeviceName', 'hubMobileEnterNewline', 'hubMobileSendApart', 'hubMobileMenuNoKeyboard', 'hubMobileEnterOwnSetting'], run: runMobileComposer },
   { checks: ['hubMobileLightboxTouch'], run: runMobileLightbox },
   { checks: ['hubTabletLightboxTouch'], run: runTabletLightbox },
   { checks: ['hubTabletAcctsFolded', 'hubTabletSwipePanels'], run: runTabletPanels },

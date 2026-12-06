@@ -178,15 +178,42 @@ export function rejectedSent(pending, text) {
 }
 
 /**
- * 輸入框按 Enter 要不要送出（composer.js 的 onKeyDown；不送出就照預設換行）。
- * 手機、平板（觸控操作，voicemsgrules.isHandheld）的 Enter 一律換行，用送出鈕送出（2026-10-29 使用者要求：螢幕鍵盤沒有 Shift+Enter
- * 可以換行）；接了實體鍵盤時 Ctrl／⌘＋Enter 照樣送出。其他依設定 enterToSend：開著是 Enter 送出、Shift+Enter 換行，
- * 關掉是 Ctrl+Enter 送出。Alt+Enter 一律不送
+ * Enter 照「這台手機或平板自己的設定」的裝置：手機、平板的系統——使用者代理是 Android、iPhone、iPad、iPod、Mobile，或自稱 Macintosh
+ * 但有多點觸控（iPadOS 的 Safari）。螢幕鍵盤沒有 Shift+Enter 可以換行（2026-10-29 使用者要求），所以這類裝置預設 Enter 換行。
+ * 不看主要指標是不是觸控（voicemsgrules.isHandheld 會看）：Windows 的二合一（Surface）拆下或折起鍵盤蓋時，瀏覽器核心把主要指標
+ * 改報成觸控，以前因此 Enter 一律換行、不管設定（2026-12-06 使用者回報：Surface 上開著「Enter 送出」按 Enter 還是送不出去）。
+ * Windows、macOS 的觸控鍵盤有 Shift、隨時接得上實體鍵盤，一律照電腦的設定
  */
-export function enterSends({ shiftKey, ctrlKey, metaKey, altKey, enterToSend, handheld } = {}) {
+export function enterHandheld({ userAgent, maxTouchPoints } = {}) {
+  const ua = typeof userAgent === 'string' ? userAgent : '';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  return /Macintosh/.test(ua) && Number(maxTouchPoints) > 1;
+}
+
+/**
+ * 這台按 Enter 會怎樣：'enter'＝Enter 送出、Shift+Enter 換行；'ctrl'＝Ctrl+Enter 送出、Enter 換行；'button'＝Enter 換行、用送出鈕送出
+ * （接了實體鍵盤時 Ctrl／⌘＋Enter 照樣送出）。電腦依 enterToSend（桌面是宿主的設定，瀏覽器版是伺服器的漫遊偏好；預設開）；
+ * 手機、平板（enterHandheld）依這台自己存的 handheldEnterToSend（composer.js 的 enterOnHandheld，預設關）——漫遊偏好是各裝置共用的，
+ * 電腦上開著不代表手機也要；以前手機、平板的開關照樣顯示漫遊的值（開著），Enter 卻一律換行
+ */
+export function enterMode({ enterToSend, handheld, handheldEnterToSend } = {}) {
+  if (handheld) return handheldEnterToSend === true ? 'enter' : 'button';
+  return enterToSend !== false ? 'enter' : 'ctrl';
+}
+
+/**
+ * 輸入框按 Enter 要不要送出（composer.js 的 onKeyDown；不送出就照預設換行）：照 enterMode。
+ * Shift+Enter、Alt+Enter 一律不送；Enter 不送出的模式下，電腦用 Ctrl+Enter、手機與平板接了實體鍵盤時用 Ctrl／⌘＋Enter 送出
+ */
+export function enterSends({ shiftKey, ctrlKey, metaKey, altKey, enterToSend, handheld, handheldEnterToSend } = {}) {
   if (altKey || shiftKey) return false;
-  if (handheld) return !!(ctrlKey || metaKey);
-  return enterToSend !== false || !!ctrlKey;
+  if (enterMode({ enterToSend, handheld, handheldEnterToSend }) === 'enter') return true;
+  return handheld ? !!(ctrlKey || metaKey) : !!ctrlKey;
+}
+
+/** 送出鈕的說明（閒置時）：手機、平板沒開 Enter 送出時只寫「送出」 */
+export function enterSendTitle(mode) {
+  return mode === 'enter' ? '送出（Enter）' : mode === 'ctrl' ? '送出（Ctrl+Enter）' : '送出';
 }
 
 /**

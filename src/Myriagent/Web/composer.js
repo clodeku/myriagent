@@ -22,7 +22,7 @@ import { createDraftSync, noteSent } from './draftsync.js';
 import { keyFxDue, KEY_FX_MS, fxGapDue, FOCUS_FX_GAP_MS, INJECT_FX_GAP_MS, sendArmed, parseTurnTokens, gaugeFx, meterCells, infoWindows, rttLabel, tokenRate, pruneRateSamples, rateLabel, compactDrop, fmtTokK, byteRate, uploadReadout, smoothRate, delegateMeta } from './fxrules.js';
 import { sessionTotals } from './remoterules.js';
 import { MATRIX_GLYPHS, fmtShort, fmtTokens } from './tokenrules.js';
-import { showsSending, failureOf, CONTINUE_TEXT, continueTextOf, continueTitle, enterSends, menuRefocusesInput } from './sendrules.js';
+import { showsSending, failureOf, CONTINUE_TEXT, continueTextOf, continueTitle, enterSends, enterMode, enterHandheld, enterSendTitle, menuRefocusesInput } from './sendrules.js';
 import { isHandheld } from './voicemsgrules.js';
 import { calmMotion } from './theme.js';
 import { tempFx } from './fxburst.js';
@@ -59,7 +59,7 @@ const SEARCH_UNKNOWN_TEXT = '沒有收到那台電腦的回覆，請再輸入一
 /** 〔遠端〕所有輸入區正在上傳或加進輸入區的晶片（伺服器換版時判斷有沒有未送出的東西，liveview.onInit） */
 /** 主要指標是觸控（平板接了鍵盤、觸控板時會變，所以每次都問） */
 const coarseMq = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
-/** 手機或平板（觸控操作）：Enter 一律換行、用送出鈕送出（sendrules.enterSends） */
+/** 手機或平板（觸控操作，含 Windows 二合一的平板姿勢）：選單關掉後焦點不放回輸入框（sendrules.menuRefocusesInput）。Enter 送不送出另外看系統（isEnterHandheld） */
 const handheld = () => isHandheld({ coarsePointer: !!(coarseMq && coarseMq.matches), userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints });
 
 const inFlight = new Set();
@@ -86,6 +86,41 @@ export function setContinueLocal(text) {
   } catch { /* 無痕模式等存不了：這次執行照樣用預設 */ }
   for (const c of live) c.updateSend();
   return t;
+}
+
+// ───── 手機、平板的「Enter 送出」 ─────
+// 電腦照宿主的設定 enterToSend（瀏覽器版是伺服器的漫遊偏好，各裝置共用、預設開）；手機、平板（sendrules.enterHandheld）改存在這個瀏覽器、
+// 預設關（Enter 換行，用送出鈕送出）——設定頁在手機、平板上的「Enter 送出」開關改的是這一份（settings.js）
+const HANDHELD_ENTER_KEY = 'myriagent.handheldEnterToSend';
+let handheldEnter = null;
+
+/** 這台是不是照手機、平板的「Enter 送出」（sendrules.enterHandheld：看系統，不看觸控指標） */
+export function isEnterHandheld() {
+  return enterHandheld({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints });
+}
+
+/** 〔手機、平板〕這個瀏覽器存的「Enter 送出」；沒存過（或讀不到）是 false */
+export function enterOnHandheld() {
+  if (handheldEnter === null) {
+    try { handheldEnter = localStorage.getItem(HANDHELD_ENTER_KEY) === '1'; } catch { handheldEnter = false; }
+  }
+  return handheldEnter;
+}
+
+/** 〔手機、平板〕存「Enter 送出」（關掉就清掉＝預設），開著的輸入區跟著換說明 */
+export function setEnterOnHandheld(on) {
+  handheldEnter = on === true;
+  try {
+    if (handheldEnter) localStorage.setItem(HANDHELD_ENTER_KEY, '1');
+    else localStorage.removeItem(HANDHELD_ENTER_KEY);
+  } catch { /* 無痕模式等存不了：這次執行照樣用 */ }
+  for (const c of live) { c.updatePlaceholder(); c.updateSend(); }
+}
+
+/** 這台按 Enter 會怎樣（sendrules.enterMode）：'enter'、'ctrl'、'button' */
+function currentEnterMode() {
+  const handheld = isEnterHandheld();
+  return enterMode({ enterToSend: state.settings.enterToSend, handheld, handheldEnterToSend: handheld && enterOnHandheld() });
 }
 
 // ───── 〔桌面遠端操作〕宿主代傳的上傳（web-protocol 的 peerUpload，sync-protocol 14.7） ─────
@@ -1277,7 +1312,7 @@ export class Composer {
   // ───── 送出 ─────
   updatePlaceholder() {
     const hd = this.header;
-    const enter = state.settings.enterToSend !== false || handheld(); // 手機、平板沒有 Ctrl+Enter 可說：一律用送出鈕
+    const enter = currentEnterMode() !== 'ctrl'; // 只有電腦關掉 Enter 送出時才提示 Ctrl+Enter（手機、平板沒開時用送出鈕，沒有按鍵可說）
     let p;
     if (hd && hd.accountMissing && !this.isReplica()) p = '這個對話的帳戶已被移除，請先更換帳戶';
     else if (this.runningNow()) p = this.steers() ? '執行中，送出的訊息會直接插入這一輪，代理下一步就讀到' : '執行中，可以先輸入下一則訊息';
@@ -1341,9 +1376,8 @@ export class Composer {
     const armed = sendArmed(this.hadContent, has);
     this.hadContent = has;
     if (armed && this.userTyping && !this.sendBtn.disabled && !this.sendBtn.hidden && !calmMotion()) replayClass(this.sendBtn, 'fx-armed', 620);
-    const enter = state.settings.enterToSend !== false;
     const steer = running && this.steers();
-    const sendTitle = handheld() ? '送出' : enter ? '送出（Enter）' : '送出（Ctrl+Enter）';
+    const sendTitle = enterSendTitle(currentEnterMode());
     this.sendBtn.title = steer ? '插入這一輪（不等這一輪完成，代理下一步就讀到）' : running ? '加入佇列（這一輪完成後送出）' : resume ? '從佇列第一則繼續送出' : sendTitle;
     this.sendBtn.classList.toggle('queueing', running); // 不叫 queue：會套到佇列面板 .queue 的 margin、padding、虛線框（chat.css）
     this.sendBtn.classList.toggle('resume', resume);
@@ -1631,8 +1665,10 @@ export class Composer {
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
       && this.recallHistory(e.key === 'ArrowUp' ? 'up' : 'down')) { e.preventDefault(); return; }
     if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); this.cyclePermission(); return; }
-    if (e.key === 'Enter' && enterSends({ shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey,
-      enterToSend: state.settings.enterToSend, handheld: handheld() })) { e.preventDefault(); this.send(); }
+    if (e.key !== 'Enter') return;
+    const hand = isEnterHandheld();
+    if (enterSends({ shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey,
+      enterToSend: state.settings.enterToSend, handheld: hand, handheldEnterToSend: hand && enterOnHandheld() })) { e.preventDefault(); this.send(); }
   }
 
   /**
@@ -1811,7 +1847,7 @@ export class Composer {
       row.addEventListener('click', () => this.acceptSuggest(i));
       box.append(row);
     });
-    box.append(h('div', { class: 'sg-foot', text: s.type === 'cmd' ? '↑↓ 選擇　Enter 插入指令　Esc 關閉' : s.error && !s.items.length ? (handheld() ? 'Esc 關閉' : 'Enter 送出訊息　Esc 關閉') : '↑↓ 選擇　Enter／Tab 插入帳戶或路徑　Esc 關閉' }));
+    box.append(h('div', { class: 'sg-foot', text: s.type === 'cmd' ? '↑↓ 選擇　Enter 插入指令　Esc 關閉' : s.error && !s.items.length ? ({ enter: 'Enter 送出訊息　Esc 關閉', ctrl: 'Ctrl+Enter 送出訊息　Esc 關閉' }[currentEnterMode()] || 'Esc 關閉') : '↑↓ 選擇　Enter／Tab 插入帳戶或路徑　Esc 關閉' }));
     box.hidden = false;
     // 往上展開的高度不超過輸入框上緣到視窗頂端（留 8px）：2×2 上排窗格放不下 300px 時，最前面（已選取）的幾項不會跑到視窗外
     box.style.maxHeight = Math.max(80, Math.min(300, Math.floor(this.box.getBoundingClientRect().top) - 6 - 8)) + 'px';

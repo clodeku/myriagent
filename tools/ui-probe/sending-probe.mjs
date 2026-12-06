@@ -307,4 +307,47 @@ export async function runSending(ctx, vp) {
   } finally {
     await closeApp(light);
   }
+
+  // Windows 二合一的平板姿勢（Surface 拆下或折起鍵盤蓋時主要指標變觸控）照設定 Enter 送出（2026-12-06 使用者回報：開著「Enter 送出」按 Enter
+  // 還是送不出去——以前主要指標是觸控就當成手機、平板，Enter 一律換行、不管設定）。Chrome 的觸控模擬＝Windows 的使用者代理＋pointer: coarse＋10 點觸控
+  const touch = await openApp('sending-touch', { vp, layout: LAYOUT, hostSetup: (host) => host.ignore.add('send') });
+  try {
+    const { page: tp, host: th } = touch;
+    await waitConv(tp, 'c2');
+    const cdp = await tp.context().newCDPSession(tp);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 10 });
+    const d = driver(ctx, touch, 'c2');
+    const env = await tp.evaluate(() => ({ coarse: matchMedia('(pointer: coarse)').matches, touch: navigator.maxTouchPoints, windows: /Windows/.test(navigator.userAgent) }));
+    const title = () => tp.evaluate((s) => document.querySelector(s + ' .cbtn.send').title, d.sel);
+    await tp.fill(d.ta, '平板姿勢');
+    const title1 = await title();
+    const e1 = await d.submit('平板姿勢按 Enter 送出');
+    const sent1 = d.sends().some((m) => m.text === '平板姿勢按 Enter 送出');
+    // Shift+Enter 照樣換行
+    await tp.fill(d.ta, '第一行');
+    await tp.focus(d.ta);
+    await tp.keyboard.press('Shift+Enter');
+    await tp.keyboard.type('第二行');
+    const shiftValue = await tp.inputValue(d.ta);
+    // 關掉 Enter 送出：Enter 換行、Ctrl+Enter 送出，說明跟著換
+    th.settings.enterToSend = false;
+    await th.send({ type: 'settings', settings: th.settings });
+    await ctx.settle(tp, 150);
+    await tp.fill(d.ta, '關掉之後');
+    await tp.focus(d.ta);
+    const before = d.sends().length;
+    await tp.keyboard.press('Enter');
+    await ctx.settle(tp, 200);
+    const offNewline = d.sends().length === before && (await tp.inputValue(d.ta)) === '關掉之後' + String.fromCharCode(10);
+    const title2 = await title();
+    await tp.keyboard.press('Control+Enter');
+    await ctx.until(() => d.sends().length > before, 2000);
+    const offCtrl = d.sends().length === before + 1;
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    check('sendingEnterWindowsTouch', env.coarse && env.touch === 10 && env.windows && title1 === '送出（Enter）' && sent1 && e1.input === ''
+      && shiftValue === '第一行' + String.fromCharCode(10) + '第二行' && offNewline && title2 === '送出（Ctrl+Enter）' && offCtrl,
+    { env, title1, sent1, input1: e1.input, shiftValue, offNewline, title2, offCtrl });
+  } finally {
+    await closeApp(touch);
+  }
 }

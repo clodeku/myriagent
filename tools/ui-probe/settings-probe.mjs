@@ -21,7 +21,7 @@ const layoutOf = () => {
   const tabs = Array.from(d.querySelectorAll('.set-tab'));
   const rects = tabs.map((t) => t.getBoundingClientRect());
   return {
-    width: Math.round(d.getBoundingClientRect().width),
+    width: d.offsetWidth, // 版面的寬度：進場的 scale(.98) 轉場還沒播完時外框的寬度會小 2%（app.css 的 .dlg 的 @starting-style）
     navLeft: nav.right <= pr.left + 1, navTop: nav.bottom <= pr.top + 1,
     vertical: rects.every((r, i) => i === 0 || r.top >= rects[i - 1].bottom - 1),
     horizontal: rects.every((r, i) => i === 0 || r.left >= rects[i - 1].right - 1),

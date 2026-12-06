@@ -12,7 +12,7 @@ import { h, reconcile, copyToClipboard, fmtRelative, fmtElapsed, replayClass, se
 import { icon, providerMark } from './icons.js';
 import { post, state, onHostMessage, EFFORT_LABEL, EFFORT_DESC, permissionTone, isStandalone } from './store.js';
 import { openDialog, openMenu, segmented, switchControl, confirmDialog, spinner } from './ui.js';
-import { confirmFullAccess, toneColor, continueLocal, setContinueLocal } from './composer.js';
+import { confirmFullAccess, toneColor, continueLocal, setContinueLocal, isEnterHandheld, enterOnHandheld, setEnterOnHandheld } from './composer.js';
 import { CONTINUE_TEXT, CONTINUE_MAX, continueTextOf } from './sendrules.js';
 import { renderCli, cliCheckButton } from './dashboard.js';
 import { applySettings } from './theme.js';
@@ -93,7 +93,10 @@ export function openSettings(opts = {}) {
   const sw = (key, label) => switchControl({ checked: s[key] !== false, label, onChange: (v) => set(key, v) });
   // 動態效果：桌面專屬（瀏覽器模式是 null，不建）
   const fxSw = has('visualEffects') ? sw('visualEffects', '動態效果') : null;
-  const enterSw = switchControl({ checked: s.enterToSend !== false, label: 'Enter 送出', onChange: (v) => set('enterToSend', v) });
+  // Enter 送出：電腦是宿主的設定（瀏覽器版是伺服器的漫遊偏好）；手機、平板改的是這個瀏覽器自己存的那一份、不送 setting（composer.js 的 enterOnHandheld）
+  const enterLocal = isEnterHandheld();
+  const enterOn = (cur) => (enterLocal ? enterOnHandheld() : cur.enterToSend !== false);
+  const enterSw = switchControl({ checked: enterOn(s), label: 'Enter 送出', onChange: (v) => (enterLocal ? setEnterOnHandheld(v) : set('enterToSend', v)) });
   const notifySw = sw('notifications', '系統通知');
   // 排程失敗時自動請代理診斷（桌面、掛了排程讀取器才有；宿主送 null 時不建）
   const schedDiagSw = s.scheduleAutoDiagnose != null ? sw('scheduleAutoDiagnose', '排程失敗時自動請代理診斷') : null;
@@ -192,7 +195,9 @@ export function openSettings(opts = {}) {
     schedDiagSw && row('排程失敗時自動請代理診斷', '排程頁裡代理建立或納入管理的排程開始失敗時，自動在它的管理對話請代理找原因（只診斷、不修改，最後列出建議的修法等你決定）。同一個排程 24 小時內最多一次、每天最多 10 次，帳戶的每週額度剩不到 10% 時只通知不診斷。失敗時的語音與系統通知照上面的開關。', schedDiagSw, 'scheduleAutoDiagnose'));
   put('app', null, appSec && appSec.node);
   put('chat', '輸入',
-    row('Enter 送出', '關閉時改用 Ctrl+Enter 送出，Enter 換行。手機與平板的 Enter 一律換行，用送出鈕送出。', enterSw, 'enterToSend'),
+    row('Enter 送出', enterLocal
+      ? '只套用在這台手機或平板（存在這個瀏覽器）。預設關閉：Enter 換行，用送出鈕送出。開啟後 Enter 送出，螢幕鍵盤就不能換行了（接了實體鍵盤時用 Shift+Enter 換行）。'
+      : '關閉時改用 Ctrl+Enter 送出，Enter 換行。手機與平板在各自的設定頁另外設定（預設 Enter 換行，用送出鈕送出）。', enterSw, 'enterToSend'),
     idleWarnSw && row('閒置很久的 Claude 對話送出前提醒', 'Claude 的提示快取保留 1 小時：閒置超過 1 小時的對話，下一則會把整份上下文重算一次。開著時，Claude 估計這一則會用掉 5 小時額度的 5% 以上（Claude 給的門檻）才在送出前先問一聲。', idleWarnSw, 'claudeIdleResumeWarning'),
     cont.node);
   put('quota', '額度用完時',
@@ -249,7 +254,7 @@ export function openSettings(opts = {}) {
     const cur = state.settings;
     theme.setValue(cur.theme || 'dark');
     if (document.activeElement !== size) { size.value = String(cur.fontSize || 14); syncSize(); }
-    enterSw.input.checked = cur.enterToSend !== false;
+    enterSw.input.checked = enterOn(cur);
     notifySw.input.checked = cur.notifications !== false;
     if (traySw) traySw.input.checked = cur.closeToTray !== false;
     if (bootSw) {

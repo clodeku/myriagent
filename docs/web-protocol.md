@@ -1684,7 +1684,7 @@ MyriagentHub 主機（伺服器）自己的負載（`deviceStats` 的 `hub`）�
 ```
 
 ### Settings
-〔同步〕瀏覽器模式只有 `theme`、`fontSize`、`enterToSend`、`notifications` 四個鍵。瀏覽器模式的設定頁只顯示這四個鍵（`settings.js` 的 `ROAMING_KEYS`），外加這個瀏覽器自己的語音通知開關與它底下的語速、音調（`data-setting="voiceLocal"`，存在 `localStorage`、不送 `setting`，見 `speak`），以及輸入區「繼續」鈕的指令（`data-setting="continueLocal"`，存在 `localStorage` 的 `myriagent.continueText`、不送 `setting`；沒存過＝預設）：沒有列的區塊、沒有區塊的分頁不建；對話框開著時模式變了就重建。
+〔同步〕瀏覽器模式只有 `theme`、`fontSize`、`enterToSend`、`notifications` 四個鍵。瀏覽器模式的設定頁只顯示這四個鍵（`settings.js` 的 `ROAMING_KEYS`），外加這個瀏覽器自己的語音通知開關與它底下的語速、音調（`data-setting="voiceLocal"`，存在 `localStorage`、不送 `setting`，見 `speak`），以及輸入區「繼續」鈕的指令（`data-setting="continueLocal"`，存在 `localStorage` 的 `myriagent.continueText`、不送 `setting`；沒存過＝預設）。手機、平板（`sendrules.enterHandheld`：看使用者代理，Android、iPhone、iPad 與 iPadOS 的 Safari；不看觸控指標，Windows 二合一照電腦）的「Enter 送出」開關改的是這個瀏覽器的 `localStorage` 的 `myriagent.handheldEnterToSend`（`'1'`＝開，沒存過＝關：Enter 換行），不送 `setting`、不看漫遊的 `enterToSend`：沒有列的區塊、沒有區塊的分頁不建；對話框開著時模式變了就重建。
 ```jsonc
 {
   "theme": "dark" | "light" | "system",
@@ -1702,7 +1702,7 @@ MyriagentHub 主機（伺服器）自己的負載（`deviceStats` 的 `hub`）�
   "autoUpdateCli": true,                // 偵測到 CLI 新版且沒有執行中的對話時自動更新
   "autoUpdateApp": true,                // app 自我更新：有新版時在背景下載、使用者閒置時重啟套用（只有從受管理的安裝位置執行時有效；AppUpdateView.managed 為 false 時網頁停用這個開關）
   "cliRestartPolicy": "SafePoint",      // 〔熱更新〕CLI 更新後：SafePoint＝在安全點立即切換並自動接續（預設）｜AfterTurn＝等這一輪結束再切換｜NextSend＝下次送出時才用新版；以 setting 修改，只接受這三個值
-  "enterToSend": true,                  // Enter 送出（false＝Ctrl+Enter 送出）
+  "enterToSend": true,                  // Enter 送出（false＝Ctrl+Enter 送出）；手機、平板不看它，看這個瀏覽器自己存的（見上）
   "claudeRemoteControl": true,          // Claude 對話的程序啟動時開啟 Remote Control（可從 claude.ai/code、Claude App 接手；開著的程序閒置 2 小時才回收，app 換版時也只重開 2 小時內有動靜的）；以 setting 修改，立即套用到活著的程序
   "claudeFallbackModel": "sonnet" | null,   // Claude 的備援模型（2026-10-25）：主模型過載或不能用時 CLI 自動改用（啟動時帶 `--fallback-model`，和對話的模型相同時不帶）；null＝不用。以 setting 修改，值要是 `conversationDefaults.Claude.models` 的其中一個（空字串＝不用），改了下一則訊息重開程序。設定頁在「模型設定」的 Claude Code 子分頁。桌面專屬
   "claudeIdleTokenRefresh": true,       // 閒置的 Claude 帳戶權杖過期、借不到同身分的新鮮權杖時，開一個不送訊息的 Claude 程序以 get_usage 代查用量（CLI 查的時候自己換發權杖，2026-10-26 起；不用額度）（每帳戶最多每小時一次）；以 setting 修改，打開時資料過時的 Claude 帳戶馬上再查。桌面專屬（瀏覽器版的設定頁不顯示，伺服器當成其他鍵回 invalid）
