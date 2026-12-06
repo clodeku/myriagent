@@ -66,7 +66,8 @@ internal static class Program
 
         var reader = new StreamReader(client, Utf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
         var writer = new StreamWriter(client, Utf8, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
-        writer.WriteLine(CliArgs.Request(parsed, conversation, token));
+        if (!TrySendRequest(writer, CliArgs.Request(parsed, conversation, token), stderr))
+            return ExitCodes.NotSent;
 
         var cancelSent = false;
         var cancelled = false;
@@ -105,6 +106,24 @@ internal static class Program
             return 0;
         stderr.WriteLine("[myriagent-remote] 和這台的 Clode Myriagent 的連線中斷，不知道指令有沒有執行完");
         return ExitCodes.Unknown;
+    }
+
+    /// <summary>
+    /// 送出第一行的要求。連上之後、送出之前 app 關掉了管道（換版交棒的那一秒；以前以未處理的 IOException「Pipe is broken」當掉）時
+    /// 說明並回 false：要求沒有送到 app，照「沒有送出」回報（<see cref="ExitCodes.NotSent"/>），代理稍後再試就好
+    /// </summary>
+    internal static bool TrySendRequest(TextWriter writer, string request, TextWriter stderr)
+    {
+        try
+        {
+            writer.WriteLine(request);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            stderr.WriteLine($"myriagent-remote：沒有送出，這台的 Clode Myriagent 關掉了連線（{ex.Message}）；app 可能正在重新啟動（例如換版），等幾秒再試");
+            return false;
+        }
     }
 }
 

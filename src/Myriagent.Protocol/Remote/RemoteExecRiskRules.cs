@@ -14,7 +14,8 @@ internal sealed record RemoteExecRisk(string Category, string Match);
 /// 要求或繞過系統管理員權限、系統範圍的登錄檔、刪除系統資料夾／使用者資料夾的根／整顆磁碟、帳戶與檔案權限、防毒防火牆與安全設定、
 /// 服務與驅動程式、移除已安裝的程式、看不到內容的指令（編碼過的、下載後直接執行的）。
 /// </para>
-/// 比對前轉小寫、拿掉 cmd 的 <c>^</c> 與 PowerShell 的反引號（跳脫字元），再另外以拿掉引號的版本比一次（<c>sh"u"tdown</c>）。純函式
+/// 比對前轉小寫、拿掉 cmd 的 <c>^</c> 與 PowerShell 的反引號（跳脫字元），再另外以拿掉引號的版本比一次（<c>sh"u"tdown</c>）。
+/// 不會被執行的搜尋樣式（<c>-match "python|bash"</c>、grep 的樣式）先遮掉；刪除時在系統資料夾裡被執行的程式不算要刪的位置。純函式
 /// </summary>
 internal static class RemoteExecRiskRules
 {
@@ -140,6 +141,23 @@ internal static class RemoteExecRiskRules
         // Git Bash 的根與磁碟（/、/*、/c/、/c/windows）
         $@"|(?<![\w.~$/-])/\*?{End}|(?<!\w)/[a-z]/\*?{End}|(?<!\w)/[a-z]/(windows|program files|programdata|users/?{End})");
 
+    /// <summary>
+    /// 比對用的字串常值（搜尋樣式）：PowerShell 比較運算子（-match、-like、-replace、-eq…）右邊的、Select-String 的 -Pattern、
+    /// select-string／findstr／grep／rg 選項之後的第一個參數。它們是資料、不會被執行，裡面的 | 是正規表示式的「或」
+    /// （例：<c>Where-Object { $_.Name -match "python|bash" }</c> 以前被當成把輸出交給 bash 執行）
+    /// </summary>
+    private static readonly Regex PatternOperand = R(
+        $@"(?<lead>{B}-[ic]?(eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split)\s+" +
+        $@"|{B}-pattern(\s*:\s*|\s+)" +
+        $@"|{B}(select-string|sls|findstr|grep|egrep|fgrep|rg)(\.exe)?(\s+[-/][a-z][\w-]*)*\s+)" +
+        @"(?<q>['""])(?<body>[^'""\n]*)\k<q>");
+
+    /// <summary>
+    /// 被執行的程式與腳本：系統資料夾裡的這種路徑是要執行的程式，不是要刪的資料夾。
+    /// 引號裡的可以接著參數（<c>cmd /c "%SystemRoot%\System32\where.exe node"</c>）；路徑裡有萬用字元的不算
+    /// </summary>
+    private static readonly Regex ProgramPath = R(@"^[^*?]*?\.(exe|com|bat|cmd|ps1|msc|cpl)(?=\s|$)");
+
     /// <summary>高風險時回原因；不是高風險回 null。<paramref name="shell"/> 目前不影響判斷（各殼層的寫法一起比）</summary>
     public static RemoteExecRisk? Classify(string? shell, string? command)
     {
@@ -150,8 +168,18 @@ internal static class RemoteExecRiskRules
         // 遮成一段夠長的英數字，-EncodedCommand 後面接的照樣認得出來
         command = Base64Blob.Replace(command, m => LooksLikeData(m.Value) ? MaskedBlob : m.Value);
         var plain = command.ToLowerInvariant().Replace("^", string.Empty, StringComparison.Ordinal).Replace("`", string.Empty, StringComparison.Ordinal);
+        plain = PatternOperand.Replace(plain, MaskPatternOperand);
         var unquoted = plain.Replace("\"", string.Empty, StringComparison.Ordinal).Replace("'", string.Empty, StringComparison.Ordinal);
         return Check(plain) ?? (unquoted == plain ? null : Check(unquoted));
+    }
+
+    /// <summary>搜尋樣式的內容換成一個字；雙引號裡有 <c>$( )</c> 的不換（PowerShell 會執行它：<c>"$(iwr … | iex)"</c>）</summary>
+    private static string MaskPatternOperand(Match match)
+    {
+        var quote = match.Groups["q"].Value;
+        if (quote == "\"" && match.Groups["body"].Value.Contains("$(", StringComparison.Ordinal))
+            return match.Value;
+        return match.Groups["lead"].Value + quote + "x" + quote;
     }
 
     private static RemoteExecRisk? Check(string text)
@@ -168,10 +196,38 @@ internal static class RemoteExecRiskRules
             return new RemoteExecRisk(Hidden, Clip(invoke.Value));
 
         var delete = DeleteVerb.Match(text);
-        if (delete.Success && ProtectedPath.Match(text) is { Success: true } path)
-            return new RemoteExecRisk(Delete, Clip(delete.Value.Trim() + " … " + path.Value.Trim()));
+        if (delete.Success && FirstProtectedTarget(text) is { } path)
+            return new RemoteExecRisk(Delete, Clip(delete.Value.Trim() + " … " + path.Trim()));
         return null;
     }
+
+    /// <summary>
+    /// 指令裡第一個刪除時要確認的位置。在系統資料夾裡被執行的程式（<c>&amp; C:\Windows\System32\tar.exe</c>、<c>"C:\Program Files\Git\bin\git.exe"</c>）不算：
+    /// 那是要執行的程式、不是要刪的資料夾（例：解壓縮之後刪掉自己的 tar 檔，以前 tar.exe 的路徑被判成刪除系統資料夾）。
+    /// 帶萬用字元的照樣算（<c>C:\Windows\Temp\*.exe</c>）
+    /// </summary>
+    private static string? FirstProtectedTarget(string text)
+    {
+        for (var match = ProtectedPath.Match(text); match.Success; match = match.NextMatch())
+        {
+            if (!IsProgramPath(text, match))
+                return match.Value;
+        }
+
+        return null;
+    }
+
+    /// <summary>從符合的位置接到整段路徑（在引號裡就到對應的引號，否則到空白或分隔符號），看它是不是程式</summary>
+    private static bool IsProgramPath(string text, Match match)
+    {
+        var quote = (match.Index > 0 && text[match.Index - 1] is '"' or '\'') ? text[match.Index - 1] : '\0';
+        var end = match.Index + match.Length;
+        while (end < text.Length && (quote != '\0' ? text[end] != quote : !IsPathEnd(text[end])))
+            end++;
+        return ProgramPath.IsMatch(text[match.Index..end]);
+    }
+
+    private static bool IsPathEnd(char ch) => char.IsWhiteSpace(ch) || ch is '\'' or '"' or ';' or '|' or '&' or '(' or ')' or ',';
 
     /// <summary>可能是 Base64 資料的一段（只有 Base64 的字元、至少 64 個）</summary>
     private static readonly Regex Base64Blob = new(@"[A-Za-z0-9+/]{64,}={0,2}", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));

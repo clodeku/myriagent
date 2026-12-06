@@ -56,6 +56,50 @@ public sealed class SignalRSyncTransportTests
         failure.Detail.Should().Be("伺服器連不上");
     }
 
+    /// <summary>
+    /// 呼叫途中連線斷掉：一律轉成暫時性的 SyncTransportException，引擎照退避重連、不記成本機的錯誤。
+    /// 伺服器逾時（30 秒沒收到伺服器的訊息，SignalR 以 TimeoutException 結束在途的呼叫）常在筆電睡醒時發生
+    /// </summary>
+    [Fact]
+    public async Task 呼叫途中伺服器逾時_算暫時性的斷線_不是本機的錯誤()
+    {
+        var timeout = new TimeoutException("Server timeout (30000.00ms) elapsed without receiving a message from the server.");
+
+        var thrown = await Record.ExceptionAsync(() => SignalRSyncTransport.RunAsync(() => Task.FromException(timeout), handshake: false, CancellationToken.None));
+
+        var failure = thrown.Should().BeOfType<SyncTransportException>().Which.Failure;
+        failure.Kind.Should().Be(SyncFailureKind.Transient);
+        thrown!.InnerException.Should().BeSameAs(timeout);
+    }
+
+    [Theory]
+    [InlineData(typeof(TimeoutException), true)]
+    [InlineData(typeof(TaskCanceledException), true)]
+    [InlineData(typeof(InvalidOperationException), true)]
+    [InlineData(typeof(ObjectDisposedException), true)]
+    [InlineData(typeof(IOException), true)]
+    [InlineData(typeof(System.Net.WebSockets.WebSocketException), true)]
+    [InlineData(typeof(System.Security.Authentication.AuthenticationException), true)]
+    [InlineData(typeof(ArgumentException), false)]
+    [InlineData(typeof(NullReferenceException), false)]
+    [InlineData(typeof(Newtonsoft.Json.JsonSerializationException), false)]
+    public void 哪些例外算連線斷掉(Type type, bool loss)
+    {
+        var ex = type == typeof(ObjectDisposedException) ? new ObjectDisposedException("x") : (Exception)Activator.CreateInstance(type)!;
+        SignalRSyncTransport.IsConnectionLoss(ex).Should().Be(loss, type.Name);
+    }
+
+    [Fact]
+    public async Task 不是連線的錯誤照原樣丟出_交握中斷線算未證明()
+    {
+        var bug = new ArgumentException("程式的錯誤");
+        (await Record.ExceptionAsync(() => SignalRSyncTransport.RunAsync(() => Task.FromException(bug), handshake: false, CancellationToken.None)))
+            .Should().BeSameAs(bug, "程式的錯誤要讓引擎記下來，不能當成斷線");
+
+        var thrown = await Record.ExceptionAsync(() => SignalRSyncTransport.RunAsync(() => Task.FromException(new TimeoutException()), handshake: true, CancellationToken.None));
+        thrown.Should().BeOfType<SyncTransportException>().Which.Failure.Kind.Should().Be(SyncFailureKind.NotProven);
+    }
+
     private static SyncConnectRequest Request(Uri server) => new(server, server, "chd_test", DevTrustEnv: true);
 
     private static int FreePort()

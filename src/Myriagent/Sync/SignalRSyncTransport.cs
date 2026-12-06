@@ -343,27 +343,35 @@ internal sealed class SignalRSyncTransport(TimeSpan? connectTimeout = null) : IS
             await RunAsync(async () => result = await connection.InvokeAsync<T>(method, argument, ct), handshake, ct);
             return result;
         }
+    }
 
-        /// <summary>hub 方法的錯誤一律轉成 <see cref="SyncTransportException"/>（取消照原樣丟出）</summary>
-        private static async Task RunAsync(Func<Task> call, bool handshake, CancellationToken ct)
+    /// <summary>hub 方法的錯誤一律轉成 <see cref="SyncTransportException"/>（取消照原樣丟出）</summary>
+    internal static async Task RunAsync(Func<Task> call, bool handshake, CancellationToken ct)
+    {
+        try
         {
-            try
-            {
-                await call();
-            }
-            catch (HubException ex)
-            {
-                throw new SyncTransportException(SyncFailureRules.Classify(null, SyncFailureRules.HubErrorCode(ex.Message), false, handshake), ex);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException or WebSocketException or AuthenticationException)
-            {
-                // 連線在呼叫途中被關（SignalR 以 TaskCanceledException 結束未完成的呼叫）或已經不在：交握中算 not_proven，其他是暫時性的
-                throw new SyncTransportException(SyncFailureRules.Classify(null, null, false, handshake), ex);
-            }
+            await call();
+        }
+        catch (HubException ex)
+        {
+            throw new SyncTransportException(SyncFailureRules.Classify(null, SyncFailureRules.HubErrorCode(ex.Message), false, handshake), ex);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (IsConnectionLoss(ex))
+        {
+            // 連線在呼叫途中斷掉或已經不在：交握中算 not_proven，其他是暫時性的
+            throw new SyncTransportException(SyncFailureRules.Classify(null, null, false, handshake), ex);
         }
     }
+
+    /// <summary>
+    /// 呼叫途中連線斷掉的例外：連線被關時 SignalR 以 TaskCanceledException 結束未完成的呼叫、連線已經不在是 InvalidOperationException（含 ObjectDisposedException）、
+    /// 傳輸層的錯誤，以及伺服器逾時——30 秒沒收到伺服器的任何訊息時 SignalR 關掉連線，在途的呼叫以 TimeoutException 結束
+    /// （例：筆電睡醒的那一下；以前當成本機的錯誤記 ERROR、斷線原因寫成「本機同步處理失敗」）
+    /// </summary>
+    internal static bool IsConnectionLoss(Exception ex)
+        => ex is OperationCanceledException or InvalidOperationException or IOException or WebSocketException or AuthenticationException or TimeoutException;
 }

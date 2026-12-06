@@ -52,7 +52,8 @@ internal static class Program
 
         var reader = new StreamReader(client, Utf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
         var writer = new StreamWriter(client, Utf8, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
-        writer.WriteLine(CliArgs.Request(parsed, conversation, token));
+        if (!TrySendRequest(writer, CliArgs.Request(parsed, conversation, token), stderr))
+            return 3;
         string? line;
         try
         {
@@ -68,6 +69,24 @@ internal static class Program
             return 3;
         }
         return CliArgs.Print(line, stdout, stderr, parsed.Json);
+    }
+
+    /// <summary>
+    /// 送出要求。連上之後、送出之前 app 關掉了管道（換版交棒的那一秒；以前會以未處理的 IOException 當掉）時說明並回 false：
+    /// 要求沒有送到 app，定時訊息沒有改動，稍後再試就好
+    /// </summary>
+    internal static bool TrySendRequest(TextWriter writer, string request, TextWriter stderr)
+    {
+        try
+        {
+            writer.WriteLine(request);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            stderr.WriteLine($"myriagent-schedule：沒有送出，這台的 Clode Myriagent 關掉了連線（{ex.Message}）；app 可能正在重新啟動（例如換版），等幾秒再試");
+            return false;
+        }
     }
 }
 
