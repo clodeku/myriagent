@@ -749,6 +749,35 @@ test('SWITCH_NEEDS_WHEN_同電腦的AccountSwitchRules_RemoteNeedsWhen_照字面
   assert.equal(A.SWITCH_NEEDS_WHEN, '還有背景工作在跑，換帳戶會停掉它們：請選現在換，或等背景工作結束後再換');
 });
 
+test('switchStopsBackground_宿主留不住原本的程序時才問_平常直接換', () => {
+  const bg = { count: 1, tasks: [{ tool: '執行指令', title: 'npm run dev' }] };
+  assert.equal(A.switchStopsBackground({ running: false, background: bg, switchStopsBackground: true }), true);
+  // 平常（宿主把原本的程序留著跑背景工作）：沒有這個欄位，換帳戶不問
+  assert.equal(A.switchStopsBackground({ running: false, background: bg }), false);
+  assert.equal(A.switchStopsBackground({ running: false, background: bg, switchStopsBackground: null }), false);
+  for (const bad of ['true', 1, {}, false]) assert.equal(A.switchStopsBackground({ background: bg, switchStopsBackground: bad }), false, JSON.stringify(bad));
+  assert.equal(A.switchStopsBackground({ switchStopsBackground: true }), false, '沒有背景工作：沒有什麼會被停掉');
+  for (const bad of [null, undefined, 'x', []]) assert.equal(A.switchStopsBackground(bad), false, JSON.stringify(bad));
+});
+
+test('ownBackground_換帳戶會停掉的只有目前程序的背景工作_已經留在別的程序的不算', () => {
+  const bg = { count: 3, carriedCount: 2, startedAt: 5, tasks: [
+    { tool: '執行指令', title: 'npm run dev', carried: 'Claude 主帳戶' },
+    { tool: '執行指令', title: 'npm test' },
+    { tool: '子代理', title: null, carried: 'Claude 主帳戶' }] };
+  assert.deepEqual(A.ownBackground(bg), { count: 1, carriedCount: 2, startedAt: 5, tasks: [{ tool: '執行指令', title: 'npm test' }] });
+  assert.equal(A.backgroundSwitchConfirm('Claude 副帳戶', 'Claude', 'Claude', A.ownBackground(bg)).message,
+    '還有 1 個背景工作在跑（npm test）。換帳戶會關掉目前的程序，背景工作會跟著停止。', '對話框只說會被停掉的那幾個');
+  // 沒有留守的：原樣
+  const plain = { count: 2, tasks: [{ tool: 'a', title: 'x' }, { tool: 'b', title: 'y' }] };
+  assert.deepEqual(A.ownBackground(plain), plain);
+  // 數字對不上（宿主說會停掉背景工作，至少有一個）
+  assert.equal(A.ownBackground({ count: 1, carriedCount: 4, tasks: [] }).count, 1);
+  assert.equal(A.ownBackground({ count: 2, carriedCount: 'x', tasks: 'y' }).count, 2);
+  assert.deepEqual(A.ownBackground({ count: 2, carriedCount: 'x', tasks: 'y' }).tasks, []);
+  for (const bad of [null, undefined, 'x', []]) assert.equal(A.ownBackground(bad), null, JSON.stringify(bad));
+});
+
 test('backgroundSwitchCommand_一律帶when_現在換是now_其他都是等背景工作結束', () => {
   assert.deepEqual(A.backgroundSwitchCommand('c', 'a2', 'now'), { cmd: 'setAccount', conversationId: 'c', accountId: 'a2', when: 'now' });
   assert.deepEqual(A.backgroundSwitchCommand('c', 'a2', 'turnEnd'), { cmd: 'setAccount', conversationId: 'c', accountId: 'a2', when: 'turnEnd' });

@@ -47,14 +47,29 @@
 | ev | 何時 | 主要欄位 |
 |---|---|---|
 | `bg.start` | 背景工作的清單多了一個 | `tool`、`kind`、`title`、`detail`（命令列）、`taskId`（Claude）、`stopId`、`count`（目前總數）、`running`（這一輪還在跑時開始的） |
-| `bg.end` | 清單少了一個 | 同上，另有 `sec`（跑了多久）。`how: "sessionReplaced"`＝換了會話，舊程序的背景工作跟著沒了；`how: "accountSwitch"`＝換帳戶關掉了程序（當下記，另帶 `to`：換到的帳戶）；這時帶 `tools`、`count` |
+| `bg.end` | 清單少了一個 | 同上，另有 `sec`（跑了多久）。`how: "sessionReplaced"`＝換了會話，舊程序的背景工作跟著沒了；`how: "accountSwitch"`＝換帳戶關掉了程序（當下記，另帶 `to`：換到的帳戶；2026-12-06 起只有留不住原本的程序時才會，平常是 `carry.start`）；這時帶 `tools`、`count` |
 | `bg.count` | 清單沒變、只有數量變了（對不到工具卡的背景工作） | `count`、`before`、`listed` |
 | `bg.finished` | Codex 或 Grok 的背景指令跑完（中樞會接續） | `toolId`、`title`、`status`、`exitCode`、`sec`、`stoppedByUser` |
 | `bg.continue` | 背景指令跑完，中樞隱藏送出接續訊息 | `continues`（第幾次）、`finished`、`stillRunning` |
 | `bg.notContinued` | 背景指令跑完，但不接續 | `why`：`queuePaused` 或 `limit`（自動接續上限 10 次） |
-| `bg.stop` | 使用者按了停止背景工作 | `all`、`tool`、`count`、`stopped`、`error` |
+| `bg.stop` | 使用者按了停止背景工作 | `all`、`tool`、`count`、`stopped`、`error`、`carried`（停的包含留在換帳戶之前的程序裡的） |
 | `bg.check` | CLI 換版停掉了等背景工作的對話的背景工作，之後請代理確認 | `phase`：`queued`／`sent`／`notChecked`（高風險操作不自動確認）、`risk`、`bg` |
 | `acct.defer` | 使用者選了要換的帳戶、還有背景工作在跑（2026-10-27：換帳戶會關掉程序），等背景工作結束才換 | `phase`：`waiting`（開始等，帶 `bgCount`、`bg`）／`applied`（背景工作都結束、換過去了）／`cancelled`（選回目前的帳戶）／`replaced`（執行中又選了帳戶）／`switched`（換成別的帳戶）／`unusable`（選的帳戶登出、移除）／`same`；`to`：選的帳戶 |
+
+### 留守的程序（換帳戶時留著跑背景工作的舊程序，2026-12-06）
+
+背景工作還在跑時換帳戶，原本的程序不關、留著把背景工作跑完，結果交給新帳戶的代理（`AgentHub.Carried.cs`）。這時不記 `bg.end` 的 `accountSwitch`（背景工作沒有停）。
+
+| ev | 何時 | 主要欄位 |
+|---|---|---|
+| `carry.start` | 換帳戶時把原本的程序留下來 | `from`（原帳戶）、`to`（換到的帳戶）、`instance`、`count`、`tools`、`carried`（這個對話現在留了幾個程序） |
+| `carry.work` | 留守的程序回報的背景工作清單變了 | `from`、`count`、`was`（之前幾個）、`tools` |
+| `carry.result` | 留守的一個背景工作有結果了（之後交給代理） | `from`、`label`、`outcome`（`Completed`／`Failed`／`Stopped`／`Lost`）、`why`（被中斷的原因）、`quiet`（使用者自己停的：不交給代理）、`summaryChars`、`outputChars`、`sec`（留守了多久） |
+| `carry.interrupt` | 留守的程序自己開了一輪（CLI 在背景工作完成後叫回代理），馬上停下 | `from`、`n`（清單沒變、連續第幾次；超過 8 次就結束那個程序）、`count` |
+| `carry.request` | 留守的程序要核准、提問或確認計畫：自動回覆 | `from`、`kind`（`approval`／`question`／`plan`）、`allowed`（換走當時是完全自動的核准才允許）、`what` |
+| `carry.end` | 留守的程序關掉了 | `from`、`how`：`done`（背景工作都結束了）／`processExit`、`processGone`（程序意外結束）／`interruptLimit`／`accountRemoved`／`cliUpdate`（這種 CLI 要更新，等了 30 分鐘或立即套用）／`delete`／`appExit`；`left`、`tools`（關掉時還在跑的）、`interrupts`、`sec` |
+| `carry.continue` | 留守的背景工作有結果，中樞隱藏送出交給代理 | `continues`（第幾次，和 `bg.continue` 共用上限）、`results`、`stillRunning` |
+| `carry.notContinued` | 有結果但不自動交給代理（附在使用者的下一則訊息） | `why`：`queuePaused` 或 `limit`；`results`（幾個） |
 
 ### Claude 的工作
 
@@ -107,7 +122,7 @@
 
 | ev | 何時 | 主要欄位 |
 |---|---|---|
-| `update.state` | app 更新的階段或阻擋原因變了 | `stage`、`blocker`、`staged`、`userRequested`；被擋著時另有 `bgBlockers`：背景工作擋著更新的對話（`conv`、`title`、`why`、`running`、`bgCount`）。`why` 是為什麼放不開（代碼同 `restart.keep` 的 `why`；另有 `cannotDetach`〔這次排空試過放不開〕、`situation:<情況>`〔照規則不放的情況〕）——放得開的對話不擋更新，所以「背景工作還在跑」擋著時先看這一欄 |
+| `update.state` | app 更新的階段或阻擋原因變了 | `stage`、`blocker`、`staged`、`userRequested`；被擋著時另有 `bgBlockers`：背景工作擋著更新的對話（`conv`、`title`、`why`、`running`、`bgCount`）。`why` 是為什麼放不開（代碼同 `restart.keep` 的 `why`；另有 `cannotDetach`〔這次排空試過放不開〕、`situation:<情況>`〔照規則不放的情況〕、`carried`〔背景工作在換帳戶時留下來的舊程序裡，留守的程序不跨 app 換版〕）——放得開的對話不擋更新，所以「背景工作還在跑」擋著時先看這一欄 |
 | `update.drain` | 開始 app 更新的排空 | `conversations`：每個有程序的對話在做什麼（`running`、`waitingUser`、`remoteControl`、`bg`、`programs`） |
 | `barrier.begin`／`barrier.ready`／`barrier.end` | 每種代理的更新屏障開始、全部停下、結束 | `provider`、`appUpdate`、`closedIdle`、`held`、`outcome`、`sec` |
 | `restart.wait` | 某個對話的換版改了在等什麼 | `state`、`subject`、`waitedSec`、`running`、`bg` |

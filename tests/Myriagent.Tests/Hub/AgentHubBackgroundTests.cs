@@ -126,7 +126,9 @@ public sealed class AgentHubBackgroundTests
         s.HasLiveBackgroundWork = true;
         h.OnUi(() => h.Hub.BackgroundWaitingCount).Should().Be(1);
 
-        // 換了帳戶（背景工作還在跑時要確認現在換，2026-10-27；沒確認的等背景工作結束才換）：會話換新的，舊會話的背景工作不算
+        // 換了帳戶、留不住舊程序（2026-12-06 起平常留得住：背景工作留在舊程序跑完、照樣算，AgentHubCarriedSessionTests；這裡關掉）：
+        // 確認現在換的，會話換新的，舊會話的背景工作跟著停了、不算
+        h.Ui.Invoke(() => h.Hub.CarryOnAccountSwitch = false);
         h.Command(h.Main, "setAccount", new { conversationId = id, accountId = h.Claude2.Id, when = AccountSwitchRules.WhenNow });
         h.OnUi(() => h.Hub.BackgroundWaitingCount).Should().Be(0);
     }

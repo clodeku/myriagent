@@ -80,7 +80,7 @@ const FX_ONLY = process.argv.includes('--fx'); // 只跑對話框的視覺效果
 const CONTRAST_ONLY = process.argv.includes('--contrast'); // 只跑資訊文字的對比（runVisualChecks 的 textContrastAA 等）
 const LAUNCH_ONLY = process.argv.includes('--launch'); // 只跑輸入區上方的執行列（launch-probe.mjs）
 const SENDING_ONLY = process.argv.includes('--sending'); // 只跑送出中（sending-probe.mjs）
-const ACCOUNT_ONLY = process.argv.includes('--account'); // 只跑換帳戶的選擇框與待換標記（runAccountSwitch：執行中；runAccountSwitchBackground：背景工作還在跑）
+const ACCOUNT_ONLY = process.argv.includes('--account'); // 只跑換帳戶的選擇框與待換標記（runAccountSwitch：執行中；runAccountSwitchBackground：背景工作還在跑而留不住原本的程序；runAccountSwitchCarried：留得住、直接換）
 const ACCT_NAME_ONLY = process.argv.includes('--acct-name'); // 只跑側欄帳戶名稱的跑馬燈（runAccountNameMarquee）
 const AGY_ONLY = process.argv.includes('--agy'); // 只跑自訂代理選單、Artifact／Mermaid 預覽、匯入本機對話的檢查（runAgyAll8）
 const FIXES_ONLY = process.argv.includes('--fixes'); // 只跑對話框與選單修補項目的檢查（runConversationFixes）
@@ -436,8 +436,11 @@ class FakeHost {
             this.pushHeader(id);
             break;
           }
-          // 這一輪結束了、背景工作還在跑（同 AgentHub.SetAccount，2026-10-27）：沒有明確的 now 就等背景工作結束才換，標頭的 pendingAccount 帶 background
-          if (!c.header.running && !c.header.isDraft && c.header.background && (m.when !== 'now' || m.accountId === c.header.accountId)) {
+          // 這一輪結束了、背景工作還在跑（同 AgentHub.SetAccount）：平常原本的程序留著把背景工作跑完（2026-12-06），直接換、下面把背景工作標成留在原帳戶的程序；
+          // 明確要等的（when turnEnd），或留不住原本的程序（標頭的 switchStopsBackground，2026-10-27 的規則）又沒有明確的 now：等背景工作結束才換，標頭的 pendingAccount 帶 background
+          const keeps = !c.header.switchStopsBackground;
+          if (!c.header.running && !c.header.isDraft && c.header.background
+            && (m.accountId === c.header.accountId || (keeps ? m.when === 'turnEnd' : m.when !== 'now'))) {
             const target = m.accountId === c.header.accountId ? null : this.accounts.find((a) => a.id === m.accountId);
             c.header = Object.assign({}, c.header, { pendingAccount: target ? { accountId: target.id, label: target.label, when: 'turnEnd', background: true } : null });
             this.pushHeader(id);
@@ -445,7 +448,14 @@ class FakeHost {
           }
           const acc = this.accounts.find((a) => a.id === m.accountId);
           if (acc) {
+            const old = c.header;
             const nh = F.baseHeader(id, acc.id, c.header.title, { isDraft: c.header.isDraft, workingDirectory: c.header.workingDirectory, customFolder: c.header.customFolder });
+            if (!old.running && !old.isDraft && old.background && !old.switchStopsBackground) {
+              // 留守的程序：背景工作照樣列著，每一個帶 carried（原帳戶的名稱），carriedCount 是其中幾個留在別的程序
+              const from = this.accounts.find((a) => a.id === old.accountId);
+              const tasks = (old.background.tasks || []).map((t) => (t.carried ? t : Object.assign({}, t, { carried: from ? from.label : '原本的帳戶' })));
+              nh.background = Object.assign({}, old.background, { tasks, carriedCount: old.background.count });
+            }
             c.header = nh;
             const s = this.conversations.find((x) => x.id === id);
             if (s) { s.accountId = acc.id; s.provider = acc.provider; this.pushConversations(); }
@@ -6577,12 +6587,13 @@ async function runAccountSwitch(vp) {
 }
 
 /**
- * 這一輪結束了、背景工作還在跑時換帳戶（2026-10-27：換帳戶會關掉程序、背景工作跟著停）：先問現在換或等背景工作結束（預設），
- * 等的送 when turnEnd、晶片與選單標出、可以取消；現在換的送 when now
+ * 這一輪結束了、背景工作還在跑時換帳戶，宿主留不住原本的程序（標頭的 switchStopsBackground；2026-10-27 的規則：換帳戶會關掉程序、
+ * 背景工作跟著停）：先問現在換或等背景工作結束（預設），等的送 when turnEnd、晶片與選單標出、可以取消；現在換的送 when now。
+ * 平常留得住（2026-12-06）：runAccountSwitchCarried
  */
 async function runAccountSwitchBackground(vp) {
   const setup = (host) => {
-    host.conv('c4').header = Object.assign({}, host.conv('c4').header, { running: false, background: bgWork(Date.now()) });
+    host.conv('c4').header = Object.assign({}, host.conv('c4').header, { running: false, background: bgWork(Date.now()), switchStopsBackground: true });
     Object.assign(host.conversations.find((x) => x.id === 'c4'), { background: true });
   };
   const app = await openApp('account-switch-bg', { vp, layout: BG_LAYOUT, hostSetup: setup });
@@ -6651,6 +6662,74 @@ async function runAccountSwitchBackground(vp) {
   await page.click('.dlg-choice .dlg-foot button:text-is("現在換（停掉背景工作）")');
   const now = await until(() => host.received.filter((m) => m.cmd === 'setAccount')[n1] || null, 2000);
   check('accountBgNow', !!now && now.accountId === target.id && now.when === 'now', now);
+  await closeApp(app);
+}
+
+/**
+ * 這一輪結束了、背景工作還在跑時換帳戶，原本的程序留得住（2026-12-06，平常都是；使用者要求：切換時不要被背景工作擋住、背景工作繼續跑）：
+ * 不問、直接換（setAccount 不帶 when）；換過去之後背景工作照樣列在狀態列，滑過的清單、停止選單、詳細的選單標出它們留在原帳戶的程序
+ */
+async function runAccountSwitchCarried(vp) {
+  const setup = (host) => {
+    const bg = bgWork(Date.now());
+    bg.tasks = bg.tasks.map((t, i) => Object.assign({}, t, { key: 'k' + i, stopId: 's' + i }));
+    host.conv('c4').header = Object.assign({}, host.conv('c4').header, { running: false, background: bg });
+    Object.assign(host.conversations.find((x) => x.id === 'c4'), { background: true });
+  };
+  const app = await openApp('account-switch-carried', { vp, layout: BG_LAYOUT, hostSetup: setup });
+  const { page, host } = app;
+  const c4 = convSel('c4');
+  await waitConv(page, 'c4');
+  await settle(page, 300);
+  const from = host.accounts.find((a) => a.id === host.conv('c4').header.accountId);
+  const target = host.accounts.filter((a) => a.provider === from.provider && a.id !== from.id && !a.remoteOnly)[0];
+  const n0 = host.received.filter((m) => m.cmd === 'setAccount').length;
+  await page.click(`${c4} .ch-acct`);
+  await page.waitForSelector('.menu');
+  await page.click(`.menu .menu-item:has(.mi-label:text-is("${target.label}"))`);
+  const sent = await until(() => host.received.filter((m) => m.cmd === 'setAccount')[n0] || null, 2000);
+  await page.waitForFunction(([sel, label]) => document.querySelector(sel + ' .ch-acct .chip-label').textContent === label, [c4, target.label], { timeout: 3000 }).catch(() => {});
+  await settle(page, 300);
+  const asked = await page.evaluate(() => !!document.querySelector('.dlg'));
+  check('accountCarrySwitchesDirectly', !!sent && sent.accountId === target.id && !('when' in sent) && !asked
+    && host.received.filter((m) => m.cmd === 'setAccount').length === n0 + 1, { sent, asked });
+
+  // 換過去了：帳戶晶片是新帳戶，沒有「等背景工作結束才換」的標記；背景工作照樣在等，滑過的清單寫留在哪個帳戶的程序
+  const bg = await page.evaluate(bgState);
+  const chip = await page.evaluate((sel) => {
+    const el = document.querySelector(sel + ' .ch-acct');
+    return { label: el.querySelector('.chip-label').textContent, next: getComputedStyle(el.querySelector('.chip-next')).display !== 'none' };
+  }, c4);
+  const note = '〔留在「' + from.label + '」的程序〕';
+  check('accountCarryKeepsBackground', chip.label === target.label && !chip.next && bg.bgWait && !bg.running && bg.ringShown
+    && bg.text === '等 2 個背景工作回報：dotnet test Myriagent.slnx -c Release 等'
+    && bg.title.includes('\n・dotnet test Myriagent.slnx -c Release（已執行 12 分）' + note) && bg.title.includes('\n・檢查文件裡的連結（已執行不到 1 分）' + note)
+    && bg.tabRing && bg.rowRing, { chip, bg, note });
+  await page.locator(c4).screenshot({ path: path.join(OUT, 'account-carried.png') });
+  report.screenshots.push('account-carried.png');
+
+  // 停止選單：每個背景工作一列，說明最後一段是留在哪個帳戶的程序；選了照樣送 taskStop
+  const menuRows = () => page.evaluate(() => [...document.querySelectorAll('.menu .menu-item')].map((b) => ({
+    label: b.querySelector('.mi-label').textContent, desc: (b.querySelector('.mi-desc') || {}).textContent || null })));
+  await page.click(`${c4} .run-stop`);
+  await page.waitForSelector('.menu.menu-prog');
+  const stopRows = await menuRows();
+  await shot(page, 'account-carried-stop-menu');
+  await page.click('.menu .menu-item:has(.mi-label:text-is("檢查文件裡的連結"))');
+  const stop = await until(() => host.last('taskStop', (m) => m.conversationId === 'c4'), 2000);
+  check('accountCarryStopMenu', stopRows.length === 3
+    && stopRows[0].label === 'dotnet test Myriagent.slnx -c Release' && stopRows[0].desc === '執行指令・已執行 12 分・留在「' + from.label + '」的程序'
+    && stopRows[1].label === '檢查文件裡的連結' && stopRows[1].desc === '子代理・已執行 不到 1 分・留在「' + from.label + '」的程序'
+    && stopRows[2].label === '全部停止（2 個背景工作）' && !!stop && stop.stopId === 's1', { stopRows, stop });
+
+  // 詳細的選單也標出來
+  await page.keyboard.press('Escape');
+  await page.click(`${c4} .run-detail`);
+  await page.waitForSelector('.menu');
+  const detailRows = await menuRows();
+  await page.keyboard.press('Escape');
+  check('accountCarryDetailMenu', detailRows.length === 2 && detailRows[0].desc === '執行指令・留在「' + from.label + '」的程序'
+    && detailRows[1].desc === '子代理・留在「' + from.label + '」的程序', { detailRows });
   await closeApp(app);
 }
 
@@ -6977,7 +7056,7 @@ try {
     if (FLASH_ONLY) { if (full) await runHeadFlash(vp); continue; }
     if (CONTEXT_ONLY) { if (full) await runContext(vp); continue; }
     if (BG_ONLY) { if (full) await runBackgroundWait(vp); continue; }
-    if (ACCOUNT_ONLY) { if (full) { await runAccountSwitch(vp); await runAccountSwitchBackground(vp); } continue; }
+    if (ACCOUNT_ONLY) { if (full) { await runAccountSwitch(vp); await runAccountSwitchBackground(vp); await runAccountSwitchCarried(vp); } continue; }
     if (PERF_ONLY) { if (full) await runPerf({ openApp, closeApp, check, NOW }); continue; }
     const searchCtx = { openApp, closeApp, check, until, settle, contrastOf, outFile: (f) => { report.screenshots.push(f); return path.join(OUT, f); } };
     if (SEARCH_ONLY) { if (full) await runSearch(searchCtx, vp); continue; }
@@ -7032,6 +7111,7 @@ try {
       if (full) await runAgyAll8(vp);
       if (full) await runAccountSwitch(vp);
       if (full) await runAccountSwitchBackground(vp);
+      if (full) await runAccountSwitchCarried(vp);
       if (full) await runLaunch(launchCtx, vp);
       if (full) await runSending(launchCtx, vp);
       if (full) await runPerf({ openApp, closeApp, check, NOW });

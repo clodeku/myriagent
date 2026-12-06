@@ -1992,6 +1992,9 @@ internal sealed partial class AgentHub
         {
             // 自動更新不打擾：有任何對話在執行、等你回應或有背景工作，就什麼都不停
             int busy = mine.Count(c => c.Restart.Plan is { InFlight: true } || SituationOf(c) is not (CliRestartSituation.NoProcess or CliRestartSituation.Idle));
+            // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）也是這種 CLI 的程序、也有背景工作
+            if (!appUpdate)
+                busy += CarriedCount(provider);
             if (busy > 0)
             {
                 done.TrySetResult(new CliUpdatePreparation(Ready: false, ClosedIdle: 0, Held: 0, Busy: busy));
@@ -2030,6 +2033,9 @@ internal sealed partial class AgentHub
             else if (plan is { InFlight: true } || (plan is not { Drained: true } and not { DetachAtHandoff: true } && LiveProcess(c)))
                 busy++;   // 記成交棒時放開的（DetachAtHandoff）不算：它照常執行，最後一步才放開
         }
+        // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：CLI 更新最多等它們 BackgroundWaitLimit（同一般對話的背景工作）
+        if (barriers.TryGetValue(provider, out var barrier))
+            busy += CarriedHoldingBarrier(barrier);
         return (held, busy);
     }
 
@@ -2043,6 +2049,9 @@ internal sealed partial class AgentHub
         var (held, busy) = CountBarrier(provider);
         if (busy > 0)
             return;
+        // CLI 要換檔了：還留著的舊程序（等滿上限、立即套用）收掉，背景工作跟著停、告訴代理。app 更新的不在這裡關（app 結束時才關）
+        if (!barrier.AppUpdate)
+            RetireCarriedForCliUpdate(provider);
         barrier.Done.TrySetResult(new CliUpdatePreparation(Ready: true, barrier.ClosedIdle, held, Busy: 0));
         MarkCliDirty();
         Log.Info($"{provider} {(barrier.AppUpdate ? "app" : "CLI")} 更新前的對話都已停下（關閉 {barrier.ClosedIdle}、停下 {held}）");

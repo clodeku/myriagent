@@ -66,7 +66,9 @@ internal sealed partial class AgentHub
     /// </summary>
     internal bool BackgroundWorkRunning
         => conversations.Values.Any(c => !c.IsReplica && c.Session is { HasLiveBackgroundWork: true } && LiveProcess(c) && IsLive(c)
-                                         && !KeepsProcessAcrossUpdate(c));
+                                         && !KeepsProcessAcrossUpdate(c))
+           // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：不跨 app 換版，重啟會停掉它們
+           || conversations.Values.Any(c => !c.IsReplica && HasCarriedWork(c) && IsLive(c));
 
     /// <summary>
     /// 有沒有開著 Claude Remote Control 的對話可能正從 claude.ai 或 Claude App 在用（設計 9.1 條件 1；AppUpdateRestartRules.IsRemoteInUse）：

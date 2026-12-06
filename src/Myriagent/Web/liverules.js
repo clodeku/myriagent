@@ -345,14 +345,15 @@ export function statusLine(header, mode) {
  * 等背景工作回報（Header.background，只有桌面這台的對話）：代理這一輪結束了、它開始的背景工作（背景指令、背景子代理）還在跑——
  * 還算在進行，只是樣貌和執行中不同（虛線圈、不跑掃描光）。執行中照執行中顯示（回 null）。
  * 回 {count, text, title, startedAt}：text 是狀態列的一行（「等背景工作回報：npm test」「等 3 個背景工作回報：npm test 等」），title 是滑過看的完整說明
- * （給了 now 時每一個後面寫已執行多久），startedAt 是最早開始、還在跑的那一個的開始時間（Unix 毫秒；狀態列後面的計時器，不明是 null）
+ * （給了 now 時每一個後面寫已執行多久），startedAt 是最早開始、還在跑的那一個的開始時間（Unix 毫秒；狀態列後面的計時器，不明是 null）。
+ * 換帳戶時留在原帳戶的程序繼續跑的（tasks[].carried 是原帳戶的名稱，2026-12-06）在滑過的說明標出來
  */
 export function backgroundLine(header, now) {
   if (!isObj(header) || header.running === true || !isObj(header.background)) return null;
   const count = num(header.background.count);
   if (count === null || count < 1) return null;
   const tasks = Array.isArray(header.background.tasks) ? header.background.tasks.filter(isObj) : [];
-  const listed = tasks.map((t) => ({ name: str(t.title) || str(t.tool), at: num(t.startedAt) })).filter((t) => t.name !== null);
+  const listed = tasks.map((t) => ({ name: str(t.title) || str(t.tool), at: num(t.startedAt), carried: carriedNote(t) })).filter((t) => t.name !== null);
   const head = count === 1 ? '等背景工作回報' : '等 ' + count + ' 個背景工作回報';
   const text = listed.length ? head + '：' + listed[0].name + (count > 1 ? ' 等' : '') : head;
   const more = count - listed.length;
@@ -362,9 +363,18 @@ export function backgroundLine(header, now) {
     return '（已執行' + (span.startsWith('不到') ? '' : ' ') + span + '）';
   };
   const title = '代理這一輪已結束，背景工作完成後會自動接著處理'
-    + listed.map((t) => '\n・' + t.name + ran(t.at)).join('') + (listed.length && more > 0 ? '\n・另外 ' + more + ' 個' : '');
+    + listed.map((t) => '\n・' + t.name + ran(t.at) + (t.carried ? '〔' + t.carried + '〕' : '')).join('') + (listed.length && more > 0 ? '\n・另外 ' + more + ' 個' : '');
   const startedAt = num(header.background.startedAt);
   return { count, text, title, startedAt: startedAt !== null && startedAt > 0 ? startedAt : null };
+}
+
+/**
+ * 換帳戶時留在原帳戶的程序繼續跑的背景工作（Header.background.tasks[].carried 是原帳戶的名稱，不可信的字串）的說明：
+ * 「留在「A」的程序」；不是留守的回 null
+ */
+export function carriedNote(task) {
+  const from = isObj(task) ? str(task.carried) : null;
+  return from === null ? null : '留在「' + from + '」的程序';
 }
 
 /** 分頁與側欄那一列要不要顯示「等背景工作回報」：清單的 background（或標頭的 Header.background）而且不在執行中 */
@@ -392,7 +402,7 @@ export function backgroundStopMenu(background, now) {
     if (stopId === null) continue;
     const name = str(t.title) || str(t.tool) || '背景工作';
     const at = num(t.startedAt);
-    const desc = [str(t.title) ? str(t.tool) : null, at === null || at <= 0 || num(now) === null ? null : '已執行 ' + runningFor(at, now)]
+    const desc = [str(t.title) ? str(t.tool) : null, at === null || at <= 0 || num(now) === null ? null : '已執行 ' + runningFor(at, now), carriedNote(t)]
       .filter((x) => x !== null).join('・');
     rows.push({ label: name.length > STOP_LABEL_MAX ? name.slice(0, STOP_LABEL_MAX) + '…' : name, desc, stopId });
   }
@@ -424,7 +434,7 @@ export function taskDetailView(msg, task, now) {
   const m = isObj(msg) ? msg : {};
   const t = isObj(task) ? task : {};
   const at = num(t.startedAt);
-  const facts = [str(m.tool) || str(t.tool), at === null || at <= 0 || num(now) === null ? null : '已執行 ' + runningFor(at, now)]
+  const facts = [str(m.tool) || str(t.tool), at === null || at <= 0 || num(now) === null ? null : '已執行 ' + runningFor(at, now), carriedNote(t)]
     .filter((x) => x !== null).join('・');
   const base = { explain: str(m.explain), agentNote: str(m.agentNote), facts, content: str(m.content), contentLabel: str(m.contentLabel) || '內容' };
   if (str(m.error)) return { ...base, ended: true, hasOutput: false, text: '', meta: m.error };

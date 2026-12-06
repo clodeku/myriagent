@@ -2674,7 +2674,9 @@ internal sealed partial class ClaudeStreamParser
                     taskTypes.Remove(id, out var taskType);
                     // 背景活動日誌（結束的狀態與摘要；重開時被丟下的是 stopped＋「Orphaned by…」）
                     result.Events.Add(new AgentTaskLifecycleEvent(id, Ended: true, taskType ?? ClaudeStreamRules.StringField(message, "task_type"), null,
-                        ClaudeStreamRules.StringField(message, "tool_use_id"), Backgrounded: !foreground, ClaudeStreamRules.StringField(message, "status"), ClaudeStreamRules.StringField(message, "summary")));
+                        ClaudeStreamRules.StringField(message, "tool_use_id"), Backgrounded: !foreground, ClaudeStreamRules.StringField(message, "status"), ClaudeStreamRules.StringField(message, "summary"),
+                        OutputFile: ClaudeStreamRules.StringField(message, "output_file") is { Length: > 0 } outputFile ? outputFile : null,
+                        SummaryIsReport: message["summary_is_report"]?.Type == JTokenType.Boolean && message.Value<bool>("summary_is_report")));
                     // 子代理結束：最後的用量（帶 tool_use_id 與 usage 的才有）
                     if (ClaudeEventRules.Subagent(message, done: true) is { } finished)
                         result.Events.Add(new AgentSubagentUsageEvent(finished));

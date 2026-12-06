@@ -25,13 +25,13 @@ public sealed class AgentHubLocalSyncViewTests
         ["id", "accountId", "provider", "title", "group", "updatedAt", "workingDirectory", "customFolder", "running", "waiting", "background", "programCount", "unread", "titling"];
 
     /// <summary>
-    /// RenderHeader 原本的鍵（WP4.6 之前，加上執行中插入訊息的 steer、對話上方常駐的 lastPrompt、上下文用量提示的 context、背景工作的 background、代理另開的程式 programs、
+    /// RenderHeader 原本的鍵（WP4.6 之前，加上執行中插入訊息的 steer、對話上方常駐的 lastPrompt、上下文用量提示的 context、背景工作的 background、換帳戶會不會停掉背景工作的 switchStopsBackground、代理另開的程式 programs、
     /// 執行中選了另一個帳戶的 pendingAccount、一輪進行中即時 token 數的 turnLive、@ 其他帳戶委派的 accountDelegation）
     /// </summary>
     private static readonly string[] HeaderKeys =
     [
         "id", "accountId", "provider", "title", "model", "effort", "defaultEffort", "permission", "permissionModes", "models", "commands", "workingDirectory",
-        "customFolder", "recentFolders", "isDraft", "running", "steer", "status", "titling", "startedAt", "background", "programs", "lastTurn", "turnLive", "context", "accountMissing",
+        "customFolder", "recentFolders", "isDraft", "running", "steer", "status", "titling", "startedAt", "background", "switchStopsBackground", "programs", "lastTurn", "turnLive", "context", "accountMissing",
         "accountDelegation", "pendingAccount", "restart", "lastPrompt",
     ];
 

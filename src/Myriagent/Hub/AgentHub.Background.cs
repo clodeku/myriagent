@@ -45,7 +45,7 @@ internal sealed partial class AgentHub
     private sealed record BackgroundCheckRequest(ContinuationContext Context, string Notice);
 
     /// <summary>代理這一輪已結束、背景工作還在跑的對話數（系統匣、結束確認）</summary>
-    public int BackgroundWaitingCount => conversations.Values.Count(c => !c.Running && BackgroundOf(c) != null);
+    public int BackgroundWaitingCount => conversations.Values.Count(c => !c.Running && HasBackgroundWork(c));
 
     /// <summary>
     /// 會話只在背景工作的清單變了才發（已去重），一律重送標頭與清單。不能拿「改變前」的畫面比對：工作數變成 0 時會話的
@@ -77,9 +77,11 @@ internal sealed partial class AgentHub
             ? ev
             : null;
 
-    /// <summary>標頭的 background（docs/web-protocol.md 的 Header.background）：沒有背景工作是 null</summary>
-    private static JObject? RenderBackground(ConversationState c)
-        => BackgroundOf(c) is { } ev ? BackgroundWorkRules.View(ev.Count, ev.Tools, c.BackgroundStarts, c.BackgroundSince) : null;
+    /// <summary>
+    /// 標頭的 background（docs/web-protocol.md 的 Header.background）：沒有背景工作是 null。換帳戶時留著跑背景工作的舊程序的也併進來
+    /// （AgentHub.Carried.cs；那幾個帶 carried）
+    /// </summary>
+    private static JObject? RenderBackground(ConversationState c) => RenderBackgroundWithCarried(c);
 
     /// <summary>
     /// 第幾個背景工作的工具卡建立的時間（BackgroundWorkRules.Starts 的 cardStart）：會話帶了和工具同順序的卡片 id 才對得到（Codex；
@@ -96,10 +98,13 @@ internal sealed partial class AgentHub
     /// 之後跑完的 AgentToolCompletedEvent 才結束它們。前幾輪就留下來、現在還在跑的也照樣留著（背景指令跑著時使用者又送了一則：
     /// 以前那一輪結束就把它們標成完成）。回傳要留著的卡片
     /// </summary>
-    private HashSet<AgentChatItem> KeepBackgroundToolCards(ConversationState c, AgentTurnOutcome outcome)
+    private HashSet<AgentChatItem> KeepBackgroundToolCards(ConversationState c, AgentTurnOutcome outcome, bool carrying = false)
     {
         var kept = new HashSet<AgentChatItem>();
-        if (outcome != AgentTurnOutcome.Completed || BackgroundOf(c)?.ToolIds is not { Count: > 0 } ids)
+        // 留守的程序還在跑的背景指令（AgentHub.Carried.cs）：不受這一輪怎麼結束影響
+        KeepCarriedToolCards(c, kept);
+        // carrying＝這一輪是為了換帳戶停下的、舊程序會留著把背景指令跑完：卡片一樣留在執行中（不是被取消了）
+        if ((outcome != AgentTurnOutcome.Completed && !carrying) || BackgroundOf(c)?.ToolIds is not { Count: > 0 } ids)
             return kept;
         foreach (var id in ids)
         {

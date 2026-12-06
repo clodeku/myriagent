@@ -531,7 +531,9 @@ public sealed class AgentHubInterruptedTurnTests
         Background(h, switched, DevServer);
         h.CompleteTurn(switched);
         File.Exists(MarkerPath(h, switchId)).Should().BeTrue();
-        // 背景工作還在跑時要確認現在換（2026-10-27；沒確認的等背景工作結束才換）：新帳戶隱藏送出接續訊息，那一輪結束後不留標記
+        // 留不住舊程序（2026-12-06 起平常留得住、標記照留，AgentHubCarriedSessionTests；這裡關掉）、確認現在換：
+        // 新帳戶隱藏送出接續訊息，那一輪結束後不留標記
+        h.Ui.Invoke(() => h.Hub.CarryOnAccountSwitch = false);
         h.Command(h.Main, "setAccount", new { conversationId = switchId, accountId = h.Claude2.Id, when = AccountSwitchRules.WhenNow });
         h.CompleteTurn(h.Sessions[^1]);
         h.Ui.Invoke(() => h.Hub.RunMaintenance());

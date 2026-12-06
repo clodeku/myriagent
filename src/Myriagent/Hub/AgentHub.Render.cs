@@ -168,7 +168,7 @@ internal sealed partial class AgentHub
                 open++;
             if (c.Running)
                 running++;
-            else if (BackgroundOf(c) != null)
+            else if (HasBackgroundWork(c))
                 background++;
             if (AwaitsUser(c))
                 waiting++;
@@ -797,7 +797,7 @@ internal sealed partial class AgentHub
                 ["running"] = c.Running,
                 ["waiting"] = AwaitsUser(c),
                 // 有存活的背景工作（代理這一輪結束了也算還在進行）：分頁與側欄在沒有執行中時以「等背景工作回報」的樣貌顯示
-                ["background"] = BackgroundOf(c) != null,
+                ["background"] = HasBackgroundWork(c),
                 // 這個對話另開、還在跑的程式數（只有桌面這台的對話）：刪除前問要不要一併停止（AgentHub.BackgroundPrograms.cs）
                 ["programCount"] = c.IsReplica || c.IsDraft ? 0 : ShownPrograms(c).Count,
                 ["unread"] = c.Unread,
@@ -920,6 +920,9 @@ internal sealed partial class AgentHub
             ["startedAt"] = c.Running ? ToUnixMs(c.TurnStartedAt) : null,
             // 存活的背景工作（BackgroundWorkRules.View；沒有是 null）：代理這一輪結束了、在等它們回報時，網頁以不同的樣貌顯示還在進行
             ["background"] = RenderBackground(c),
+            // 現在換帳戶會停掉背景工作：目前的程序有背景工作、又留不住它（平常留得住——舊程序留著把背景工作跑完，AgentHub.Carried.cs——
+            // 不帶）。網頁只在這時先問「現在換還是等背景工作結束」（同 SetAccount 的判斷）
+            ["switchStopsBackground"] = !c.IsDraft && !c.IsReplica && c.Session?.HasLiveBackgroundWork == true && !CanCarry(c) ? true : null,
             // 代理另開、脫離 CLI 還在跑的程式（AgentHub.BackgroundPrograms.cs；沒有是 null）：網頁在晶片列顯示，可以停止
             ["programs"] = RenderConversationPrograms(c),
             // 輸入框下方那一行的 token 數：執行中是這一輪到目前為止的即時累計（turnLive），其他是上一輪（TurnTokenRules）

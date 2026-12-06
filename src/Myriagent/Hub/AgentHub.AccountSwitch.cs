@@ -392,19 +392,21 @@ internal sealed partial class AgentHub
         // 跨代理互換時接續訊息寫成換了代理（ApplyAccountChange 之後 Meta.Provider 就是新的）
         var fromProvider = c.Meta.Provider;
         var steps = AccountSwitchRules.RecentSteps(c.Items);
-        bool backgroundStopped = c.Session?.HasLiveBackgroundWork ?? false;
+        // 舊程序還有背景工作：留得住就留著跑完（AgentHub.Carried.cs；說明由送出時附上），留不住才是跟著停了
+        bool backgroundStopped = (c.Session?.HasLiveBackgroundWork ?? false) && !CanCarry(c);
         Log.Info($"對話 {c.Meta.Id} 執行中由帳戶 {c.Meta.AccountId} 改用 {account.Id}，從中斷處接著做");
 
         // 使用者自己選了帳戶：不再自動換回額度用完之前的原帳戶
         c.Meta.QuotaHome = null;
-        ApplyAccountChange(c, account);
+        var carried = ApplyAccountChange(c, account);
         if (pending.RememberAccount)
             settings.LastAccountId = account.Id;
         PublishAccountChange(c);
 
-        var notice = pending.AtTurnEnd
+        var notice = (pending.AtTurnEnd
             ? AccountSwitchRules.BuildChosenAfterQuotaNotice(previous?.Label, account.Label, loginLost)
-            : AccountSwitchRules.BuildUserSwitchNotice(previous?.Label, account.Label);
+            : AccountSwitchRules.BuildUserSwitchNotice(previous?.Label, account.Label))
+            + (carried != null ? CarriedWorkRules.KeptSentence(previous?.Label, account.Label, carried.Work.Count) : string.Empty);
         var text = pending.AtTurnEnd
             ? AccountSwitchRules.BuildChosenAfterQuotaContinuation(fromProvider, account.Provider, steps, backgroundStopped, loginLost: loginLost != null)
             : AccountSwitchRules.BuildUserSwitchContinuation(account.Provider, steps, backgroundStopped, fromProvider);
@@ -425,7 +427,8 @@ internal sealed partial class AgentHub
         var previous = accounts.Find(c.Meta.AccountId);
         var fromProvider = c.Meta.Provider;
         var steps = AccountSwitchRules.RecentSteps(c.Items);
-        bool backgroundStopped = c.Session?.HasLiveBackgroundWork ?? false;
+        // 舊程序還有背景工作：留得住就留著跑完（AgentHub.Carried.cs；說明由送出時附上），留不住才是跟著停了
+        bool backgroundStopped = (c.Session?.HasLiveBackgroundWork ?? false) && !CanCarry(c);
         var now = AccountSwitchClock();
         Log.Info($"對話 {c.Meta.Id} {(plan.LoginLost != null ? "的帳戶登入失效" : "額度用完")}，自動由帳戶 {c.Meta.AccountId} 改用 {account.Id} 繼續");
 
@@ -433,7 +436,7 @@ internal sealed partial class AgentHub
             c.Meta.Agent, c.Meta.OutputStyle, LoginLost: plan.LoginLost != null);
         var modelBefore = c.Meta.Model;
         var effortBefore = c.Meta.Effort;
-        ApplyAccountChange(c, account);
+        var carried = ApplyAccountChange(c, account);
         bool backHome = account.Id == home.AccountId;
         if (backHome)
         {
@@ -448,7 +451,8 @@ internal sealed partial class AgentHub
 
         var homeLabel = backHome ? null : accounts.Find(home.AccountId)?.Label;
         var notice = AccountSwitchRules.BuildNotice(previous?.Label, plan.FromResetsAt, account.Label, plan.ToResetsAt, now, homeLabel: homeLabel,
-            loginLost: plan.LoginLost, homeLoginLost: home.LoginLost);
+            loginLost: plan.LoginLost, homeLoginLost: home.LoginLost)
+            + (carried != null ? CarriedWorkRules.KeptSentence(previous?.Label, account.Label, carried.Work.Count) : string.Empty);
         var text = AccountSwitchRules.BuildContinuation(account.Provider, steps, backgroundStopped, fromProvider, loginLost: plan.LoginLost != null);
         _ = SendCoreAsync(c, text, new List<AgentAttachment>(), hiddenNotice: notice, hiddenNoticeKind: AgentNoticeKind.AccountSwitch, rememberLocal: false);
     }

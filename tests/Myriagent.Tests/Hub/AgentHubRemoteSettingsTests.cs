@@ -212,10 +212,33 @@ public sealed class AgentHubRemoteSettingsTests
     }
 
     [Fact]
-    public async Task 遠端setAccount_閒置而背景工作還在跑_沒帶when回conflict請網頁問_帶turnEnd等背景工作結束_帶now照換()
+    public async Task 遠端setAccount_閒置而背景工作還在跑_沒帶when_舊程序留著跑背景工作_直接換不再問()
     {
-        // 2026-11-26 使用者回報：手機看不到這台的背景工作，選了帳戶只出現「再選一次並選現在換」的提示，手機卻從來不問
+        // 2026-12-06 使用者要求：換帳戶時原本的工作連背景工作都要繼續，不要被「還有背景工作在跑」擋住（AgentHub.Carried.cs）
         using var h = new HubHarness();
+        var (id, s) = IdleConversation(h);
+        var tool = new AgentBackgroundTool("執行指令", "bash", "npm run dev", null);
+        s.HasLiveBackgroundWork = true;
+        s.LiveBackgroundTools = [tool];
+        h.Raise(s, new AgentBackgroundWorkEvent(1, [tool]));
+
+        var outcome = await RunAsync(h, "setAccount", id, new { accountId = "acc-claude2" }, tier: 2);
+
+        outcome.State.Should().Be(RemoteResultStates.Done, outcome.Message);
+        h.Conversation(id)!.AccountId.Should().Be("acc-claude2");
+        h.Conversation(id)!.DeferredAccount.Should().BeNull();
+        s.Disposed.Should().BeFalse("背景工作留在舊程序跑完");
+        s.StopRequests.Count.Should().Be(0);
+        h.Items(id)[^1].Text.Should().Be(CarriedWorkRules.SwitchedNotice("Claude 主帳戶", "Claude 副帳戶", 1));
+    }
+
+    [Fact]
+    public async Task 遠端setAccount_閒置而背景工作還在跑_留不住舊程序_沒帶when回conflict請網頁問_帶turnEnd等背景工作結束_帶now照換()
+    {
+        // 2026-11-26 使用者回報：手機看不到這台的背景工作，選了帳戶只出現「再選一次並選現在換」的提示，手機卻從來不問。
+        // 2026-12-06 起只有留不住舊程序時（app 或這種 CLI 正要換版、已經留了太多個；這裡以 CarryOnAccountSwitch 關掉）才問
+        using var h = new HubHarness();
+        h.Ui.Invoke(() => h.Hub.CarryOnAccountSwitch = false);
         var (id, s) = IdleConversation(h);
         s.HasLiveBackgroundWork = true;
         h.Raise(s, new AgentBackgroundWorkEvent(1, [new AgentBackgroundTool("執行指令", "bash", "npm run dev", null)]));

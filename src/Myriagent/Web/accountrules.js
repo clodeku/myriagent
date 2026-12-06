@@ -150,7 +150,8 @@ export function runningSwitchCommand(conversationId, accountId, when) {
 export const SWITCH_NOW = 'now';
 
 /**
- * 〔遠端〕那台閒置而背景工作還在跑、這邊的 setAccount 沒帶 when 時被拒的說明（同電腦的 AccountSwitchRules.RemoteNeedsWhen，照字面比對；
+ * 〔遠端〕那台閒置而背景工作還在跑、留不住原本的程序（2026-12-06 起平常留得住、直接換，不會被拒）、這邊的 setAccount 沒帶 when 時被拒的說明
+ * （同電腦的 AccountSwitchRules.RemoteNeedsWhen，照字面比對；
  * 2026-11-26 使用者回報：手機上選了帳戶只出現延後的提示、提示叫人再選一次並選現在換，手機卻從來不問）。
  * 瀏覽器版與其他電腦的對話看不到那台的背景工作，沒辦法事先問：收到這個再問「現在換／背景工作結束後再換」、帶 when 重送
  */
@@ -180,6 +181,25 @@ export function backgroundSwitchConfirm(label, fromProvider, toProvider, backgro
       { value: SWITCH_AT_TURN_END, label: '背景工作結束後再換', primary: true },
     ],
   };
+}
+
+/**
+ * 現在換帳戶會不會停掉背景工作（標頭的 switchStopsBackground，只有桌面這台的對話有；2026-12-06）：宿主平常把原本的程序留著、讓背景工作跑完
+ * （結果交給新帳戶的代理），換帳戶不必先問；留不住時（app 或這種 CLI 正要換版、已經留了太多個）才是 true——那時才問「現在換／背景工作結束後再換」
+ */
+export function switchStopsBackground(header) {
+  return isObj(header) && header.switchStopsBackground === true && isObj(header.background);
+}
+
+/**
+ * 換帳戶會停掉的背景工作（給 backgroundSwitchConfirm 列出來）：標頭的 background 扣掉已經留在別的程序的（tasks[].carried、carriedCount——
+ * 它們不受這次換帳戶影響）；形狀不對回 null
+ */
+export function ownBackground(background) {
+  if (!isObj(background)) return null;
+  const carried = count(background.carriedCount);
+  const tasks = (Array.isArray(background.tasks) ? background.tasks : []).filter((t) => isObj(t) && !str(t.carried));
+  return { ...background, count: Math.max(1, count(background.count) - carried), tasks };
 }
 
 /** 背景工作還在跑時換帳戶的 setAccount：一律帶 when（沒帶的宿主等背景工作結束才換，瀏覽器版看不到背景工作就是這樣） */

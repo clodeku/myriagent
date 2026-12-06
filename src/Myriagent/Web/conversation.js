@@ -8,7 +8,7 @@ import { openMenu, openDialog, confirmDialog, choiceDialog, toast, spinner } fro
 import {
   originOf, deviceOf, deviceLine, deviceShortLine, statusLine, composerGate, cardGate, deleteConfirmText, deleteProgramsCheckbox, policyChoices, needsLocalOnlyConfirm, LOCAL_ONLY_CONFIRM_TEXT, loadChunks, LAZY_BATCH, loadRetryDelay, LOAD_RETRY_MS, loadWatchStep,
   attachGate, folderPickerGate, ownerRunning, mediaPolicyNote, peerOf, controllable, peerDraftDevices, peerDraftAccount, clearBoundary,
-  latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
+  latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
   remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
@@ -29,7 +29,7 @@ import { scrollEdge, EDGE_FX_GAP_MS, turnBurst, entranceAllowed, turnEndTone, ca
 import { calmMotion } from './theme.js';
 import { setDecodedText } from './textfx.js';
 import { tokenCounter } from './tokenfx.js';
-import { runningAccountMenu, runningSwitchConfirm, runningSwitchCommand, pendingSwitchView, accountChipHint, backgroundSwitchConfirm, backgroundSwitchCommand, SWITCH_NOW, SWITCH_NEEDS_WHEN } from './accountrules.js';
+import { runningAccountMenu, runningSwitchConfirm, runningSwitchCommand, pendingSwitchView, accountChipHint, backgroundSwitchConfirm, backgroundSwitchCommand, switchStopsBackground, ownBackground, SWITCH_NOW, SWITCH_NEEDS_WHEN } from './accountrules.js';
 import { SENDING_TIMEOUT_MS, ACCEPTED_LINGER_MS, matchSent, queuedSent, rejectedSent, sendKey, failureOf, failureUpdates } from './sendrules.js';
 import { pauseFramedVideos } from './framedvideo.js';
 import { ScrollAnchor } from './scrollanchor.js';
@@ -2584,10 +2584,11 @@ export class ConvView {
       if (when === 'now' && !replica) this.ws.notePendingSwitch(this.id);
       post(runningSwitchCommand(this.id, a.id, when));
       return;
-    } else if (!replica && !hd.isDraft && hd.background && typeof hd.background === 'object') {
-      // 這一輪結束了、背景工作還在跑（標頭的 background 只有桌面這台的對話有）：換帳戶會關掉程序、背景工作跟著停——
+    } else if (!replica && !hd.isDraft && switchStopsBackground(hd)) {
+      // 這一輪結束了、背景工作還在跑，宿主又留不住原本的程序（標頭的 switchStopsBackground，只有桌面這台的對話有；平常留得住：
+      // 背景工作留在原本的程序跑完、結果交給新帳戶，直接換、不必問）：換帳戶會關掉程序、背景工作跟著停——
       // 選現在換（新帳戶收到被停掉的背景工作再接著做）或等背景工作結束再換（預設；跨代理的說明也在這裡）
-      const when = await choiceDialog(backgroundSwitchConfirm(a.label, hd.provider, a.provider, hd.background));
+      const when = await choiceDialog(backgroundSwitchConfirm(a.label, hd.provider, a.provider, ownBackground(hd.background)));
       if (!when) return;
       // 等背景工作結束的換過去之後才會有新的 conversation（可能很久以後），不算在等回覆
       if (when === SWITCH_NOW) this.ws.notePendingSwitch(this.id);
@@ -2804,7 +2805,8 @@ export class ConvView {
     const tasks = detailTasks(bg);
     if (tasks.length === 1) { openTaskDetail(this.id, tasks[0], bg); return; }
     if (!tasks.length) return;
-    openMenu(this.runDetail, tasks.map((t) => ({ label: t.title || t.tool || '背景工作', desc: t.title ? t.tool : null, icon: 'terminal', onSelect: () => openTaskDetail(this.id, t, bg) })), { minWidth: 280 });
+    const desc = (t) => [t.title ? t.tool : null, carriedNote(t)].filter(Boolean).join('・') || null;
+    openMenu(this.runDetail, tasks.map((t) => ({ label: t.title || t.tool || '背景工作', desc: desc(t), icon: 'terminal', onSelect: () => openTaskDetail(this.id, t, bg) })), { minWidth: 280 });
   }
 
   /** 「停止」：選單列出能單獨停止的背景工作與「全部停止」，選了送 taskStop（停了之後宿主在對話加一則提示） */

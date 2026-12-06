@@ -8,7 +8,9 @@ namespace Myriagent.Tests.Hub;
 /// <summary>
 /// 換帳戶時還有背景工作在跑（2026-10-27 記錄：「這一輪結束後再換」在一輪結束時直接換過去，ApplyAccountChange 關掉程序，
 /// 兩個背景擷取跟著被停掉、代理不知道，新帳戶的代理花了 8 分鐘查原因再重跑）：等得到就等背景工作都結束、對話閒置時才換
-/// （meta 的 DeferredAccount）；使用者確認現在就換（when now）時照換，並隱藏送出接續訊息告訴新帳戶哪些背景工作被停掉了
+/// （meta 的 DeferredAccount）；使用者確認現在就換（when now）時照換，並隱藏送出接續訊息告訴新帳戶哪些背景工作被停掉了。
+/// 2026-12-06 起平常不走這裡：舊程序留著把背景工作跑完、直接換（AgentHubCarriedSessionTests）；這裡是留不住舊程序時的流程
+/// （app 或這種 CLI 正要換版、已經留了太多個——測試以 CarryOnAccountSwitch 關掉），與明確選了「背景工作結束後再換」的
 /// </summary>
 public class AgentHubDeferredAccountSwitchTests
 {
@@ -17,6 +19,14 @@ public class AgentHubDeferredAccountSwitchTests
     private static object AtTurnEnd(string id, string accountId) => new { conversationId = id, accountId, when = AccountSwitchRules.WhenTurnEnd };
 
     private static void Maintain(HubHarness h) => h.Ui.Invoke(() => h.Hub.RunMaintenance());
+
+    /// <summary>留不住舊程序的中樞（見類別說明）</summary>
+    private static HubHarness NoCarry()
+    {
+        var h = new HubHarness();
+        h.Ui.Invoke(() => h.Hub.CarryOnAccountSwitch = false);
+        return h;
+    }
 
     /// <summary>會話回報有背景工作（同真的會話：HasLiveBackgroundWork 也是 true）</summary>
     private static void StartBackground(HubHarness h, FakeSession session)
@@ -34,7 +44,7 @@ public class AgentHubDeferredAccountSwitchTests
     [Fact]
     public async Task 這一輪結束後再換_結束時還有背景工作_不關程序_等背景工作結束才換()
     {
-        using var h = new HubHarness();
+        using var h = NoCarry();
         var (id, s1) = h.StartConversation(h.Main, h.Claude, "擷取競業資料");
         h.Command(h.Main, "setAccount", AtTurnEnd(id, h.Claude2.Id));
         StartBackground(h, s1);
@@ -46,7 +56,8 @@ public class AgentHubDeferredAccountSwitchTests
         s1.Disposed.Should().BeFalse("背景工作跟著程序，不能關");
         h.Conversation(id)!.DeferredAccount.Should().Be(new DeferredAccountSwitch(h.Claude2.Id, RememberAccount: true));
         h.Items(id)[^1].Text.Should().Be(AccountSwitchRules.BuildDeferredNotice(1, "Claude 副帳戶"));
-        var header = await h.Main.WaitForAsync("header", m => m["header"]?["pendingAccount"] is JObject, since: mark, conversationId: id);
+        // 執行中選帳戶時的那一份標頭（pendingAccount 還沒有 background）可能晚到、排在 mark 之後：等帶 background 的那一份
+        var header = await h.Main.WaitForAsync("header", m => m["header"]?["pendingAccount"] is JObject p && p["background"] != null, since: mark, conversationId: id);
         JToken.DeepEquals(header["header"]!["pendingAccount"],
                 new JObject { ["accountId"] = h.Claude2.Id, ["label"] = "Claude 副帳戶", ["when"] = "turnEnd", ["background"] = true })
             .Should().BeTrue(header["header"]!["pendingAccount"]!.ToString());
@@ -73,7 +84,7 @@ public class AgentHubDeferredAccountSwitchTests
     [Fact]
     public void 閒置時有背景工作_沒帶when_等背景工作結束才換_送出時已結束就先換過去由新帳戶送()
     {
-        using var h = new HubHarness();
+        using var h = NoCarry();
         var (id, s1) = h.StartConversation(h.Main, h.Claude);
         StartBackground(h, s1);
         h.CompleteTurn(s1);
@@ -139,7 +150,7 @@ public class AgentHubDeferredAccountSwitchTests
     [Fact]
     public void 閒置時有背景工作_確認現在換_換過去並隱藏送出接續訊息_列出被停掉的背景工作()
     {
-        using var h = new HubHarness();
+        using var h = NoCarry();
         var (id, s1) = h.StartConversation(h.Main, h.Claude, "擷取競業資料");
         StartBackground(h, s1);
         h.CompleteTurn(s1);
@@ -165,7 +176,7 @@ public class AgentHubDeferredAccountSwitchTests
     [Fact]
     public void 立即換_停止還沒生效這一輪就做完了_還有背景工作_照換並告訴新帳戶()
     {
-        using var h = new HubHarness();
+        using var h = NoCarry();
         var (id, s1) = h.StartConversation(h.Main, h.Claude);
         h.Command(h.Main, "setAccount", new { conversationId = id, accountId = h.Claude2.Id });
         s1.Interrupts.Should().Be(1);
@@ -223,7 +234,7 @@ public class AgentHubDeferredAccountSwitchTests
     [Fact]
     public void 等背景工作結束才換_記進meta檔_app換版重開之後照樣換過去()
     {
-        using var h = new HubHarness();
+        using var h = NoCarry();
         var (id, s1) = h.StartConversation(h.Main, h.Claude);
         StartBackground(h, s1);
         h.CompleteTurn(s1);

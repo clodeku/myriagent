@@ -466,10 +466,11 @@ internal sealed partial class AgentHub
             return;
         }
 
-        // 閒置、還有背景工作在跑時：遠端看不到這台的背景工作，不帶 when 的先不換、回 conflict 請網頁問使用者要現在換還是等背景工作結束
-        // （AccountSwitchRules.RemoteNeedsWhen；網頁問了再帶 when 重送：now 照換、turnEnd 等背景工作結束才換）
+        // 閒置、還有背景工作在跑時：舊程序留得住就直接換（背景工作留在舊程序跑完、結果交給新帳戶，AgentHub.Carried.cs，2026-12-06），不必問。
+        // 留不住的（換版途中、這種 CLI 正要更新、已經留了太多個）照舊：遠端看不到這台的背景工作，不帶 when 的先不換、回 conflict 請網頁問使用者
+        // 要現在換還是等背景工作結束（AccountSwitchRules.RemoteNeedsWhen；網頁問了再帶 when 重送：now 照換、turnEnd 等背景工作結束才換）
         var when = command.Value<string>("when");
-        if (when == null && !c.Running && !c.IsDraft && c.Session?.HasLiveBackgroundWork == true)
+        if (when == null && !c.Running && !c.IsDraft && c.Session?.HasLiveBackgroundWork == true && !CanCarry(c))
         {
             context.Reject(RemoteResultCodes.Conflict, AccountSwitchRules.RemoteNeedsWhen, RemoteGateSteps.Handler);
             return;

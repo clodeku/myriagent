@@ -140,6 +140,9 @@ internal sealed partial class AgentHub
     /// </summary>
     private string? UpdateBlockReason(ConversationState c)
     {
+        // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：不跨 app 換版
+        if (!c.IsReplica && IsLive(c) && HasCarriedWork(c))
+            return "carried";
         if (c.IsReplica || c.Session is not { HasLiveBackgroundWork: true } || !LiveProcess(c) || !IsLive(c) || KeepsProcessAcrossUpdate(c))
             return null;
         if (c.Restart.Plan is { CannotDetach: true })
@@ -162,7 +165,7 @@ internal sealed partial class AgentHub
                 ["title"] = BackgroundJournalRules.Clip(c.Meta.Title, 60),
                 ["why"] = why,
                 ["running"] = c.Running,
-                ["bgCount"] = BackgroundOf(c)?.Count,
+                ["bgCount"] = BackgroundWorkCount(c) is > 0 and var total ? total : null,
             });
         }
         return blockers.Count > 0 ? blockers : null;

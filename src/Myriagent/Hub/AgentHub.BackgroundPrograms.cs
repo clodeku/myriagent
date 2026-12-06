@@ -107,7 +107,7 @@ internal sealed partial class AgentHub
                 || !conversations.TryGetValue(exit.ConversationId, out var c) || c.IsReplica || c.IsDraft)
                 continue;
             // CLI 還有背景工作在等（代理以背景工作輪詢它）、或 CLI 已經叫回代理在處理：CLI 會告訴代理，不另外提示（2026-10-24 使用者要求：以前反應兩次）
-            if (BackgroundOf(c) != null || (c.Running && c.ProgramsTurnByCli))
+            if (HasBackgroundWork(c) || (c.Running && c.ProgramsTurnByCli))
                 continue;
             // 那個「程式」其實是這個對話自己的 CLI：app 換版後、連上代理主機之前的掃描看不出放開的 CLI 是 app 的（主機的工作物件還沒接上），
             // 接回之後它回到 app 名下、從清單消失——不是結束了（2026-12-04 檢查背景活動日誌：每次換版都有一筆 claude.exe 的 prog.exit）
@@ -151,7 +151,10 @@ internal sealed partial class AgentHub
                 c.ProgramsIdleSinceFileTime = DateTime.UtcNow.ToFileTimeUtc();
             }
             var settled = !c.Running && c.ProgramsIdleSince is { } since && scan.TakenAt >= since;
-            var tasks = BackgroundOf(c)?.Tools.SelectMany(t => new[] { t.Title, t.Detail }).ToList();
+            // 留守的舊程序（換帳戶時還有背景工作的，AgentHub.Carried.cs）的背景工作也是 CLI 自己追蹤的：它們開的程式不算另開的背景程式
+            var tasks = HasBackgroundWork(c)
+                ? (BackgroundOf(c)?.Tools ?? []).Concat(CarriedTools(c)).SelectMany(t => new[] { t.Title, t.Detail }).ToList()
+                : null;
             var earlier = before.Programs.TryGetValue(id, out var list) ? list : [];
             foreach (var p in programs)
             {

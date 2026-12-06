@@ -330,9 +330,14 @@ internal sealed record AgentBackgroundCommandFinishedEvent(string ToolId, string
 /// <param name="ToolUseId">開始它的工具卡</param>
 /// <param name="Backgrounded">開始時：一開始就在背景（is_backgrounded）；結束時：是不是背景工作（前景的指令與子代理結束時是 false）</param>
 /// <param name="Status">結束的狀態（completed／stopped／failed／killed）；開始時是 null</param>
-/// <param name="Summary">結束的摘要（重開時被丟下的是 stopped＋「Orphaned by…」）</param>
+/// <param name="Summary">結束的摘要（重開時被丟下的是 stopped＋「Orphaned by…」）；背景子代理的是它最後的回報（<paramref name="SummaryIsReport"/>）</param>
+/// <param name="OutputFile">
+/// 結束時：輸出檔的路徑（背景指令的輸出；位元組是主控台的字碼頁，不一定是 UTF-8）。背景子代理的在 Windows 是空檔、子代理自己開的指令是空字串；
+/// 沒有是 null。留守的程序（換帳戶之後，AgentHub.Carried.cs）靠它把結果交給新帳戶的代理
+/// </param>
+/// <param name="SummaryIsReport">結束時：Summary 就是子代理最後的回報（summary_is_report）</param>
 internal sealed record AgentTaskLifecycleEvent(string TaskId, bool Ended, string? TaskType, string? Description, string? ToolUseId, bool? Backgrounded,
-    string? Status, string? Summary) : AgentEvent;
+    string? Status, string? Summary, string? OutputFile = null, bool SummaryIsReport = false) : AgentEvent;
 
 /// <summary>CLI 程序結束（正常關閉或崩潰）</summary>
 /// <param name="ProcessInstance">結束的程序實例（AgentProcessStartedEvent 發過的）：中樞把這個實例的 Waiting 卡片作廢；null＝不明</param>

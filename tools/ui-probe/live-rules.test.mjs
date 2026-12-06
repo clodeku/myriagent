@@ -323,6 +323,36 @@ test('detailTasks與taskDetailView_詳細對話框_在做什麼_輸出或看不�
   assert.equal(L.taskDetailView({ explain: 'x' }, { tool: '子代理' }, T).facts, '子代理', '沒有開始時間：只寫工具');
 });
 
+test('carriedNote_換帳戶時留在原帳戶的程序繼續跑的背景工作_清單_停止選單_詳細都標出來', () => {
+  const T = 1_800_000_000_000;
+  assert.equal(L.carriedNote({ carried: 'Claude 主帳戶' }), '留在「Claude 主帳戶」的程序');
+  for (const bad of [null, undefined, 'x', [], {}, { carried: '' }, { carried: 3 }, { carried: null }, { carried: true }]) {
+    assert.equal(L.carriedNote(bad), null, JSON.stringify(bad));
+  }
+
+  // 狀態列的那一行照舊（留守的也算在數量裡），滑過的清單標出是哪個帳戶的程序
+  const hd = { running: false, background: { count: 2, carriedCount: 1, startedAt: T - 12 * 60000, tasks: [
+    { tool: '執行指令', title: 'npm run dev', startedAt: T - 12 * 60000, stopId: 'b1', key: 'k1', carried: 'Claude 主帳戶' },
+    { tool: '子代理', title: null, stopId: 'a1', key: 'k2' }] } };
+  const bg = L.backgroundLine(hd, T);
+  assert.equal(bg.text, '等 2 個背景工作回報：npm run dev 等');
+  assert.equal(bg.title, '代理這一輪已結束，背景工作完成後會自動接著處理\n・npm run dev（已執行 12 分）〔留在「Claude 主帳戶」的程序〕\n・子代理');
+
+  // 停止選單：留守的照樣一列一個、能單獨停；說明多一段
+  const menu = L.backgroundStopMenu(hd.background, T);
+  assert.deepEqual(menu.rows, [
+    { label: 'npm run dev', desc: '執行指令・已執行 12 分・留在「Claude 主帳戶」的程序', stopId: 'b1' },
+    { label: '子代理', desc: '', stopId: 'a1' }]);
+  assert.deepEqual(menu.all, { label: '全部停止（2 個背景工作）' });
+  assert.equal(L.backgroundStopMenu({ count: 1, tasks: [{ tool: '背景工作', title: null, stopId: 'x', carried: 'A' }] }, T).rows[0].desc, '留在「A」的程序',
+    '沒有摘要、沒有開始時間：只有這一段');
+
+  // 詳細：facts 多一段；看得到的那幾個照舊
+  assert.deepEqual(L.detailTasks(hd.background).map((t) => t.key), ['k1', 'k2']);
+  assert.equal(L.taskDetailView({ tool: '執行指令', output: 'x' }, hd.background.tasks[0], T).facts, '執行指令・已執行 12 分・留在「Claude 主帳戶」的程序');
+  assert.equal(L.taskDetailView({ tool: '子代理', output: 'x' }, hd.background.tasks[1], T).facts, '子代理');
+});
+
 test('taskStopAction_詳細裡的停止鈕_能單獨停的停這一個_不能的一起停', () => {
   assert.deepEqual(L.taskStopAction({ stopId: 'b1' }, { count: 3 }), { label: '停止這個背景工作', stopId: 'b1', title: '強制停止這個背景工作' });
   const grok = L.taskStopAction({ title: 'sleep 30' }, { count: 1 });

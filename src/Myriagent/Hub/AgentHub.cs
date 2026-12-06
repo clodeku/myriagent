@@ -1572,6 +1572,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             ? ConversationForkRules.BuildRecap(c.Items)
             : AgentHubRules.BuildHistoryRecap(c.Items);
         var sendText = !c.Meta.SessionStarted && recap != null ? recap + text : text;
+        // 留守的程序（換帳戶時還有背景工作的舊程序，AgentHub.Carried.cs）：還沒交給代理的結果、第一次送給接手的代理時「還有背景工作在原本的程序裡跑」
+        // 的說明，附在這則後面（畫面上的訊息不含）；沒送到 CLI 就放回去
+        var carriedAppendix = TakeCarriedAppendix(c, text, isAnswer: answerFor != null);
 
         // Claude 的使用者訊息：寫給 CLI 的 uuid 由這裡給、記在項目（回溯以它指名那則，AgentHub.Rewind.cs）
         var cliUuid = hiddenNotice == null && c.Meta.Provider == AgentProvider.Claude ? Guid.NewGuid().ToString() : null;
@@ -1579,6 +1582,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             ? new AgentChatItem { Kind = AgentItemKind.User, Text = shownText, Attachments = attachments, CliUuid = cliUuid, Author = remoteOrigin?.Author }
             : new AgentChatItem { Kind = AgentItemKind.Notice, Text = hiddenNotice, NoticeKind = hiddenNoticeKind };
         AddItem(c, sentItem);
+        if (carriedAppendix?.Notice != null)
+            AddItem(c, new AgentChatItem { Kind = AgentItemKind.Notice, Text = carriedAppendix.Notice, NoticeKind = AgentNoticeKind.BackgroundTask });
         // 使用者送出（本機或遠端）：背景指令跑完的自動接續、API 過載的自動重試重新算次數（AgentHub.Background.cs、AgentHub.OverloadRetry.cs）
         if (hiddenNotice == null)
         {
@@ -1628,10 +1633,13 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         RemoteInputAccepted(remoteOrigin);
 
         IAgentSession? session = null;
+        var delivered = false;
         try
         {
             // @ 其他 AI 帳戶（AgentHub.Delegation.cs）：記下選取的帳戶、附上給主 AI 的說明（畫面上的使用者訊息不含）；要先於會話設定（決定掛不掛 MCP）
             sendText += PrepareAccountDelegation(c, text, remoteOrigin);
+            if (carriedAppendix != null)
+                sendText += carriedAppendix.Text;
             var sessionSettings = BuildSessionSettings(c, recap);
             session = EnsureSession(c);
             await BeginTurnDiffAsync(c, sessionSettings.WorkingDirectory);
@@ -1641,6 +1649,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 return;
             }
             await session.SendAsync(new AgentTurnInput(sendText, attachments, cliUuid), sessionSettings);
+            delivered = true;
             c.Restart.RejectedSends = 0;
             if (c.Running && c.StatusText == SendingStatus)
                 SetStatus(c, "思考中…");
@@ -1664,6 +1673,12 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             if (Abandoned(c, session))
                 return;
             FailTurn(c, $"送出失敗：{ex.Message}");
+        }
+        finally
+        {
+            // 留守的背景工作的結果與說明沒送到 CLI（重開中被退回、CLI 不能用、送出失敗）：放回去，下一則再附
+            if (!delivered && carriedAppendix != null && IsLive(c))
+                carriedAppendix.Restore();
         }
     }
 
@@ -1738,8 +1753,13 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         var conversationId = c.Meta.Id;
         session.EventReceived += ev => host.BeginInvoke(() =>
         {
-            if (!disposed && conversations.TryGetValue(conversationId, out var state) && state.Session == session)
+            if (disposed || !conversations.TryGetValue(conversationId, out var state))
+                return;
+            if (state.Session == session)
                 OnSessionEvent(state, ev);
+            // 換帳戶之後留著把背景工作跑完的舊程序（AgentHub.Carried.cs）
+            else if (state.Carried.Count > 0 && FindCarried(state, session) is { } carried)
+                OnCarriedEvent(state, carried, ev);
         });
         c.Session = session;
         OnSessionCreated(c);
@@ -2198,6 +2218,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         JournalProcessClose(c, "delete");
         c.Session?.Dispose();
         c.Session = null;
+        // 留著跑背景工作的舊程序一起關（AgentHub.Carried.cs）
+        DisposeCarried(c, "delete");
         var wasRunning = c.Running;
         // 執行中被刪的：回收區裡的資料夾不能帶著 running.json（還原後下次啟動會被當成上次中斷而自動接續）
         DeleteRunMarker(c);
@@ -2382,11 +2404,14 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             return;
         }
 
-        // 這一輪結束了、背景工作還在跑：換帳戶會關掉程序、背景工作跟著停。確認了現在就換的（網頁先問過）照換並告訴新帳戶，
-        // 其他的（選了等背景工作結束、瀏覽器版與其他電腦看不到背景工作而沒帶 when）等背景工作結束才換
+        // 這一輪結束了、背景工作還在跑：舊程序留著把背景工作跑完（AgentHub.Carried.cs，2026-12-06），直接換、不必問也不必等，
+        // 結果之後交給新帳戶的代理。明確選了「背景工作結束後再換」（when 是 turnEnd）的照舊等；留不了舊程序時（換版途中、這種 CLI 正要更新、
+        // 已經留了太多個）也照舊：確認了現在就換的（網頁先問過）停掉背景工作並告訴新帳戶，其他的等背景工作結束才換
         if (!c.IsDraft && c.Session?.HasLiveBackgroundWork == true)
         {
-            if (explicitNow)
+            if (!atTurnEnd && CanCarry(c))
+                ApplyChosenAccount(c, account, rememberAccount);
+            else if (explicitNow && !atTurnEnd)
                 SwitchAccountStoppingBackground(c, account, rememberAccount);
             else if (c.Meta.DeferredAccount?.AccountId == account.Id)
                 Toast(AccountSwitchRules.BuildDeferredAgainToast(account.Label), view: view);   // 已經在等：不再加一則一樣的提示
@@ -2404,7 +2429,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         var previous = accounts.Find(c.Meta.AccountId);
         // 使用者自己選了帳戶：不再自動換回額度用完之前的原帳戶
         c.Meta.QuotaHome = null;
-        ApplyAccountChange(c, account);
+        var carried = ApplyAccountChange(c, account);
         if (rememberAccount)
             settings.LastAccountId = account.Id;
 
@@ -2413,7 +2438,11 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             AddItem(c, new AgentChatItem
             {
                 Kind = AgentItemKind.Notice,
-                Text = $"已從「{previous?.Label ?? "原帳戶"}」改用「{account.Label}」繼續；下一則訊息會附上先前對話的節錄，讓代理了解前情。",
+                // 舊程序還有背景工作、留著跑完的（AgentHub.Carried.cs）：說明它們沒有停、結果會交給新帳戶的代理
+                Text = carried != null
+                    ? CarriedWorkRules.SwitchedNotice(previous?.Label, account.Label, carried.Work.Count)
+                    : $"已從「{previous?.Label ?? "原帳戶"}」改用「{account.Label}」繼續；下一則訊息會附上先前對話的節錄，讓代理了解前情。",
+                NoticeKind = carried != null ? AgentNoticeKind.AccountSwitch : null,
             });
             SaveConversation(c, saveItems: true);
             MarkListDirty();
@@ -2424,14 +2453,20 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     /// <summary>
     /// 換帳戶的核心（手動換帳戶與額度用完時自動換帳戶共用；呼叫端確認不在執行中）：關掉原本的程序、改由新帳戶開新 session
-    /// （SessionStarted＝false，下一則送出時附上前文節錄）；換到另一家時模型、推理強度與權限模式照新對話的預設。不存檔、不加提示
+    /// （SessionStarted＝false，下一則送出時附上前文節錄）；換到另一家時模型、推理強度與權限模式照新對話的預設。不存檔、不加提示。
+    /// 原本的程序還有背景工作在跑時不關，留著把它們跑完（AgentHub.Carried.cs）：回傳留守的那一個（沒有留守是 null）
     /// </summary>
-    private void ApplyAccountChange(ConversationState c, AgentAccount account)
+    private CarriedSession? ApplyAccountChange(ConversationState c, AgentAccount account)
     {
         bool sameProvider = c.Meta.Provider == account.Provider;
-        JournalProcessClose(c, "accountSwitch", new JObject { ["to"] = account.Id });
+        // 舊程序還有背景工作：留著跑完，結果之後交給新帳戶的代理（要在清掉背景工作的狀態之前）
+        var carried = TryCarrySession(c, account) ? c.Carried[^1] : null;
+        if (carried != null)
+            c.JournalSubagents.Clear();
+        else
+            JournalProcessClose(c, "accountSwitch", new JObject { ["to"] = account.Id });
         // 還在跑的背景工作跟著舊的程序停掉：當下記進背景活動日誌（新的會話不會回報舊程序的背景工作，以前要等新會話第一次回報才補記 sessionReplaced）
-        if (BackgroundOf(c) is { } live)
+        if (carried == null && BackgroundOf(c) is { } live)
         {
             Journal("bg.end", c, new JObject
             {
@@ -2448,8 +2483,11 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         c.BackgroundSince = null;
         // 在等背景工作結束才換的帳戶：換了帳戶就不必再等（換到的就是它時呼叫端已經清掉）
         DropDeferredAccountSwitch(c, "switched");
-        c.Session?.Dispose();
+        if (carried == null)
+            c.Session?.Dispose();
         c.Session = null;
+        // 新帳戶開新的 CLI 對話：之前就留守的程序也要再告訴它一次
+        ForgetCarriedBrief(c);
         c.Meta.AccountId = account.Id;
         c.Meta.Provider = account.Provider;
         c.Meta.SessionId = InitialSessionId(account.Provider);
@@ -2487,6 +2525,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         }
         c.Meta.PermissionMode = AgentPermissionModes.Normalize(account.Provider, c.Meta.PermissionMode);
         RequestAntigravityWorkspaceScan(c);
+        return carried;
     }
 
     /// <summary>換帳戶之後通知各處：熱更新的等待清單放掉舊程序、開著這個對話的畫面整份重送（標頭的帳戶與模型清單）、帳戶卡的執行數</summary>
@@ -2600,6 +2639,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         var account = accounts.Find(accountId);
         if (account == null)
             return;
+        // 這個帳戶留在別的對話跑背景工作的舊程序（換帳戶時留下的，AgentHub.Carried.cs）：一起收掉
+        RetireCarriedOfAccount(account.Id);
         // 停止這個帳戶執行中的對話；對話保留在歷史（標示帳戶已移除，可換帳戶繼續）
         var released = conversations.Values.Where(c => c.Meta.AccountId == account.Id).ToList();
         foreach (var c in released)
@@ -3123,6 +3164,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 _ = c.Session.CloseAsync();
             }
         }
+        // 換帳戶時留著跑背景工作的舊程序：漏掉的事件補檢查、還沒交給代理的結果在對話閒置時交（AgentHub.Carried.cs）
+        TickCarried();
         // 選了帳戶、在等背景工作結束才換的閒置對話：背景工作都結束了就換過去（AgentHub.AccountSwitch.cs）
         TickDeferredAccountSwitch();
         // 額度用完自動換走的閒置對話：原帳戶的額度恢復了就換回去（AgentHub.AccountSwitch.cs）
@@ -3259,6 +3302,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             })
             .ToList();
         await Task.WhenAll(closing);
+        // 留著跑背景工作的舊程序（running.json 已經記下它們，下次啟動請代理確認）
+        foreach (var c in conversations.Values.Where(c => c.Carried.Count > 0).ToList())
+            DisposeCarried(c, "appExit");
         backgroundMarkdown?.Dispose();
         mediaKeeper?.Dispose();
         itemsWriter?.Dispose();
@@ -3315,7 +3361,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             itemsWriter?.Dispose();
         }
         foreach (var c in conversations.Values)
+        {
             c.Session?.Dispose();
+            DisposeCarried(c, "appExit");
+        }
     }
 }
 

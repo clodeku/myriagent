@@ -567,7 +567,7 @@ internal sealed partial class AgentHub
         c.DeniedThisTurn = false;
 
         // Codex 的背景指令（這一輪正常結束時還在跑）：卡片留在執行中，之後跑完才結束
-        var backgroundCards = KeepBackgroundToolCards(c, turn.Outcome);
+        var backgroundCards = KeepBackgroundToolCards(c, turn.Outcome, carrying: (switching || userSwitch != null) && CanCarry(c));
         foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Running && !backgroundCards.Contains(i)).ToList())
         {
             item.Status = item.Kind == AgentItemKind.Tool && turn.Outcome != AgentTurnOutcome.Completed
@@ -693,7 +693,8 @@ internal sealed partial class AgentHub
                 // 這一輪結束了、背景工作還在跑（換帳戶會關掉程序、背景工作跟著停；2026-10-27 實例：兩個背景擷取在換帳戶時被停掉，代理不知道）：
                 // 這一輪結束時才換的等背景工作都結束、代理處理完結果再換（AgentHub.AccountSwitch.cs）；立即換的（停止還沒生效就做完了）
                 // 照換，隱藏送出接續訊息告訴新帳戶哪些背景工作被停掉了（排隊的訊息等接續的一輪結束後照常送）
-                if (c.Session?.HasLiveBackgroundWork == true)
+                // 留得住舊程序的（AgentHub.Carried.cs，2026-12-06）直接換：背景工作留在舊程序跑完、結果交給新帳戶，不必等也不必停
+                if (c.Session?.HasLiveBackgroundWork == true && !CanCarry(c))
                 {
                     if (userSwitch.AtTurnEnd)
                     {
@@ -743,7 +744,8 @@ internal sealed partial class AgentHub
         // Codex 的持續目標還沒完成時 codex 馬上自己開下一輪、結果已在它的上下文裡，不另外送，免得兩邊同時開一輪）
         if (outcome == AgentTurnOutcome.Completed && !turn.ContinuesOnItsOwn)
         {
-            if (ContinueAfterBackground(c))
+            // 留守的程序（換帳戶時留下的舊程序）在這一輪進行中跑完的背景工作：結果一樣現在交給代理（AgentHub.Carried.cs）
+            if (ContinueAfterBackground(c) || ContinueAfterCarried(c))
             {
                 PostComposer(c);
                 return;
@@ -769,7 +771,7 @@ internal sealed partial class AgentHub
             // Codex 的持續目標還沒完成：codex 接著自己開下一輪（AgentIdleTurnStartedEvent），還沒真的完成，不念、不通知。
             // 模型標記目標完成的那一輪（ContinuesOnItsOwn 是 false）才通知
             if (!turn.ContinuesOnItsOwn)
-                NotifyAttention(c, BackgroundWorkRules.CompletedTitle(BackgroundOf(c) != null), c.Meta.Title, ConversationAttentionKinds.Completed, speech: CompletionSpeech(c));
+                NotifyAttention(c, BackgroundWorkRules.CompletedTitle(HasBackgroundWork(c)), c.Meta.Title, ConversationAttentionKinds.Completed, speech: CompletionSpeech(c));
         }
         else
         {
@@ -903,7 +905,7 @@ internal sealed partial class AgentHub
     /// </summary>
     private static VoiceLine CompletionSpeech(ConversationState c)
     {
-        if (c.Session?.HasLiveBackgroundWork == true)
+        if (c.Session?.HasLiveBackgroundWork == true || HasCarriedWork(c))
             return VoiceLine.Silent;
         var reply = LastReplyText(c);
         return VoiceNotifyRules.Line(full => VoiceNotifyRules.Completed(c.Meta.Title, full ? reply : null));
