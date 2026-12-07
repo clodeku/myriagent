@@ -544,9 +544,11 @@ internal static class LaunchNative
 {
     /// <summary>
     /// 工作物件：預設沒有任何限制（不設 KILL_ON_JOB_CLOSE）；<paramref name="killOnJobClose"/> 時最後一個控制代碼關掉（app 結束或當掉）就結束裡面所有的程序
-    /// （設定失敗照樣用，只是 app 當掉時程式不會跟著結束）。建立失敗回 null（照樣執行，只是停止與暫停改以程序樹處理不了）
+    /// （設定失敗照樣用，只是 app 當掉時程式不會跟著結束）。建立失敗回 null（照樣執行，只是停止與暫停改以程序樹處理不了）。
+    /// <paramref name="idlePriority"/>：裡面所有的程序（之後開的子程序也是）一律是最低的 CPU 優先權等級（Idle），自己調不回去
+    /// （遠端執行指令：不影響這台原本的運作；設定失敗照樣用，呼叫端另外把根程序降下來）
     /// </summary>
-    public static SafeKernelHandle? CreateJob(bool killOnJobClose = false)
+    public static SafeKernelHandle? CreateJob(bool killOnJobClose = false, bool idlePriority = false)
     {
         var job = CreateJobObject(IntPtr.Zero, null);
         if (job.IsInvalid)
@@ -555,17 +557,29 @@ internal static class LaunchNative
             Log.Warn($"執行列：建立工作物件失敗（{Marshal.GetLastWin32Error()}）");
             return null;
         }
-        if (killOnJobClose && !SetKillOnJobClose(job))
-            Log.Warn($"執行列：工作物件設定 KILL_ON_JOB_CLOSE 失敗（{Marshal.GetLastWin32Error()}）：app 當掉時程式不會跟著結束");
+        if ((killOnJobClose || idlePriority) && !SetJobLimits(job, killOnJobClose, idlePriority))
+        {
+            var error = Marshal.GetLastWin32Error();
+            // 兩個限制一起設不成：至少留住 KILL_ON_JOB_CLOSE（優先權由呼叫端另外降根程序）
+            if (killOnJobClose && idlePriority && SetJobLimits(job, killOnJobClose: true, idlePriority: false))
+                Log.Warn($"執行列：工作物件設定最低優先權失敗（{error}）：裡面的程序優先權不受限制");
+            else
+                Log.Warn($"執行列：工作物件設定限制失敗（{error}；KILL_ON_JOB_CLOSE={killOnJobClose}、最低優先權={idlePriority}）：app 當掉時程式不會跟著結束、優先權不受限制");
+        }
         return job;
     }
 
-    private static bool SetKillOnJobClose(SafeKernelHandle job)
+    private static bool SetJobLimits(SafeKernelHandle job, bool killOnJobClose, bool idlePriority)
     {
-        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        var basic = new JOBOBJECT_BASIC_LIMIT_INFORMATION();
+        if (killOnJobClose)
+            basic.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (idlePriority)
         {
-            BasicLimitInformation = new JOBOBJECT_BASIC_LIMIT_INFORMATION { LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE },
-        };
+            basic.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+            basic.PriorityClass = IDLE_PRIORITY_CLASS;
+        }
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION { BasicLimitInformation = basic };
         var length = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
         var buffer = Marshal.AllocHGlobal(length);
         try
@@ -804,6 +818,8 @@ internal static class LaunchNative
     private const int JobObjectBasicProcessIdList = 3;
     private const int JobObjectExtendedLimitInformation = 9;
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+    private const uint JOB_OBJECT_LIMIT_PRIORITY_CLASS = 0x00000020;
+    private const uint IDLE_PRIORITY_CLASS = 0x00000040;
     private const int ProcessIdListOffset = 8;
     private const int ERROR_ACCESS_DENIED = 5;
     private const int ERROR_MORE_DATA = 234;

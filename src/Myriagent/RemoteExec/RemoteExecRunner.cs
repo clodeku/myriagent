@@ -275,8 +275,12 @@ internal sealed class RemoteExecRunner : IRemoteExecRunner, IDisposable
                 return;
             }
 
-            job = LaunchNative.CreateJob(killOnJobClose: true);
+            // 最低的 CPU 優先權（其他電腦的代理借這台做吃 CPU 的運算時，不影響這台原本的運作）：
+            // 工作物件把裡面所有的程序限制成 Idle 等級（指令自己調不回去），只在這台別的程式不用 CPU 時才跑
+            job = LaunchNative.CreateJob(killOnJobClose: true, idlePriority: true);
             process = Process.Start(psi) ?? throw new InvalidOperationException("程序沒有啟動");
+            // 工作物件建不起來、加不進去時的後備：根程序降下來，之後開的子程序沿用它的等級
+            ProcessPriority.TrySetIdle(process.Id);
             var inJob = false;
             try
             {

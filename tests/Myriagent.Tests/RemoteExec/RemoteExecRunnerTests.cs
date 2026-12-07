@@ -65,6 +65,27 @@ public sealed class RemoteExecRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task 指令與它開的子程序都是最低的CPU優先權_自己調不回去()
+    {
+        using var runner = NewRunner();
+        // PowerShell 本身、它再開的 cmd→PowerShell（子程序）、把自己調回 Normal 之後再看一次：工作物件的限制讓三者都是 Idle
+        const string script = """
+            Write-Output ('self=' + (Get-Process -Id $PID).PriorityClass)
+            powershell -NoProfile -Command { 'child=' + (Get-Process -Id $PID).PriorityClass }
+            try { (Get-Process -Id $PID).PriorityClass = 'Normal' } catch { }
+            Write-Output ('after=' + (Get-Process -Id $PID).PriorityClass)
+            """;
+        runner.Start(Cid(20), new RemoteExecRequest(RemoteExecRules.PowerShell, script, null, 60, null), "電腦「B」");
+        var chunks = await ExitOfAsync(Cid(20));
+        var output = Out(chunks);
+        output.Should().Contain("self=Idle").And.Contain("child=Idle").And.Contain("after=Idle");
+        chunks.Last().ExitCode.Should().Be(0);
+
+        runner.Start(Cid(21), new RemoteExecRequest(RemoteExecRules.Cmd, "powershell -NoProfile -Command \"Write-Output ('cmd-child=' + (Get-Process -Id $PID).PriorityClass)\"", null, 60, null), "電腦「B」");
+        Out(await ExitOfAsync(Cid(21))).Should().Contain("cmd-child=Idle");
+    }
+
+    [Fact]
     public async Task 工作資料夾()
     {
         var folder = Directory.CreateDirectory(Path.Combine(scripts, "work 資料夾")).FullName;
