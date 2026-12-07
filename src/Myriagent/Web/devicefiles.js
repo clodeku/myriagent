@@ -12,6 +12,7 @@ import { uploadResult, peerOf } from './liverules.js';
 import * as R from './devicefilesrules.js';
 import { openRemoteDesk } from './remotedesk.js';
 import { controlMenuItems } from './devicecontrol.js';
+import { syncMenuItem, restoreMenuItem } from './layoutsync.js';
 import { isHandheld } from './voicemsgrules.js';
 import { saveViaShare, shareMedia } from './share.js';
 
@@ -50,8 +51,10 @@ export function cardMenuItems(row) {
       { label: '遠端桌面…', icon: 'desktop', disabled: !desk.enabled, desc: desk.reason, onSelect: () => openRemoteDesk(R.HUB_DESK_ID, row.machine ? 'Hub 主機（' + row.machine + '）' : 'Hub 主機') },
     ];
   }
-  // 這台（桌面）：只有喇叭音量與關閉螢幕（2026-11-17，devicecontrol.js；宿主自己做）
-  if (row && row.self && !row.hub && !isHub) return [{ type: 'header', label: row.name || '這台' }, ...controlMenuItems(null, row.name || '這台')];
+  // 這台（桌面）：喇叭音量與關閉螢幕（2026-11-17，devicecontrol.js；宿主自己做）、回復上一個排版（2026-12-07，layoutsync.js）
+  if (row && row.self && !row.hub && !isHub) {
+    return [{ type: 'header', label: row.name || '這台' }, ...controlMenuItems(null, row.name || '這台'), { type: 'sep' }, restoreMenuItem()];
+  }
   const device = deviceOf(row && row.id);
   const avail = R.transferMenu({ row, device, hub: isHub, peer: peerOf(state.remote, isHub ? 'hub' : 'desktop') });
   if (!avail) return null;
@@ -65,6 +68,9 @@ export function cardMenuItems(row) {
     // 喇叭音量、立即關閉螢幕（2026-11-17）：條件同檔案傳輸（那台的「可以操作」）；版本太舊的由伺服器說明
     { type: 'sep' },
     ...controlMenuItems(row.id, row.name || nameOf(row.id), !avail.enabled, why),
+    // 同步對話框排版到這台（2026-12-07，layoutsync.js）：只有桌面（瀏覽器版沒有可以套用的視窗）；條件同檔案傳輸
+    !isHub && { type: 'sep' },
+    !isHub && syncMenuItem(row.id, row.name || nameOf(row.id), !avail.enabled, why),
     // 檔案傳輸（2026-11-10）：所有電腦的傳輸，可以暫停、繼續、中止；有傳輸時才列
     transfers.length && { type: 'sep' },
     transfers.length && { label: '檔案傳輸…', icon: 'download', desc: R.dockText(R.dockSummary(summaryRows(Date.now()))) || '看傳輸的進度、暫停或中止', onSelect: () => openTransfers() },

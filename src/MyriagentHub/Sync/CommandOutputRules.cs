@@ -66,6 +66,8 @@ internal static class CommandOutputRules
             CommandOutputFileRules.FileRefs => CommandOutputFileRules.ProjectFileRefs(message, context),
             // 喇叭音量、立即關閉螢幕（2026-11-17）
             DeviceControlRules.StateType => DeviceControlRules.Project(message),
+            // 同步對話框排版（2026-12-07）：各視窗的版面，分頁只收線上 id
+            DeviceLayoutRules.StateType => DeviceLayoutRules.Project(message),
             _ => null,
         };
     }

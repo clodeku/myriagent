@@ -60,6 +60,7 @@ import { openThreadLink, onThreadPage } from './codexthreads.js';
 import * as mon from './monitor.js';
 import * as devfiles from './devicefiles.js';
 import * as devcontrol from './devicecontrol.js';
+import * as layoutSync from './layoutsync.js';
 import * as remoteDesk from './remotedesk.js';
 import { installErrorReporting } from './errorreport.js';
 import { startFlash, isFlashing, forgetFlash } from './attnflash.js';
@@ -708,6 +709,7 @@ function handle(m) {
     case 'fileRef': if (!devfiles.onFileRef(m)) live.handle(m); break;
     case 'desk': remoteDesk.onDesk(m); break; // 遠端桌面（remotedesk.js）：影格、狀態、結束
     case 'deviceControlState': devcontrol.onState(m); break; // 電腦選單的喇叭音量、關閉螢幕（2026-11-17）
+    case 'deviceLayoutState': layoutSync.onState(m); break; // 電腦選單的同步對話框排版（2026-12-07）
     case 'fileTree': devfiles.onFileTree(m); break; // 整個資料夾的下載：deviceTree 的檔案清單
     case 'fileRefs': devfiles.onFileRefs(m); break; // 整個資料夾的下載：deviceFetchMany 的一批下載參照
     case 'peerUploadProgress': devfiles.onPeerUploadProgress(m); break;
@@ -794,6 +796,7 @@ function onInit(m) {
   applyCollaborators(m.collaborators ?? null);
   applyViewerChrome();
   state.voiceInput = m.voiceInput === true; // 桌面這台的語音訊息辨識（voicemsg.js）
+  layoutSync.setBackup(m.layoutBackup); // 電腦選單的「回復上一個排版」（只有桌面的完整視窗有）
   state.cli = Object.assign(Object.fromEntries(providerKeys().map((p) => [p, null])), m.cli || {});
   // 〔同步〕第二則 init（伺服器的 resync、瀏覽器重連）整份取代：沒帶 remote 就是沒有同步
   state.remote = withDeviceLinks(remoteFromInit(m), state.remote);

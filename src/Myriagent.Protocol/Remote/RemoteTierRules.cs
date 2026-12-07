@@ -120,6 +120,8 @@ internal static class RemoteTierRules
             RemoteCommandCatalog.TimedSave or RemoteCommandCatalog.TimedAction => Two,
             // 喇叭音量、立即關閉螢幕（2026-11-17）：操作那台電腦本身，同檔案傳輸要「可以操作」
             RemoteCommandCatalog.DeviceControl => Two,
+            // 同步對話框排版（2026-12-07）：只讀那台的視窗版面（分頁的對話 id），不改那台任何東西
+            RemoteCommandCatalog.DeviceLayout => One,
             RemoteCommandCatalog.ConversationCreate => CreateTier(command, facts, low),
             _ => throw new ArgumentOutOfRangeException(nameof(cmd), cmd, "不在型錄的指令沒有層級"),
         };

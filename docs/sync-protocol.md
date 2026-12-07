@@ -1143,6 +1143,14 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 - **功能**：`ctl1` 不對應任何 hub 方法。桌面一律宣告（沒接上調整的來源時中樞回 `unsupported`）；伺服器宣告，只把 `deviceControl` 送給協商出它的電腦，沒有就立即拒絕 `unsupported`「版本太舊，還不能調整喇叭與螢幕」。
 - **指令**（型錄的 Device、層級 2，同檔案傳輸要「可以操作」）：`deviceControl {deviceId, requestId, action, volume?, mute?}`，`action` 是 `audioGet`／`audioSet`／`screenOff`，`volume` 是 0～100 的字串（型錄沒有整數欄位）。那台的處理者（`Hub/AgentHub.DeviceControl.cs`）在背景執行緒以 Core Audio 調預設播放裝置（`SystemStatus/DeviceControls.cs`，一般權限、同工作列的音量），關螢幕是廣播 `WM_SYSCOMMAND`／`SC_MONITORPOWER`（不鎖定）；做完以 `context.Complete` 回 `deviceControlState`（`DeviceControlRules.State`），失敗與沒有播放裝置以 `error` 說明。
 - **輸出**：`deviceControlState {requestId, action, volume, muted, error}`，伺服器以 `DeviceControlRules.Project` 投影（只留這些鍵、形狀不對丟掉）。
+### 14.22 同步對話框排版（`lay1`；2026-12-07）
+
+- **為什麼**：使用者要求電腦狀態面板的電腦選單可以把那台所有視窗的對話框排版與開啟狀態同步到這台（每一台電腦都用得到習慣的排列），也要能回到上一個排版。
+- **功能**：`lay1` 不對應任何 hub 方法。桌面一律宣告；伺服器宣告，只把 `deviceLayout` 送給協商出它的電腦，沒有就立即拒絕 `unsupported`「版本太舊，還不能同步對話框排版」。
+- **指令**（型錄的 Device、層級 1，只讀；照樣要那台「可以操作」）：`deviceLayout {deviceId, requestId}`。那台的處理者（`Hub/AgentHub.LayoutSync.cs` 的 `LayoutRemoteHandler`）讀設定裡主視窗與另外開的視窗的版面（網頁改了 300 毫秒內就存），以 `DeviceLayoutRules.Clean` 只留 `panes`、`focusedPane`、`sidebarCollapsed`、`view`、`monitor`，分頁換成線上 id（草稿、臨時對話、不在的對話拿掉），以 `context.Complete` 回 `deviceLayoutState`。
+- **輸出**：`deviceLayoutState {requestId, windows, error}`（`windows` 第一個是主視窗、最多 8 個、分頁合計最多 1000 個），伺服器以 `DeviceLayoutRules.Project` 投影（只留這些鍵、分頁只收線上 id、形狀不對丟掉）。
+- **套用在發起的這台**（不經伺服器，web-protocol 的 `layoutApply`、`layoutRestore`）：分頁換回這台的對話 id（這台看不到的丟掉）、先存備份（settings 的 `LayoutBackup`）、改設定裡各視窗的版面、視窗多關少開、其餘的網頁重新載入；打到一半的字與有字的新對話草稿保住。瀏覽器版沒有這一項（沒有可以套用的視窗）。
+
 ## 15. app 下載端點（app 自我更新 U2）
 
 桌面以存取權杖取得最新版與套件（U3 的 `HubReleaseSource`）。路由是 `AppReleaseRoutes`（`Update/AppReleaseMessages.cs`）的常數，回應以 `SyncJson` 序列化（1.2），形狀只加選用欄位（1.4 的不變式）。

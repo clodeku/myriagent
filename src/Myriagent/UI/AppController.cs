@@ -677,6 +677,37 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         form?.Close();
     }
 
+    void IWindowHost.ReloadWindow(string viewId)
+    {
+        if (AllWindows().FirstOrDefault(f => f.View.Id == viewId) is { } form)
+            form.View.ReloadPage();
+    }
+
+    bool IWindowHost.OpenLayoutWindow(string key, JObject layout, WindowPlacementInfo? placement)
+    {
+        if (Exiting || mainForm.IsDisposed)
+            return false;
+        if (placement == null)
+        {
+            var sourceBounds = mainForm.WindowState == FormWindowState.Normal ? mainForm.Bounds : mainForm.RestoreBounds;
+            var bounds = ShellRules.NewWindowBounds(sourceBounds, null, mainForm.DeviceDpi, Screen.AllScreens.Select(s => s.WorkingArea).ToList());
+            placement = new WindowPlacementInfo { X = bounds.X, Y = bounds.Y, Width = bounds.Width, Height = bounds.Height };
+        }
+        var entry = new AppWindowState { Key = key, Placement = placement, Layout = layout };
+        Settings.Windows.Add(entry);
+        Settings.Save();
+        // 套用排版時一次開好幾個：不搶焦點（showInactive，同啟動時還原的視窗）
+        ShowExtraWindow(entry, restoring: true);
+        Log.Info($"套用排版：開新視窗（共 {AllWindows().Count()} 個）");
+        return true;
+    }
+
+    void IWindowHost.RememberWindowPlacements()
+    {
+        foreach (var form in extraWindows.Where(f => !f.IsDisposed).ToList())
+            RememberWindow(form);
+    }
+
     /// <summary>各視窗最後的外框狀態（鍵是 view id；中樞只在有變的時候送，換主題後照它重設）</summary>
     private Dictionary<string, WindowBorder> windowBorders = new(StringComparer.Ordinal);
 

@@ -90,6 +90,9 @@ internal static class RemoteCommandCatalog
     /// <summary>電腦狀態面板的電腦選單：喇叭音量、靜音、立即關閉螢幕（2026-11-17；那台要協商出 ctl1，DeviceControlRules）</summary>
     public const string DeviceControl = "deviceControl";
 
+    /// <summary>電腦狀態面板的電腦選單：讀那台的對話框排版，同步到發起的這台（2026-12-07；那台要協商出 lay1，DeviceLayoutRules）</summary>
+    public const string DeviceLayout = "deviceLayout";
+
     /// <summary>Myriagent 的定時訊息：新增、修改（2026-11-13 使用者要求：跨電腦也能設定與編輯；那台要協商出 timed1）</summary>
     public const string TimedSave = "timedSave";
 
@@ -172,6 +175,8 @@ internal static class RemoteCommandCatalog
         "accountResetCredit",
         // 多視窗（2026-10-25）：這台的視窗與分頁怎麼排，只有這台的視窗能做
         "newWindow", "tabDrag", "tabDragEnd", "tabMoveIn", "moveToNewWindow", "closeWindow",
+        // 同步對話框排版（2026-12-07）：把讀到的排版套用到這台的視窗、回復上一個排版（只有這台的視窗）
+        "layoutApply", "layoutRestore",
         // 自動重新命名（標題的右鍵選單）：用這台的帳戶跑 CLI 產生標題
         "autoTitle",
         // 自訂主代理（Antigravity 工作資料夾的 .agents/agents/*.md、Claude 帳戶的代理）與 Claude 的輸出風格：清單是這台的 CLI 回報的
@@ -353,6 +358,8 @@ internal static class RemoteCommandCatalog
             Text("volume", 3, required: false, nullable: true),
             new("mute", RemoteFieldKind.Bool, Required: false),
         ], [DeviceControlRules.StateType, "toast"]);
+        // 同步對話框排版（2026-12-07）：讀那台每個視窗的版面（只讀，層級 1；照樣要那台「可以操作」）
+        yield return ForDevice(DeviceLayout, 1, [Device(required: true), RequestId()], [DeviceLayoutRules.StateType, "toast"]);
         yield return ForDevice(DeviceFetchMany, 2, [Device(required: true), RequestId(), Text("root"), Text("pathsJson", 60_000)], ["fileRefs", "toast"]);
         // 遠端桌面（2026-11-09）：看與操作那台的畫面（同遠端執行指令，要「可以操作」）；requestId 是工作階段 id
         // viewerKey（2026-11-13，選用）：看的一方這個工作階段的公鑰，輸入端對端加密用（DeskSealRules；目標沒有 deske2e1 時伺服器拿掉）

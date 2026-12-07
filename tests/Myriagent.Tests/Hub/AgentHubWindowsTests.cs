@@ -13,50 +13,6 @@ namespace Myriagent.Tests.Hub;
 [Collection(AppPathsCollection.Name)]
 public sealed class AgentHubWindowsTests
 {
-    private sealed class FakeWindowView(string id, string key, bool primary) : FakeView(id), IWindowView
-    {
-        public string WindowKey => key;
-
-        public bool IsPrimaryWindow => primary;
-    }
-
-    private sealed class FakeWindowHost : IWindowHost
-    {
-        public List<(string Key, string? Source, bool AtCursor)> Opened { get; } = new();
-
-        public List<string> Activated { get; } = new();
-
-        public List<string> Closed { get; } = new();
-
-        public List<string> Located { get; } = new();
-
-        public TabDropTarget Drop { get; set; } = new(TabDropKind.None);
-
-        public bool OpenResult { get; set; } = true;
-
-        public bool OpenWindow(string key, string? sourceViewId, bool atCursor)
-        {
-            Opened.Add((key, sourceViewId, atCursor));
-            return OpenResult;
-        }
-
-        public TabDropTarget LocateTabDrop(string sourceViewId)
-        {
-            Located.Add(sourceViewId);
-            return Drop;
-        }
-
-        public void ActivateWindow(string viewId) => Activated.Add(viewId);
-
-        public void CloseWindow(string viewId) => Closed.Add(viewId);
-
-        /// <summary>中樞送來的各視窗外框（依序；只在 UI 執行緒寫）</summary>
-        public List<IReadOnlyDictionary<string, WindowBorder>> Borders { get; } = new();
-
-        public void UpdateWindowBorders(IReadOnlyDictionary<string, WindowBorder> borders)
-            => Borders.Add(new Dictionary<string, WindowBorder>(borders));
-    }
-
     private sealed class Rig : IDisposable
     {
         public Rig()

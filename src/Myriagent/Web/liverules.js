@@ -183,6 +183,7 @@ export const PEER_COMMANDS = Object.freeze([
   'deviceBrowse', 'deviceFetch', 'devicePut', 'deviceTree', 'deviceFetchMany',
   'deskOpen',
   'deviceControl',
+  'deviceLayout',
 ]);
 const PEER_COMMAND_SET = new Set(PEER_COMMANDS);
 

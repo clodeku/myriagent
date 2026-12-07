@@ -278,6 +278,8 @@ class FakeHost {
             ...(this.opts.remote !== undefined ? { remote: this.opts.remote, devicesCli: this.opts.devicesCli ?? null } : {}),
             // 單機版（init.edition）：opts.edition 有給才帶
             ...(this.opts.edition !== undefined ? { edition: this.opts.edition } : {}),
+            // 可以回復的對話框排版（電腦卡片的「回復上一個排版」，2026-12-07）：opts.layoutBackup 有給才帶
+            ...(this.opts.layoutBackup !== undefined ? { layoutBackup: this.opts.layoutBackup } : {}),
             // 輸入區的語音訊息：這台有辨識程序（opts.voiceInput 是 false 時模擬沒有）
             voiceInput: this.opts.voiceInput !== false,
             // 排程頁：opts.schedules 有給才帶（沒給＝宿主沒掛排程讀取器，不顯示排程鈕）

@@ -101,6 +101,25 @@ internal sealed class AppWindowState
     public JObject? Layout { get; set; }
 }
 
+/// <summary>
+/// 套用其他電腦的對話框排版（或回復）之前這台的排版（2026-12-07，AgentHub.LayoutSync.cs）：電腦卡片的「回復上一個排版」照它放回。
+/// 舊版不認得這個欄位（忽略）
+/// </summary>
+internal sealed class LayoutBackup
+{
+    /// <summary>存下的時間</summary>
+    public DateTimeOffset SavedAt { get; set; }
+
+    /// <summary>換成了哪台的排版（電腦名稱）；回復時存的是 null</summary>
+    public string? Source { get; set; }
+
+    /// <summary>主視窗的版面</summary>
+    public JObject? Layout { get; set; }
+
+    /// <summary>另外開的視窗（鍵、位置、版面）</summary>
+    public List<AppWindowState> Windows { get; set; } = new();
+}
+
 /// <summary>app 設定（settings.json）</summary>
 /// <summary>
 /// 多電腦同步的本機設定（settings.json 的 Sync 區；只用 BCL 型別：未配對時反序列化也不載入同步的組件）。
@@ -286,6 +305,9 @@ internal sealed class AppSettings
     /// 舊版不認得這個欄位（忽略），回滾後另外開的視窗就不見了，對話本身不受影響
     /// </summary>
     public List<AppWindowState> Windows { get; set; } = new();
+
+    /// <summary>套用其他電腦的對話框排版（或回復）之前這台的排版；沒有套用過是 null（LayoutBackup）</summary>
+    public LayoutBackup? LayoutBackup { get; set; }
 
     public Dictionary<string, AccountDefaults> AccountDefaults { get; set; } = new();
 

@@ -46,6 +46,16 @@ export async function runDeviceFiles(ctx, vp, m) {
       host.onCmd = (c, h) => {
         monitorCmd(c, h);
         const done = () => host.send({ type: 'commandResult', commandId: c.commandId, state: 'done' });
+        if (c.cmd === 'deviceLayout') {
+          // 同步對話框排版（2026-12-07）：那台兩個視窗、四個分頁，其中一個這台看不到
+          done();
+          const ids = host.conversations.slice(0, 3).map((x) => x.id);
+          host.send({ type: 'deviceLayoutState', requestId: c.requestId, error: null, windows: [
+            { panes: [{ id: 'p1', tabs: [ids[0], ids[1]], active: ids[0] }, { id: 'p2', tabs: ['ffffffffffffffffffffffffffffffff'], active: null }], focusedPane: 'p1', view: 'chat' },
+            { panes: [{ id: 'p1', tabs: [ids[2]], active: ids[2] }] },
+          ] });
+          return;
+        }
         if (c.cmd === 'deviceControl') {
           // 電腦選單的喇叭音量與螢幕（2026-11-17）：其他電腦的帶 commandId，這台的不帶
           if (c.commandId) done();
@@ -142,13 +152,14 @@ export async function runDeviceFiles(ctx, vp, m) {
   const hubMenu = await page.evaluate(() => !!document.querySelector('.menu.df-menu'));
   await page.click((await cardSel('HOME-PC')) + ' .mon-name', { button: 'right' });
   const offline = await until(menuItems, 1500);
-  check('devfilesMenuScope', !!selfMenu && selfMenu.map((x) => x.label).join('|') === '喇叭音量…|立即關閉螢幕' && !hubMenu && !!offline && offline.length === 5
-    && offline.every((x) => x.disabled), { selfMenu, hubMenu, offline });
+  check('devfilesMenuScope', !!selfMenu && selfMenu.map((x) => x.label).join('|') === '喇叭音量…|立即關閉螢幕|回復上一個排版' && !selfMenu[0].disabled
+    && selfMenu[2].disabled && !hubMenu && !!offline && offline.length === 6 && offline.every((x) => x.disabled), { selfMenu, hubMenu, offline });
   await page.keyboard.press('Escape');
 
   await page.click((await cardSel('LAB-WORKSTATION')) + ' .mon-name', { button: 'right' });
   const items = await until(menuItems, 1500);
-  check('devfilesMenuItems', !!items && items.map((x) => x.label).join('|') === '瀏覽與下載檔案…|上傳檔案到這台…|遠端桌面…|喇叭音量…|立即關閉螢幕' && items.every((x) => !x.disabled), items);
+  check('devfilesMenuItems', !!items && items.map((x) => x.label).join('|') === '瀏覽與下載檔案…|上傳檔案到這台…|遠端桌面…|喇叭音量…|立即關閉螢幕|同步對話框排版到這台…'
+    && items.every((x) => !x.disabled), items);
   await shot(page, 'devfiles-menu-dark');
   // 喇叭音量（2026-11-17）：「喇叭音量…」→ audioGet（帶 deviceId、commandId）→ 滑桿顯示那台的音量 → 拖到 70 → audioSet 的 volume 是 "70"
   await page.click('.menu.df-menu .menu-item:has-text("喇叭音量")');
@@ -176,6 +187,22 @@ export async function runDeviceFiles(ctx, vp, m) {
   const offCmd = await until(() => host.last('deviceControl', (c) => c.action === 'screenOff'), 2000);
   const offToast = await until(() => page.evaluate(() => (Array.from(document.querySelectorAll('.toast')).some((t) => /已關閉「.+」的螢幕/.test(t.textContent)) ? true : null)), 2000);
   check('devfilesScreenOffSelf', !!offCmd && !('deviceId' in offCmd) && !!offToast, { offCmd, offToast });
+  // 同步對話框排版到這台（2026-12-07）：讀那台的排版（帶 deviceId、commandId）→ 確認框說幾個視窗、幾個分頁、幾個這台看不到 → 套用送 layoutApply
+  await page.click((await cardSel('LAB-WORKSTATION')) + ' .mon-name', { button: 'right' });
+  await until(menuItems, 1500);
+  await page.click('.menu.df-menu .menu-item:has-text("同步對話框排版")');
+  const layCmd = await until(() => host.last('deviceLayout'), 2000);
+  const layDlg = await until(() => page.evaluate(() => {
+    const d = document.querySelector('.dlg-confirm');
+    return d ? { title: d.querySelector('.dlg-title').textContent, msg: d.querySelector('.confirm-msg').textContent, detail: d.querySelector('.confirm-detail').textContent,
+      ok: d.querySelector('.btn.primary').textContent } : null;
+  }), 3000);
+  await shot(page, 'devfiles-layout-confirm-dark');
+  if (layDlg) await page.click('.dlg-confirm .btn.primary');
+  const layApply = await until(() => host.last('layoutApply'), 2000);
+  check('devfilesLayoutSync', !!layCmd && layCmd.deviceId === m.LAB && /^[0-9A-Z]{26}$/.test(layCmd.commandId || '') && !!layDlg && layDlg.title === '同步對話框排版到這台'
+    && layDlg.msg === '「LAB-WORKSTATION」目前有 2 個視窗、4 個對話分頁，其中 1 個這台看不到（不會開）。' && layDlg.detail.includes('回復上一個排版') && layDlg.ok === '套用'
+    && !!layApply && layApply.source === 'LAB-WORKSTATION' && Array.isArray(layApply.windows) && layApply.windows.length === 2, { layCmd, layDlg, layApply });
   await page.click((await cardSel('LAB-WORKSTATION')) + ' .mon-name', { button: 'right' });
   await until(menuItems, 1500);
   await page.click('.menu.df-menu .menu-item');
@@ -648,6 +675,27 @@ export async function runDeviceFiles(ctx, vp, m) {
   await until(() => page.evaluate(() => !document.querySelector('.rd-wrap')), 2000);
   clearInterval(host.statsTimer);
   await closeApp(app);
+
+  // 回復上一個排版（2026-12-07）：init 帶 layoutBackup 時這台的卡片可以按，說明回到哪個時候；確認後送 layoutRestore
+  const backupApp = await openApp('devfiles-layout-backup', { vp, layout: m.LAYOUT, remote, layoutBackup: { at: NOW - 3600_000, source: 'LAB-WORKSTATION' }, hostSetup: m.pumpSetup({ paired: true }) });
+  try {
+    const bp = backupApp.page;
+    await until(() => bp.evaluate(() => !!document.querySelector('#monitor .mon-dev[data-self="true"] .mon-name')), 5000);
+    await bp.click('#monitor .mon-dev[data-self="true"] .mon-name', { button: 'right' });
+    const restoreItem = await until(() => bp.evaluate(() => {
+      const b = Array.from(document.querySelectorAll('.menu.df-menu .menu-item')).find((x) => x.querySelector('.mi-label').textContent === '回復上一個排版');
+      return b ? { disabled: b.disabled, desc: (b.querySelector('.mi-desc') || {}).textContent || b.title || '' } : null;
+    }), 2000);
+    await bp.click('.menu.df-menu .menu-item:has-text("回復上一個排版")');
+    const restoreDlg = await until(() => bp.evaluate(() => { const d = document.querySelector('.dlg-confirm'); return d ? d.querySelector('.confirm-msg').textContent : null; }), 2000);
+    if (restoreDlg) await bp.click('.dlg-confirm .btn.primary');
+    const restoreCmd = await until(() => backupApp.host.last('layoutRestore'), 2000);
+    check('devfilesLayoutRestore', !!restoreItem && !restoreItem.disabled && restoreItem.desc.includes('套用「LAB-WORKSTATION」之前的排版')
+      && !!restoreDlg && restoreDlg.includes('套用「LAB-WORKSTATION」之前的排版') && !!restoreCmd, { restoreItem, restoreDlg, restoreCmd });
+  } finally {
+    clearInterval(backupApp.host.statsTimer);
+    await closeApp(backupApp);
+  }
 }
 
 

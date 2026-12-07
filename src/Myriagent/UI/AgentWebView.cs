@@ -561,6 +561,9 @@ internal class AgentWebView : IAgentView
         }
     }
 
+    /// <summary>重新載入網頁（套用排版：AppController.ReloadWindow）</summary>
+    public void ReloadPage() => Reload();
+
     private void Reload()
     {
         try

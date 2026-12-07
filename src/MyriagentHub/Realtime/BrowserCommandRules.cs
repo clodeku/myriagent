@@ -64,6 +64,8 @@ internal static class BrowserCommandRules
         "accountResetCredit",
         // 多視窗（2026-10-25）：桌面的開新視窗與分頁在視窗之間搬移（瀏覽器版用瀏覽器自己的分頁與視窗）
         "newWindow", "tabDrag", "tabDragEnd", "tabMoveIn", "moveToNewWindow", "closeWindow",
+        // 同步對話框排版（2026-12-07）：套用與回復都是這台的視窗
+        "layoutApply", "layoutRestore",
         // 自動重新命名（標題的右鍵選單）：用這台電腦的帳戶跑 CLI 產生標題（瀏覽器版的選單沒有這一項）
         "autoTitle",
         // 自訂主代理（Antigravity 工作資料夾的 .agents/agents/*.md、Claude 帳戶的代理）與 Claude 的輸出風格：清單是那台的 CLI 回報的
@@ -130,7 +132,7 @@ internal static class BrowserCommandRules
         "cliCheck", "cliInstall", "cliUpdate",
         "addUploaded", "fileFetch", "accountLoginDevice", "accountLoginCode", "voiceMessage", "takeover", "handoffCancel",
         // 排程頁（S3）：由那台電腦執行（型錄的 Device 指令，伺服器轉送）；定時訊息的新增、編輯與操作（2026-11-13，目標要協商出 timed1）
-        "scheduleAction", "scheduleAgent", "timedSave", "timedAction", "deviceControl",
+        "scheduleAction", "scheduleAgent", "timedSave", "timedAction", "deviceControl", "deviceLayout",
         // 電腦狀態面板的檔案傳輸（2026-11-09）：由那台電腦執行（型錄的 Device 指令，伺服器轉送；目標要協商出 xfer1）
         "deviceBrowse", "deviceFetch", "devicePut", "deviceTree", "deviceFetchMany",
         // 遠端桌面（desk1，sync-protocol 14.16）：由那台執行（型錄的 Device 指令；之後的封包走伺服器處理的 desk）

@@ -339,6 +339,7 @@ internal sealed partial class AgentHub
         RegisterExecRemoteHandlers(remoteHandlers);
         RegisterDeviceFileRemoteHandlers(remoteHandlers);
         RegisterDeviceControlRemoteHandlers(remoteHandlers);
+        RegisterLayoutRemoteHandlers(remoteHandlers);
         RegisterDeskRemoteHandlers(remoteHandlers);
         // 排程頁的遠端操作（AgentHub.ScheduleRemote.cs）
         RegisterScheduleRemoteHandlers(remoteHandlers);

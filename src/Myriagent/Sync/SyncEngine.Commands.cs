@@ -128,6 +128,8 @@ internal sealed partial class SyncEngine : ISyncEngineCommands
             into.Add(DeviceFeatureRules.Xfer2);
             // 電腦選單的喇叭音量、立即關閉螢幕（2026-11-17，AgentHub.DeviceControl.cs；沒接上調整的來源時中樞回 unsupported）
             into.Add(DeviceFeatureRules.Ctl1);
+            // 電腦選單的同步對話框排版（2026-12-07，AgentHub.LayoutSync.cs）：回這台各視窗的版面
+            into.Add(DeviceFeatureRules.Lay1);
             // 遠端桌面（14.16）：宿主接得住才宣告（SyncEngine.Desk.cs）
             if (DeskPort is not null)
             {

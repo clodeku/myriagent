@@ -1,3 +1,4 @@
+using Myriagent.Core;
 using Myriagent.Speech;
 using Newtonsoft.Json.Linq;
 
@@ -65,6 +66,18 @@ internal interface IWindowHost
     /// 沒有視窗的 view（遠端、同步的檢視）略過
     /// </summary>
     void UpdateWindowBorders(IReadOnlyDictionary<string, WindowBorder> borders);
+
+    /// <summary>重新載入這個 view 的網頁（套用排版：網頁重新載入時照設定裡的新版面還原，AgentHub.LayoutSync.cs）</summary>
+    void ReloadWindow(string viewId);
+
+    /// <summary>
+    /// 以 <paramref name="layout"/> 開新的完整視窗（套用排版、回復排版）：<paramref name="placement"/> 是 null 時從主視窗錯開一點，
+    /// 不在任何螢幕上時照還原的規則移回螢幕內；不帶到前面。開不了（正在結束）回 false
+    /// </summary>
+    bool OpenLayoutWindow(string key, JObject layout, WindowPlacementInfo? placement);
+
+    /// <summary>把另外開的視窗目前的位置與最小化記進設定（備份排版之前）</summary>
+    void RememberWindowPlacements();
 }
 
 /// <summary>宿主（WinForms 外殼）提供給中樞的能力</summary>

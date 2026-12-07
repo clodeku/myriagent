@@ -315,6 +315,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     {
         views.Remove(viewId);
         viewsReportingVisibility.Remove(viewId);
+        layoutReloadingViews.Remove(viewId);
         ForgetMonitorView(viewId);
         ForgetDeskView(viewId);
         CancelSearch(viewId);
@@ -388,8 +389,15 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                     OnReady(view);
                     break;
                 case "layout":
-                    if (command["layout"] is JObject layout)
+                    // 套用排版後重新載入中的視窗：舊頁面送來的版面不存（AgentHub.LayoutSync.cs）
+                    if (command["layout"] is JObject layout && !LayoutFromStalePage(view.Id))
                         SaveLayout(view, layout);
+                    break;
+                case "layoutApply":
+                    LayoutApplyCommand(view, command);
+                    break;
+                case "layoutRestore":
+                    LayoutRestoreCommand(view);
                     break;
                 case "newWindow":
                 case "tabDrag":
@@ -826,6 +834,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     {
         // 電腦狀態面板：網頁重新載入後收到 init 會再送一次 monitor
         ForgetMonitorView(view.Id);
+        layoutReloadingViews.Remove(view.Id);
         viewsReportingVisibility.Remove(view.Id);
         // 網頁（重新）載入：之前顯示在這個 view 的對話都不再算開著（網頁會重新 open 需要的分頁），沒人顯示的草稿丟棄
         foreach (var c in conversations.Values.ToList())
@@ -845,6 +854,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 只有主視窗還原：另外開的視窗（多視窗）照自己的版面，app 更新前開在那裡的草稿也放回主視窗
         var primary = WindowRules.IsPrimary(view);
         var restoredDrafts = primary ? RestorePendingDrafts(view) : new List<ConversationState>();
+        // 套用對話框排版時保住的新對話草稿（AgentHub.LayoutSync.cs）：同 app 更新還原的草稿，init 之後送
+        var layoutKept = primary ? TakeLayoutKeptDrafts(view) : new List<ConversationState>();
         Post(view, new JObject
         {
             ["type"] = "init",
@@ -865,7 +876,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             ["devicesCli"] = sync?.DevicesCli(),
             ["appUpdate"] = appUpdateState?.DeepClone(),
             ["layout"] = LayoutFor(view),
-            ["restoredDrafts"] = new JArray(restoredDrafts.Select(c => c.Meta.Id)),
+            ["restoredDrafts"] = new JArray(restoredDrafts.Concat(layoutKept).Select(c => c.Meta.Id)),
+            // 可以回復的對話框排版（AgentHub.LayoutSync.cs；電腦卡片的「回復上一個排版」）：沒有是 null
+            ["layoutBackup"] = view.IsPopout ? null : LayoutBackupInfo(),
             // 為了搬進某個對話而開的新視窗：那個對話在 init 之後由 RunPendingMoveIn 送（同 restoredDrafts）
             ["movedIn"] = PendingMoveInIds(view),
             ["remote"] = sync?.InitRemote(),
@@ -883,6 +896,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         PostComposerDraftsTo(view); // 〔草稿同步〕其他電腦、瀏覽器版與這台其他視窗打到一半的字（AgentHub.ComposerDrafts.cs）
         ReplayDeviceCodes(view);   // 〔帳戶目錄〕進行中的裝置碼登入重送驗證碼（AgentHub.AccountDirectory.cs）
         RunPendingMoveIn(view);    // 〔多視窗〕拖出分頁、「移到新視窗」開的視窗：把對話搬進來（AgentHub.Windows.cs）
+        if (primary)
+            PostLayoutKeptDrafts(view, layoutKept); // 〔同步排版〕保住的新對話草稿與套用的提示（AgentHub.LayoutSync.cs）
 
         if (primary && !startupWarningShown)
         {
