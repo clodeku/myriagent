@@ -2276,7 +2276,7 @@ export class ConvView {
     this.lpSpin.hidden = true;
     this.lpJump = iconButton('arrowUp', '捲到這則訊息', () => this.jumpToPrompt(), 'sm');
     // 行尾：最近 10 筆歷史指令（web-protocol 的 promptHistory），點一筆帶進輸入框
-    this.lpHist = iconButton('clock', '歷史指令（最近 10 筆，點一筆帶進輸入框）', () => this.openPromptHistory(), 'sm lp-hist');
+    this.lpHist = iconButton('clock', '歷史指令（點一筆帶進輸入框，↑ 捲到那則訊息）', () => this.openPromptHistory(), 'sm lp-hist');
     this.lpHist.setAttribute('aria-haspopup', 'menu');
     this.promptEl = h('div', { class: 'lastprompt', hidden: true, dataset: { field: 'lastPrompt' } },
       h('div', { class: 'lp-inner' }, this.lpBody, h('div', { class: 'lp-side' }, this.lpSpin, this.lpFiles, this.lpTime, this.lpJump, this.lpHist)));
@@ -2358,7 +2358,7 @@ export class ConvView {
     if (!this.prompt || this.promptEl.hidden || !this.lpHist.isConnected) return;
     const list = promptHistory(reply, this.order.map((id) => this.items.get(id)));
     const now = Date.now();
-    const items = [{ type: 'header', label: list.length ? '歷史指令（最近 ' + list.length + ' 筆，點一筆帶進輸入框）' : '歷史指令' }];
+    const items = [{ type: 'header', label: list.length ? '歷史指令（最近 ' + list.length + ' 筆，點一筆帶進輸入框，↑ 捲到那則訊息）' : '歷史指令' }];
     if (!list.length) items.push({ label: '還沒有送過指令', disabled: true });
     for (const p of list) {
       const when = itemTimeText(p.time, now);
@@ -2366,6 +2366,8 @@ export class ConvView {
         label: promptLine(mentionPlain(p.text)), desc: [when, p.attachments > 0 ? p.attachments + ' 個附件（不會帶進去）' : ''].filter(Boolean).join('・'),
         title: p.text.length > 2000 ? p.text.slice(0, 2000) + '…' : p.text, cls: 'mi-prompt',
         onSelect: () => this.composer.replaceText(p.text),
+        // 和「最近的指令」的箭頭一樣捲到那則訊息（2026-12-08 使用者要求）；還沒載入的往前載入到找到為止
+        side: { icon: 'arrowUp', title: '捲到這則訊息', onSelect: () => this.jumpToPrompt(p.id) },
       });
     }
     openMenu(this.lpHist, items, { minWidth: 320, className: 'menu-prompt-history' }); // 再按一次同一顆按鈕＝關閉（ui.openMenu）
@@ -2389,13 +2391,23 @@ export class ConvView {
     this.fitPrompt();
   }
 
-  /** 捲到最近的指令那則訊息；標頭附的、還沒載入時先往前載入到那一則 */
-  jumpToPrompt() {
+  /**
+   * 捲到最近的指令那則訊息（id：歷史指令裡的某一則，2026-12-08）；標頭附的、宿主才有的較早指令還沒載入時先往前載入到那一則。
+   * 歷史指令也列 /clear 之前的：在清除提示之前（藏著）的先「顯示清除前的對話」再捲過去
+   */
+  jumpToPrompt(id) {
     const p = this.prompt;
-    if (!p || p.older) return;
-    const node = this.ctx.nodeOf(p.id);
-    if (node) this.scrollToItem(node);
-    else this.seekPrompt(true);
+    const target = id || (p && !p.older ? p.id : null);
+    if (!target) return;
+    if (this.items.has(target)) {
+      if (this.clearAt >= 0 && this.order.indexOf(target) < this.clearAt) this.revealCleared();
+      const node = this.ctx.nodeOf(target);
+      if (node) this.scrollToItem(node);
+      return;
+    }
+    // 不在已載入的項目裡：比載入的都早；藏著 /clear 之前的時不往前載入，所以先顯示（清除提示就是第一則時它自己會往前載入）
+    if (this.clearAt >= 0) this.revealCleared();
+    this.seekPrompt(true, id || null);
   }
 
   /** 捲到這個項目（停止貼底），短暫標示；還沒畫過的項目高度是估的，下兩個影格照實際位置再對一次 */
@@ -2413,10 +2425,11 @@ export class ConvView {
     node._flashTimer = setTimeout(() => node.classList.remove('lp-flash'), 1700);
   }
 
-  /** 最近的指令不在已載入的項目裡：往前一頁一頁載入到找到為止（jump：找到後捲過去） */
-  seekPrompt(jump) {
-    if (this.promptSeek || !this.hasMore) return;
-    this.promptSeek = { jump };
+  /** 最近的指令（id：歷史指令裡的某一則）不在已載入的項目裡：往前一頁一頁載入到找到為止（jump：找到後捲過去） */
+  seekPrompt(jump, id = null) {
+    if (this.promptSeek) return;
+    if (!this.hasMore && !this.loadingOlder) { if (id) toast('找不到這則訊息：可能已經不在這個對話裡'); return; }
+    this.promptSeek = { jump, id };
     this.loadOlder();
     if (!this.loadingOlder) this.promptSeek = null; // 沒送出（藏著 /clear 之前的項目等）
     this.renderPrompt();
@@ -2427,14 +2440,18 @@ export class ConvView {
     const seek = this.promptSeek;
     if (!seek) return;
     const p = this.prompt;
-    const found = !!(p && !p.older && this.items.has(p.id));
-    if (!found && p && this.hasMore) {
+    const target = seek.id || (p && !p.older ? p.id : null);
+    const found = !!(target && this.items.has(target));
+    if (!found && (seek.id || p) && this.hasMore) {
       this.loadOlder();
       if (this.loadingOlder) return;
     }
     this.promptSeek = null;
     this.renderPrompt();
-    if (found && seek.jump) this.scrollToItem(this.nodeOf(p.id));
+    if (found && seek.jump) {
+      const node = this.nodeOf(target);
+      if (node) this.scrollToItem(node);
+    } else if (!found && seek.id) toast('找不到這則訊息：可能已經不在這個對話裡');
   }
 
   // ───── 標題列的行數與標題的跑馬燈 ─────

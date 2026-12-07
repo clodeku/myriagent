@@ -5926,7 +5926,7 @@ async function runLastPromptSeek() {
     return m ? Array.from(m.querySelectorAll('.menu-item .mi-label')).map((x) => x.textContent) : null;
   }), 3000);
   await shot(app, 'last-prompt-history');
-  await page.click('.menu-prompt-history .menu-item:nth-of-type(2)');
+  await page.locator('.menu-prompt-history .menu-item').nth(1).click();
   const value = await until(() => page.evaluate((s) => document.querySelector(s + ' .cinput').value || null, convSel(id)), 2000);
   check('hubLastPromptHistoryFromLoaded', !!b1 && !b1.hist && !!b4 && b4.hist && JSON.stringify(menu) === JSON.stringify(['再補一個測試', '把 <登入> 修好 再跑測試', '更早的'])
     && value === '把 <登入> 修好\n再跑測試' && hub.cmds('promptHistory').length === 0, { menu, value, sent: hub.cmds('promptHistory').length });

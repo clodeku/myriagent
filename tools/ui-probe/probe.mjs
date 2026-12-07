@@ -839,7 +839,7 @@ async function lastPromptChecks(page, tag, host) {
   await settle(page, 300);
   await shot(page, `chat-lastprompt-history-${tag}`);
   const latest = b1.text.replace(/^最近的指令/, '');
-  await page.click('.menu-prompt-history .menu-item:last-of-type');
+  await page.locator('.menu-prompt-history .menu-item').last().click();
   await settle(page, 150);
   const used = await page.evaluate((s) => ({ value: document.querySelector(s).value, focused: document.activeElement === document.querySelector(s) }), ta);
   await page.keyboard.press('Control+z');
@@ -849,6 +849,32 @@ async function lastPromptChecks(page, tag, host) {
   check('lastPromptHistory', !!req && !!menu && /^歷史指令（最近 \d+ 筆/.test(menu.head) && menu.items.length >= 2 && menu.items[0][0] === latest
     && menu.items[menu.items.length - 1][0] === '較早一頁裡的指令（宿主才有） 第二行' && /^\d{1,2}\/\d\d \d\d:\d\d$|^\d{4}\//.test(menu.items[menu.items.length - 1][1])
     && used.value === '較早一頁裡的指令（宿主才有）\n第二行' && used.focused && undone === '原本打到一半的字', { req, menu, used, undone });
+  // 歷史指令每一則旁邊的 ↑：捲到那則訊息（停止貼底、短暫標示；2026-12-08 使用者要求）
+  await page.click(`${convSel('c1')} .jump`);
+  await settle(page, 200);
+  await page.click(`${convSel('c1')} .lp-hist`);
+  await until(() => page.evaluate(() => document.querySelectorAll('.menu-prompt-history .menu-row .mi-side').length >= 2), 2000);
+  const sides = await page.evaluate(() => Array.from(document.querySelectorAll('.menu-prompt-history .menu-row')).map((r) => ({
+    label: r.querySelector('.mi-label').textContent, side: !!r.querySelector('.mi-side'), title: (r.querySelector('.mi-side') || {}).title || '' })));
+  // 第二筆（不是最近的那則）的 ↑：捲到的那一則（短暫標示的）就是清單上那一筆的文字
+  const want = sides.length >= 2 ? sides[1].label.replace(/…$/, '').trim().slice(0, 10) : '';
+  await page.locator('.menu-prompt-history .menu-row .mi-side').nth(1).click();
+  await sleep(250);
+  const histJump = await page.evaluate((w) => {
+    const root = document.querySelector('.conv[data-conv="c1"]');
+    const sc = root.querySelector('.scroller').getBoundingClientRect();
+    const n = Array.from(root.querySelectorAll('.it.lp-flash')).find((x) => x.textContent.replace(/\s+/g, ' ').includes(w));
+    return n && { id: n.dataset.id, offset: Math.round(n.getBoundingClientRect().top - sc.top), jumpBtn: !root.querySelector('.jump').hidden, menu: !!document.querySelector('.menu-prompt-history') };
+  }, want);
+  await shot(page, `chat-lastprompt-history-jump-${tag}`);
+  // 只有宿主有的較早指令（還沒載入）：往前載入（c1 的 loadOlder 回 older）到找到；這裡的探針宿主沒有那一則，載完就說找不到
+  await page.click(`${convSel('c1')} .lp-hist`);
+  await until(() => page.evaluate(() => document.querySelectorAll('.menu-prompt-history .mi-side').length >= 2), 2000);
+  await page.locator('.menu-prompt-history .mi-side').last().click();
+  const notFound = await until(() => page.evaluate(() => Array.from(document.querySelectorAll('.toast')).some((t) => /找不到這則訊息/.test(t.textContent)) || null), 3000);
+  check('lastPromptHistoryJump', sides.length >= 2 && sides.every((s) => s.side && s.title === '捲到這則訊息') && !!want
+    && !!histJump && histJump.offset >= 0 && histJump.offset < 40 && histJump.jumpBtn && !histJump.menu && !!notFound,
+  { sides, want, histJump, notFound });
   // 回到最底（後面的步驟照舊）
   await page.click(`${convSel('c1')} .jump`);
   await settle(page, 200);

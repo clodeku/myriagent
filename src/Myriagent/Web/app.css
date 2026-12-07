@@ -744,6 +744,10 @@ body.side-resizing { cursor: col-resize; user-select: none; }
   border-radius: 5px; text-align: left; color: var(--text);
 }
 .menu-item.has-desc { align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+/* 一列旁邊多一顆小按鈕（ui.openMenu 的 side；歷史指令的「捲到這則訊息」） */
+.menu-row { display: flex; align-items: center; gap: 2px; }
+.menu-row > .menu-item { flex: 1; min-width: 0; width: auto; }
+.menu-row > .mi-side { flex: none; margin-right: 2px; }
 .menu-item.active, .menu-item:focus-visible { background: var(--bg-active); color: var(--text-hi); outline: none; }
 .menu-item:disabled { opacity: .42; }
 .menu-item.danger { color: var(--red); }

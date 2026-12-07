@@ -94,7 +94,19 @@ export function openMenu(anchor, items, opts = {}) {
     });
     btn.addEventListener('pointermove', () => { const i = entries.indexOf(btn); if (i !== active) setActive(i, false); });
     entries.push(btn);
-    menu.append(btn);
+    if (!it.side) { menu.append(btn); continue; }
+    // 這一列旁邊多一顆小按鈕（it.side = { icon, title, onSelect }；例：歷史指令的「捲到這則訊息」）。
+    // 按鈕不能包在按鈕裡，所以兩顆並排放在 .menu-row；鍵盤在這一列按 → 移到小按鈕、← 回來
+    const side = iconButton(it.side.icon, it.side.title, (e) => {
+      e.stopPropagation();
+      closeMenu();
+      if (it.side.onSelect) it.side.onSelect(e);
+    }, 'sm mi-side');
+    side.tabIndex = -1;
+    side.disabled = !!it.disabled;
+    side.addEventListener('pointermove', () => { const i = entries.indexOf(btn); if (i !== active) setActive(i, false); });
+    btn._side = side;
+    menu.append(h('div', { class: 'menu-row' }, btn, side));
   }
 
   menu.addEventListener('keydown', (e) => {
@@ -103,6 +115,8 @@ export function openMenu(anchor, items, opts = {}) {
     const pos = enabled.indexOf(active);
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(enabled[(pos + 1) % enabled.length], true); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(enabled[pos < 0 ? enabled.length - 1 : (pos - 1 + enabled.length) % enabled.length], true); } // 還沒有作用項目：跳到最後一個
+    else if (e.key === 'ArrowRight' && active >= 0 && entries[active]._side) { e.preventDefault(); entries[active]._side.focus(); }
+    else if (e.key === 'ArrowLeft' && active >= 0 && entries[active]._side && document.activeElement === entries[active]._side) { e.preventDefault(); entries[active].focus(); }
     else if (e.key === 'Home') { e.preventDefault(); setActive(enabled[0], true); }
     else if (e.key === 'End') { e.preventDefault(); setActive(enabled[enabled.length - 1], true); }
     else if (e.key === 'Tab') { e.preventDefault(); closeMenu(); }
