@@ -111,6 +111,32 @@ internal static class JsonFile
     }
 
     /// <summary>
+    /// 序列化成位元組（和 <see cref="Write{T}"/> 寫進檔的內容逐位元組相同）：在 UI 執行緒取當下一致的內容，再交給背景執行緒以 <see cref="WriteBytes"/> 寫
+    /// （BackgroundFileWriter；落盤不在 UI 執行緒等）
+    /// </summary>
+    public static byte[] SerializeToBytes<T>(T value)
+    {
+        using var stream = new MemoryStream();
+        Serialize(stream, value);
+        return stream.ToArray();
+    }
+
+    /// <summary>寫已經序列化好的內容：同 <see cref="Write{T}"/>（先寫暫存檔、落盤後再取代；<paramref name="createDirectory"/> 也一樣）</summary>
+    public static void WriteBytes(string path, ReadOnlySpan<byte> bytes, bool createDirectory = true)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (createDirectory && !string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        var temp = path + ".tmp";
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, FileOptions.None))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+        ReplaceWithRetry(temp, path);
+    }
+
+    /// <summary>
     /// 直接序列化進資料流（UTF-8、沒有 BOM）：位元組與 Utf8.GetBytes(JsonConvert.SerializeObject(value, Settings)) 相同（JsonFileTests 逐位元組比對），
     /// 但不產生整份的字串與位元組陣列——items.json 一兩 MB 時那是兩份大物件堆積的配置加一次複製，而且都在 UI 執行緒上
     /// </summary>

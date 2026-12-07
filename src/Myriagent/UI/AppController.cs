@@ -151,6 +151,12 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
                 AppPaths.Root, Path.Combine(AppPaths.LogDirectory, "agent-host.log"));
             Hub.AttachProcessHost(agentHost);
         }
+        // 平常的存檔（對話的紀錄、meta.json、running.json，維護時的 token 計數、用量分段與用量歷史）在背景執行緒落盤：
+        // 磁碟忙的時候一次落盤要好幾秒，不能讓 UI 執行緒等（2026-12-08）。結束 app 時照舊同步寫完
+        Hub.EnableBackgroundSaves();
+        Accounts.EnableBackgroundSaves();
+        // 開分頁時很大的紀錄（4 MB 以上）在背景讀，讀好才顯示：上百 MB 的紀錄在 UI 執行緒讀一次要一兩秒（AgentHub.ItemsLoad.cs）
+        Hub.EnableBackgroundLoads();
         // 回覆裡顯示的圖片與影片在對話資料夾留一份（attachments\.kept\）：原檔之後被刪或被覆寫，對話裡照樣看得到當時那一張
         Hub.AttachMediaKeeper();
         // 對話搜尋的快取存成檔：app 重開後第一次搜尋不必把每個紀錄檔重讀一遍（ConversationSearchIndex）

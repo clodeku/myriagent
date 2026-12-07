@@ -122,15 +122,40 @@ internal sealed class TokenTallyStore
         return result;
     }
 
-    /// <summary>有變動就寫回磁碟（維護計時器與關閉時呼叫）；啟動時讀不到的不寫</summary>
+    /// <summary>
+    /// 背景落盤（中樞開了背景存檔時接上）：<see cref="Flush"/> 在這裡序列化、交給它寫，落盤不在 UI 執行緒等
+    /// （2026-12-08：磁碟忙的時候維護計時器的一次落盤卡過 UI 執行緒好幾秒）。null＝同步寫
+    /// </summary>
+    public BackgroundFileWriter? Writer { get; set; }
+
+    /// <summary>背景寫失敗了：下次 Flush 重寫</summary>
+    private volatile bool writeFailed;
+
+    /// <summary>有變動就寫回磁碟（維護計時器呼叫；接了 <see cref="Writer"/> 時交給背景）；啟動時讀不到的不寫</summary>
     public void Flush()
     {
         lock (gate)
-            FlushLocked();
+            FlushLocked(Writer);
     }
 
-    private void FlushLocked()
+    /// <summary>結束 app：同步寫（之前交給背景、還沒寫的那份作廢，寫的是記憶體裡最新的）</summary>
+    public void FlushNow()
     {
+        lock (gate)
+        {
+            if (Writer?.ForgetKey(path) == true)
+                dirty = true;
+            FlushLocked(null);
+        }
+    }
+
+    private void FlushLocked(BackgroundFileWriter? writer)
+    {
+        if (writeFailed)
+        {
+            writeFailed = false;
+            dirty = true;
+        }
         if (!dirty || data == null)
             return;
         if (readOnly)
@@ -140,6 +165,15 @@ internal sealed class TokenTallyStore
         }
         try
         {
+            if (writer is not null)
+            {
+                var bytes = JsonFile.SerializeToBytes(data);
+                if (writer.Enqueue(path, null, () => JsonFile.WriteBytes(path, bytes), OnWriteFailed))
+                {
+                    dirty = false;
+                    return;
+                }
+            }
             JsonFile.Write(path, data);
             dirty = false;
         }
@@ -147,5 +181,11 @@ internal sealed class TokenTallyStore
         {
             Log.Warn($"token 計數存檔失敗：{ex.Message}");
         }
+    }
+
+    private void OnWriteFailed(Exception ex)
+    {
+        Log.Warn($"token 計數存檔失敗：{ex.Message}");
+        writeFailed = true;
     }
 }

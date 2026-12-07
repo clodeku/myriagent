@@ -205,6 +205,33 @@ internal sealed class ConversationStore
         }
     }
 
+    /// <summary>
+    /// 交給背景存的 meta.json（中樞開了背景存檔時由 ItemsFileWriter 寫，落盤不在 UI 執行緒等）：回傳要寫的檔與內容（在呼叫端序列化，
+    /// 和 <see cref="SaveConversation"/> 寫的逐位元組相同）。不能延後的回 null，呼叫端照舊同步 <see cref="SaveConversation"/>：
+    /// meta.json 還不在（第一次存才建立「存過的對話」：草稿殘留、Ord 保留、伺服器刪除的旁檔與發布都看它在不在）、
+    /// 同步政策的旁檔要寫或要刪（旁檔與 meta.json 的先後有規定，見 <see cref="SaveConversation"/>）、複本
+    /// </summary>
+    public (string Path, byte[] Bytes)? PrepareDeferredMetaSave(AgentConversation conversation)
+    {
+        ArgumentNullException.ThrowIfNull(conversation);
+        if (IsReplica(conversation.Id))
+            return null;
+        var dir = GetConversationDirectory(conversation.Id);
+        var path = Path.Combine(dir, MetaFileName);
+        if (!File.Exists(path))
+            return null;
+        var policy = conversation.SyncPolicy;
+        var sidecarChanges = ConversationStoreRules.NeedsSyncPolicySidecar(policy)
+            ? ReadSyncPolicySidecar(dir) != policy
+            : policy == ConversationSyncPolicies.Full && File.Exists(Path.Combine(dir, SyncPolicyFileName));
+        if (sidecarChanges)
+            return null;
+        return (path, JsonFile.SerializeToBytes(conversation));
+    }
+
+    /// <summary>這個對話 meta.json 的完整路徑（背景存檔的鍵）</summary>
+    public string GetMetaPath(string conversationId) => Path.Combine(GetConversationDirectory(conversationId), MetaFileName);
+
     /// <summary>旁檔的政策：沒有旁檔是 null；讀不到、損毀或空的一律當成 localOnly（fail-closed）</summary>
     private static string? ReadSyncPolicySidecar(string dir)
     {

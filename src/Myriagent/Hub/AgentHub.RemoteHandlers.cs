@@ -865,16 +865,22 @@ internal sealed partial class AgentHub
     /// </summary>
     private void MoveToTrashInBackground(string conversationId, TrashInfo info)
     {
-        // 背景還沒寫的紀錄作廢、正在寫的等它寫完（ItemsFileWriter 不會重建資料夾，這裡只是不跟搬動搶檔案）
-        itemsWriter?.Forget(conversationId);
         mediaKeeper?.Forget(conversationId);
         ForgetSearchTexts(conversationId);
+        var writer = itemsWriter;
+        // 開分頁時還沒開始的背景讀紀錄作廢（AgentHub.ItemsLoad.cs）；正在讀的在搬動的那條執行緒等它讀完（讀的時候檔案開著，搬不動）
+        var loader = itemsLoader;
+        loader?.Forget(conversationId, TimeSpan.Zero);
         var target = Trash;
         var interval = TrashMoveRetryInterval;
         var limit = TrashMoveRetryLimit;
         target.RecordPending(conversationId, info);
         _ = Task.Run(async () =>
         {
+            // 背景還沒寫的（一輪結束剛交出去的紀錄、meta.json）先寫完：回收區裡的要是最新的內容；正在寫的等它寫完，不跟搬動搶檔案。
+            // 在這條執行緒等（不卡 UI）；等不到也照搬，晚到的寫入遇到資料夾不在就不寫（ItemsFileWriter 不重建資料夾）
+            writer?.Settle(conversationId, timeout: TimeSpan.FromSeconds(30));
+            loader?.Forget(conversationId, TimeSpan.FromSeconds(30));
             var started = Stopwatch.GetTimestamp();
             while (true)
             {

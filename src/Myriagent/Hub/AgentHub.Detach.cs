@@ -440,7 +440,7 @@ internal sealed partial class AgentHub
         bool turnLost = turnAttached && c.Running;
         if (turnLost)
         {
-            lostTurn = afterAppRestart ? c.InterruptedTurn : RunningTurnStore.TryLoad(store.GetConversationDirectory(c.Meta.Id)).Record;
+            lostTurn = afterAppRestart ? c.InterruptedTurn : ReadRunMarker(c);
             EndLostTurn(c, hooked: !afterAppRestart);
         }
         // 先前改回執行中的卡片照舊算被中斷

@@ -86,6 +86,7 @@
 ### `conversation`
 回應 `open`／`newConversation`／`setAccount`：整個對話的內容（最後一頁）。網頁收到就在對應分頁顯示（沒有分頁就開在 `paneId` 指定的窗格或目前聚焦的窗格）。
 網頁送出 `open`／`setAccount` 後、回覆到達前就關掉的分頁，晚到的回覆（`paneId` 為 null）直接丟掉：宿主處理 `close` 後不再送這個對話的更新，照常開成分頁會停住不動。
+桌面的 `open` 不一定馬上回（2026-12-08，`Hub/AgentHub.ItemsLoad.cs`）：紀錄還沒讀、而且很大（items.json 4 MB 以上）的對話，宿主在背景讀，讀好才回這一則（上百 MB 的紀錄要一兩秒）；每一次 `open` 照樣各回一則（分頁在等的期間關掉了也照送，網頁照上一段丟掉），網頁重新載入（`ready`）之前送的 `open` 不回。等的期間宿主已經把這個 view 算成開著這個對話：`header`、`item`、`composer`（網頁排著，`conversation` 到時丟掉）與 `gitStatus`、`launchStatus`、`activity` 可能比 `conversation` 先到。
 ```jsonc
 {
   "type": "conversation",

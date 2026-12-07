@@ -324,6 +324,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         {
             c.VisibleViewIds.Remove(viewId);
             c.HeaderListsSent.Remove(viewId);
+            ForgetAwaitingOpens(c, viewId);
             if (!c.ViewIds.Remove(viewId))
                 continue;
             if (c.IsDraft && c.ViewIds.Count == 0)
@@ -841,6 +842,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         {
             c.VisibleViewIds.Remove(view.Id);
             c.HeaderListsSent.Remove(view.Id);
+            // 背景讀紀錄時等著的 open（AgentHub.ItemsLoad.cs）：舊的頁面的，不回覆
+            ForgetAwaitingOpens(c, view.Id);
             if (!c.ViewIds.Remove(view.Id))
                 continue;
             if (c.IsDraft && c.ViewIds.Count == 0)
@@ -1015,7 +1018,17 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 開分頁不等於看到（還原版面時背景分頁也會 open）：未讀等網頁以 visible 回報顯示在畫面上才清掉
         c.ViewIds.Add(view.Id);
         c.LastActivity = DateTime.Now;
-        PostConversation(view, c, paneId);
+        // 紀錄很大、還沒讀的在背景讀，讀好才回覆（AgentHub.ItemsLoad.cs）；其他照舊馬上回覆
+        WhenItemsLoaded(c, view.Id, () =>
+        {
+            // 等的期間網頁重新載入、視窗關掉：新的頁面沒有在等這則（ForgetAwaitingOpens 已經拿掉，這裡再確認一次）
+            if (!views.TryGetValue(view.Id, out var live) || !ReferenceEquals(live, view))
+                return;
+            PostConversation(view, c, paneId);
+            // 等的期間分頁關掉了：回覆照送（網頁以次數抵掉這次 open、當成過期的回覆丟掉），但不留這個 view 的標頭清單記錄（Close 已經清過）
+            if (!c.ViewIds.Contains(view.Id))
+                c.HeaderListsSent.Remove(view.Id);
+        });
         OnConversationOpened(c);
         RequestAntigravityWorkspaceScan(c);
         MarkListDirty();
@@ -1089,12 +1102,22 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     /// <summary>刪對話資料夾（檔案被占用要重試，放到背景執行緒不卡畫面）</summary>
     private void DeleteFolderInBackground(string conversationId, bool quiet)
     {
-        // 背景還沒寫的紀錄作廢、正在寫的等它寫完（ItemsFileWriter 不會重建資料夾，這裡只是不跟刪除搶檔案）
-        itemsWriter?.Forget(conversationId);
+        // 背景還沒寫的檔作廢；正在寫的（一輪結束剛交出去的大紀錄，磁碟忙時要好幾秒）在刪除的那條執行緒等它寫完，不在這裡等
+        // （ItemsFileWriter 不會重建資料夾，等它只是不跟刪除搶檔案）
+        var writer = itemsWriter;
+        writer?.Forget(conversationId, TimeSpan.Zero);
+        // 開分頁時還沒開始的背景讀紀錄也作廢；正在讀的同樣在刪除的那條執行緒等它讀完（讀的時候檔案開著，刪不掉）
+        var loader = itemsLoader;
+        loader?.Forget(conversationId, TimeSpan.Zero);
         // 還沒留的媒體副本作廢、正在複製的等它做完（MediaKeeper 也不重建資料夾）
         mediaKeeper?.Forget(conversationId);
         ForgetSearchTexts(conversationId);
-        _ = Task.Run(() => store.DeleteConversation(conversationId)).ContinueWith(t =>
+        _ = Task.Run(() =>
+        {
+            writer?.Forget(conversationId);
+            loader?.Forget(conversationId, TimeSpan.FromSeconds(30));
+            return store.DeleteConversation(conversationId);
+        }).ContinueWith(t =>
         {
             if (!quiet && t.Status == TaskStatus.RanToCompletion && !t.Result)
                 host.BeginInvoke(() => Toast($"對話已刪除，但部分檔案仍被其他程式開啟，稍後可手動刪除資料夾：{store.GetConversationDirectory(conversationId)}"));
@@ -1127,7 +1150,17 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         if (c.ItemsLoaded)
             return c.Items;
 
+        // 正在背景讀（開分頁，AgentHub.ItemsLoad.cs）也照樣在這裡讀：送出、遠端指令這些不能等，背景讀到的會被丟掉
         var (items, status, backup) = store.TryLoadItems(c.Meta.Id);
+        return ApplyLoadedItems(c, items, status, backup, notifyUnreadable);
+    }
+
+    /// <summary>
+    /// 讀到的紀錄放進對話（同步讀與開分頁時的背景讀共用，AgentHub.ItemsLoad.cs）：讀不到時不標記已載入（原檔還在，存檔時不會用空清單蓋掉），
+    /// 損毀的加一則說明；上次沒收尾的項目收尾，讀不到的期間暫時加的項目接在後面並重新編號
+    /// </summary>
+    private List<AgentChatItem> ApplyLoadedItems(ConversationState c, List<AgentChatItem> items, JsonReadStatus status, string? backup, bool notifyUnreadable)
+    {
         if (status == JsonReadStatus.Unreadable)
         {
             // 讀不到（被占用）：原檔還在，不標記已載入，存檔時就不會用空清單蓋掉它；下次再讀
@@ -2236,8 +2269,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 留著跑背景工作的舊程序一起關（AgentHub.Carried.cs）
         DisposeCarried(c, "delete");
         var wasRunning = c.Running;
-        // 執行中被刪的：回收區裡的資料夾不能帶著 running.json（還原後下次啟動會被當成上次中斷而自動接續）
-        DeleteRunMarker(c);
+        // 執行中被刪的：回收區裡的資料夾不能帶著 running.json（還原後下次啟動會被當成上次中斷而自動接續）；同步刪，不交給背景
+        DeleteRunMarker(c, now: true);
         HookConversationDeleting(c);
         conversations.Remove(id);
         if (toTrash)
@@ -3017,22 +3050,37 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     // ───────────────────────────── 存檔與維護 ─────────────────────────────
 
+    /// <summary>
+    /// 存一個對話：meta.json，<paramref name="saveItems"/> 時連紀錄（items.json）。開了背景存檔（<see cref="EnableBackgroundSaves"/>）時
+    /// 在這裡只取快照、序列化 meta，落盤交給背景執行緒（ItemsFileWriter）——以前一輪開始、結束都在 UI 執行緒同步寫，
+    /// 很大的紀錄一次要幾百毫秒，磁碟忙的時候落盤要等更久（2026-12-08）
+    /// </summary>
     private void SaveConversation(ConversationState c, bool saveItems)
+        => SaveConversationCore(c, saveItems, metaLater: SavesInBackground, itemsLater: SavesInBackground);
+
+    /// <param name="metaLater">meta.json 可以延後的交給背景落盤（<see cref="SaveMeta"/>）</param>
+    /// <param name="itemsLater">紀錄交給背景落盤；false＝在這裡同步寫（之前交給背景、還沒寫的那份作廢，正在寫的等它寫完）</param>
+    private void SaveConversationCore(ConversationState c, bool saveItems, bool metaLater, bool itemsLater)
     {
         // 草稿與其他電腦的對話（複本）不存；已刪除的對話（背景事件、送出失敗晚到）也不能寫回
         if (c.IsDraft || c.IsReplica || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c))
             return;
         try
         {
-            store.SaveConversation(c.Meta);
+            SaveMeta(c, metaLater);
             var itemsSaved = saveItems && c.ItemsLoaded;
             if (itemsSaved)
             {
-                // 背景還沒寫的較舊快照作廢、正在寫的等它寫完：不會晚到蓋掉這份（ItemsFileWriter）
-                itemsWriter?.Forget(c.Meta.Id);
                 // 增量存檔：沒變的項目沿用上次的快照、從上一份檔案複製位元組，只序列化變了的（ItemsSaveCache）
                 var cache = c.SaveCache ??= new ItemsSaveCache();
-                store.SaveItems(c.Meta.Id, cache.Take(c.Items), cache.Layout);
+                var snapshot = cache.Take(c.Items);
+                var path = store.GetItemsPath(c.Meta.Id);
+                if (!itemsLater || !ItemsWriter.Enqueue(c.Meta.Id, path, snapshot, cache.Layout))
+                {
+                    // 背景還沒寫的較舊快照作廢、正在寫的等它寫完：不會晚到蓋掉這份（ItemsFileWriter）
+                    itemsWriter?.ForgetKey(path);
+                    store.SaveItems(c.Meta.Id, snapshot, cache.Layout);
+                }
                 c.ItemsUnsaved = false;
             }
 
@@ -3044,9 +3092,69 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         }
     }
 
+    /// <summary>
+    /// 存 meta.json：<paramref name="later"/> 而且可以延後的（已經存過、同步政策的旁檔不必動，ConversationStore.PrepareDeferredMetaSave）
+    /// 在這裡序列化、交給背景落盤；其他的同步寫（背景還沒寫的那份作廢，不會晚到蓋掉這份）
+    /// </summary>
+    private void SaveMeta(ConversationState c, bool later)
+    {
+        if (later && store.PrepareDeferredMetaSave(c.Meta) is { } deferred)
+        {
+            var id = c.Meta.Id;
+            if (ItemsWriter.Enqueue(deferred.Path, id, () => JsonFile.WriteBytes(deferred.Path, deferred.Bytes, createDirectory: false),
+                    ex => host.BeginInvoke(() => OnMetaWriteFailed(id, ex))))
+                return;
+        }
+        itemsWriter?.ForgetKey(store.GetMetaPath(c.Meta.Id));
+        store.SaveConversation(c.Meta);
+    }
+
+    private void OnMetaWriteFailed(string conversationId, Exception ex)
+    {
+        Log.Warn($"背景寫對話 {conversationId} 的 meta.json 失敗：{ex.Message}");
+        if (disposed || !conversations.ContainsKey(conversationId))
+            return;
+        Toast($"對話存檔失敗：{ex.Message}", isError: true);
+    }
+
+    /// <summary>
+    /// 平常的存檔交給背景落盤（<see cref="EnableBackgroundSaves"/>）：meta.json、items.json、running.json 由 ItemsFileWriter 寫，維護時的 token 計數、
+    /// 用量分段也是。中樞測試預設不開（存完就讀得到檔）；定期維護的紀錄不看這個，一直都在背景寫
+    /// </summary>
+    private bool backgroundSaves;
+
+    /// <summary>正在為結束 app 存檔（Dispose、Windows 詢問能不能登出時的 SaveRunningConversations）：一律同步寫。ShutdownAsync 一開始就設 disposed</summary>
+    private bool savingForExit;
+
+    /// <summary>這次的存檔可以交給背景落盤</summary>
+    private bool SavesInBackground => backgroundSaves && !disposed && !savingForExit;
+
+    /// <summary>
+    /// 打開背景存檔（AppController）：落盤不在 UI 執行緒等。結束 app 時照舊同步寫完（ShutdownAsync、Dispose 先等背景排著的寫完、
+    /// 寫不完的補寫）
+    /// </summary>
+    internal void EnableBackgroundSaves()
+    {
+        backgroundSaves = true;
+        tokenTally.Writer = ItemsWriter;
+        usageSegments.Writer = ItemsWriter;
+    }
+
+    /// <summary>
+    /// 結束 app 前：背景排著的先寫完（最多 <paramref name="timeout"/>），還沒寫完的在這裡補寫（背景執行緒卡在很慢的落盤時，
+    /// 其他對話的檔不能跟著被丟掉）。之後的存檔一律同步寫
+    /// </summary>
+    private void SettleBackgroundSaves(TimeSpan timeout)
+    {
+        if (itemsWriter is not { } writer)
+            return;
+        if (!writer.Drain(timeout))
+            writer.SettleAll(timeout);
+    }
+
     private ItemsFileWriter? itemsWriter;
 
-    /// <summary>背景寫對話紀錄（定期維護用）；第一次用到時建立，寫入失敗回 UI 執行緒標成還沒存、下次維護再寫</summary>
+    /// <summary>背景寫對話資料夾的檔；第一次用到時建立，紀錄寫入失敗回 UI 執行緒標成還沒存、下次維護再寫</summary>
     private ItemsFileWriter ItemsWriter
         => itemsWriter ??= new ItemsFileWriter((conversationId, ex) => host.BeginInvoke(() => OnItemsWriteFailed(conversationId, ex)));
 
@@ -3066,27 +3174,15 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     }
 
     /// <summary>
-    /// 定期維護存執行中的對話：中繼資料照舊在這裡寫（小，同步要立刻送），紀錄在 UI 執行緒只取快照（<see cref="AgentChatItem.CloneForSave"/>，
-    /// 欄位複製、字串共用），序列化、落盤與換檔交給背景執行緒（ItemsFileWriter）。以前整份序列化加落盤都在 UI 執行緒，
-    /// 幾個長對話同時在跑時每 30 秒卡一兩百毫秒（2026-10-24 實測一次 205 ms）
+    /// 定期維護存執行中的對話：紀錄在 UI 執行緒只取快照（<see cref="AgentChatItem.CloneForSave"/>，欄位複製、字串共用；沒變的項目沿用上次的快照），
+    /// 序列化、落盤與換檔交給背景執行緒（ItemsFileWriter）——不看背景存檔開了沒（以前整份序列化加落盤都在 UI 執行緒，
+    /// 幾個長對話同時在跑時每 30 秒卡一兩百毫秒，2026-10-24 實測一次 205 ms）。中繼資料照 <see cref="SaveMeta"/>
     /// </summary>
     private void SaveConversationInBackground(ConversationState c)
     {
-        if (c.IsDraft || c.IsReplica || !c.ItemsLoaded || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c))
+        if (!c.ItemsLoaded)
             return;
-        try
-        {
-            store.SaveConversation(c.Meta);
-            // 沒變的項目沿用上次的快照（不再複製），背景寫檔時也只序列化變了的（ItemsSaveCache、ItemsJsonFile）
-            var cache = c.SaveCache ??= new ItemsSaveCache();
-            ItemsWriter.Enqueue(c.Meta.Id, store.GetItemsPath(c.Meta.Id), cache.Take(c.Items), cache.Layout);
-            c.ItemsUnsaved = false;
-            HookConversationSaved(c, itemsSaved: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Toast($"對話存檔失敗：{ex.Message}", isError: true);
-        }
+        SaveConversationCore(c, saveItems: true, metaLater: SavesInBackground, itemsLater: !disposed);
     }
 
     /// <summary>空佇列的指紋：還沒寫過 queue.json 的對話（QueueFingerprint 為 null）以它比較</summary>
@@ -3255,9 +3351,19 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     {
         if (disposed)
             return;
-        foreach (var c in conversations.Values.Where(c => c.Running).ToList())
-            SaveConversation(c, saveItems: true);
-        WriteRunMarkersOnExit(closedByApp: false);
+        // Windows 可能接著就結束 app：背景排著的先寫完，這裡的一律同步寫（之後使用者取消了關機就照常在背景存）
+        savingForExit = true;
+        try
+        {
+            SettleBackgroundSaves(TimeSpan.FromSeconds(5));
+            foreach (var c in conversations.Values.Where(c => c.Running).ToList())
+                SaveConversation(c, saveItems: true);
+            WriteRunMarkersOnExit(closedByApp: false);
+        }
+        finally
+        {
+            savingForExit = false;
+        }
     }
 
     /// <summary>
@@ -3285,15 +3391,16 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         StopBackground();
 
         PersistQueuesOnExit();
-        itemsWriter?.Drain(TimeSpan.FromSeconds(10));
+        // 背景排著的先寫完（寫不完的在這裡補寫）；之後的存檔一律同步（disposed）
+        SettleBackgroundSaves(TimeSpan.FromSeconds(10));
         foreach (var c in conversations.Values.Where(c => c.Running).ToList())
             SaveConversation(c, saveItems: true);
         // CLI 自己當掉後暫時留著的標記：正常結束 app 時不留（AgentHub.InterruptedTurns.cs 的 RunMarkerHold）
         DropHeldRunMarkers();
         // 關程序之前：快照要看得到正在執行的工具與背景工作
         WriteRunMarkersOnExit(closedByApp: true);
-        tokenTally.Flush();
-        usageSegments.Flush();
+        tokenTally.FlushNow();
+        usageSegments.FlushNow();
 
         var closing = conversations.Values
             .Where(c => c.Session != null)
@@ -3322,7 +3429,11 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             DisposeCarried(c, "appExit");
         backgroundMarkdown?.Dispose();
         mediaKeeper?.Dispose();
+        // 關程序期間還有排進背景的（之前就排著、正在寫的那份）：寫完才收掉
+        SettleBackgroundSaves(TimeSpan.FromSeconds(5));
         itemsWriter?.Dispose();
+        // 開分頁時的背景讀紀錄：還沒開始的不讀了（disposed 之後讀好的也不回覆）
+        itemsLoader?.Dispose();
 
         // app 更新時列在 resume.json 的草稿留著（新版還原它的附件）
         foreach (var draft in conversations.Values.Where(c => c.IsDraft && keepDrafts?.Contains(c.Meta.Id) != true).ToList())
@@ -3348,17 +3459,19 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     {
         if (!disposed)
         {
+            // 從這裡起一律同步寫（結束途中晚到的事件也是）
+            savingForExit = true;
             DisposeRemoteDesk();
             DisposePeerXfers();
             PersistQueuesOnExit();
-            // 背景排著的紀錄先寫完（最多 10 秒），接著執行中的對話照常同步存最後一份（SaveConversation 會先等背景那份，順序不會顛倒）
-            itemsWriter?.Drain(TimeSpan.FromSeconds(10));
+            // 背景排著的先寫完（最多 10 秒，寫不完的在這裡補寫），接著執行中的對話照常同步存最後一份（同步寫之前會先等背景那份，順序不會顛倒）
+            SettleBackgroundSaves(TimeSpan.FromSeconds(10));
             foreach (var c in conversations.Values.Where(c => c.Running).ToList())
                 SaveConversation(c, saveItems: true);
             // 沒經過 ShutdownAsync 就結束（Windows 確定登出、關機或重新開機）：執行中的一輪下次啟動接續
             WriteRunMarkersOnExit(closedByApp: true);
-            tokenTally.Flush();
-            usageSegments.Flush();
+            tokenTally.FlushNow();
+            usageSegments.FlushNow();
             disposed = true;
             maintenanceTimer.Dispose();
             CancelUpdateBarriers();
@@ -3374,6 +3487,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             backgroundMarkdown?.Dispose();
             mediaKeeper?.Dispose();
             itemsWriter?.Dispose();
+            itemsLoader?.Dispose();
         }
         foreach (var c in conversations.Values)
         {

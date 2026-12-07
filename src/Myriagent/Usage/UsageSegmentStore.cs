@@ -181,9 +181,33 @@ internal sealed class UsageSegmentStore
         }
     }
 
-    /// <summary>把 open.json 寫回（維護計時器與關閉時）；啟動時讀不到的不寫</summary>
-    public void Flush()
+    /// <summary>
+    /// 背景落盤（中樞開了背景存檔時接上）：<see cref="Flush"/> 在這裡序列化、交給它寫 open.json，落盤不在 UI 執行緒等
+    /// （2026-12-08：磁碟忙的時候維護計時器在這裡的一次落盤會卡住 UI 執行緒好幾秒）。null＝同步寫。records.jsonl 的附加很少發生，照舊同步
+    /// </summary>
+    public BackgroundFileWriter? Writer { get; set; }
+
+    /// <summary>背景寫失敗了：下次 Flush 重寫</summary>
+    private volatile bool writeFailed;
+
+    /// <summary>把 open.json 寫回（維護計時器；接了 <see cref="Writer"/> 時交給背景）；啟動時讀不到的不寫</summary>
+    public void Flush() => FlushCore(Writer);
+
+    /// <summary>結束 app：同步寫（之前交給背景、還沒寫的那份作廢，寫的是記憶體裡最新的）</summary>
+    public void FlushNow()
     {
+        if (Writer?.ForgetKey(OpenPath) == true)
+            dirty = true;
+        FlushCore(null);
+    }
+
+    private void FlushCore(BackgroundFileWriter? writer)
+    {
+        if (writeFailed)
+        {
+            writeFailed = false;
+            dirty = true;
+        }
         if (!dirty || open == null)
             return;
         if (openReadOnly)
@@ -193,12 +217,28 @@ internal sealed class UsageSegmentStore
         }
         try
         {
-            JsonFile.Write(OpenPath, open);
+            var path = OpenPath;
+            if (writer is not null)
+            {
+                var bytes = JsonFile.SerializeToBytes(open);
+                if (writer.Enqueue(path, null, () => JsonFile.WriteBytes(path, bytes), OnWriteFailed))
+                {
+                    dirty = false;
+                    return;
+                }
+            }
+            JsonFile.Write(path, open);
             dirty = false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Warn($"用量分段存檔失敗：{ex.Message}");
         }
+    }
+
+    private void OnWriteFailed(Exception ex)
+    {
+        Log.Warn($"用量分段存檔失敗：{ex.Message}");
+        writeFailed = true;
     }
 }

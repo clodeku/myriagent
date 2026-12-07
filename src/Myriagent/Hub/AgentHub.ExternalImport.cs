@@ -184,8 +184,9 @@ internal sealed partial class AgentHub
                 SaveConversation(state, saveItems: true);
                 if (conversationSink != null && state.Items.Count > 0)
                 {
+                    // 配好 Ord 的紀錄再存一次（和上面那份走同一條路：開了背景存檔時換掉還沒寫的那份，不會兩邊搶同一個檔）
                     if (PrepareOrdsForPublish(meta.Id, hint: null))
-                        store.SaveItems(meta.Id, state.Items);
+                        SaveConversation(state, saveItems: true);
                     foreach (var item in state.Items)
                         HookItemChanged(state, item);
                 }

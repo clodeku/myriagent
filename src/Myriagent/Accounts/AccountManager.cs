@@ -3152,6 +3152,23 @@ internal sealed class AccountManager : IDisposable
         foreach (var watcher in watchers.Values)
             watcher.Dispose();
         watchers.Clear();
-        history.Flush();
+        // 結束 app：同步寫完（背景還沒寫的作廢，寫記憶體裡最新的），再收掉背景存檔器
+        history.FlushNow();
+        historyWriter?.Dispose();
+    }
+
+    /// <summary>用量歷史的背景存檔器（<see cref="EnableBackgroundSaves"/> 之後才有）</summary>
+    private BackgroundFileWriter? historyWriter;
+
+    /// <summary>
+    /// 打開背景存檔（AppController）：輪詢後寫用量歷史（usage\{帳戶}.json）的落盤不在 UI 執行緒等（磁碟忙的時候一次落盤可能要好幾秒）。
+    /// 結束時（Dispose）照舊同步寫完
+    /// </summary>
+    internal void EnableBackgroundSaves()
+    {
+        if (disposed || historyWriter is not null)
+            return;
+        historyWriter = new BackgroundFileWriter("用量歷史存檔");
+        history.Writer = historyWriter;
     }
 }

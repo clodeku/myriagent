@@ -151,6 +151,8 @@ internal sealed class UsageHistoryStore
         cache.Remove(accountId);
         dirty.Remove(accountId);
         readOnly.Remove(accountId);
+        // 背景還沒寫的那份作廢（不然刪掉之後又被寫出來）、正在寫的等它寫完
+        Writer?.ForgetKey(PathOf(accountId));
         try
         {
             File.Delete(PathOf(accountId));
@@ -160,9 +162,38 @@ internal sealed class UsageHistoryStore
         }
     }
 
-    /// <summary>把有變動的帳戶寫回磁碟（定期與關閉時呼叫）；啟動時讀不到的帳戶不寫</summary>
-    public void Flush()
+    /// <summary>
+    /// 背景落盤（AccountManager 開了背景存檔時接上）：<see cref="Flush"/> 在這裡序列化、交給它寫，落盤不在 UI 執行緒等。null＝同步寫
+    /// </summary>
+    public BackgroundFileWriter? Writer { get; set; }
+
+    /// <summary>背景寫失敗的帳戶（背景執行緒加入、UI 執行緒取走）：下次 Flush 重寫</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> failedWrites = new();
+
+    /// <summary>把有變動的帳戶寫回磁碟（定期呼叫；接了 <see cref="Writer"/> 時交給背景）；啟動時讀不到的帳戶不寫</summary>
+    public void Flush() => FlushCore(Writer);
+
+    /// <summary>結束 app：同步寫（之前交給背景、還沒寫的作廢，寫的是記憶體裡最新的）</summary>
+    public void FlushNow()
     {
+        if (Writer is { } writer)
+        {
+            foreach (var accountId in cache.Keys)
+            {
+                if (writer.ForgetKey(PathOf(accountId)))
+                    dirty.Add(accountId);
+            }
+        }
+        FlushCore(null);
+    }
+
+    private void FlushCore(BackgroundFileWriter? writer)
+    {
+        while (failedWrites.TryDequeue(out var failed))
+        {
+            if (cache.ContainsKey(failed))
+                dirty.Add(failed);
+        }
         foreach (var accountId in dirty.ToList())
         {
             if (readOnly.Contains(accountId))
@@ -172,7 +203,22 @@ internal sealed class UsageHistoryStore
             }
             try
             {
-                JsonFile.Write(PathOf(accountId), cache[accountId]);
+                var path = PathOf(accountId);
+                if (writer is not null)
+                {
+                    var bytes = JsonFile.SerializeToBytes(cache[accountId]);
+                    var id = accountId;
+                    if (writer.Enqueue(path, null, () => JsonFile.WriteBytes(path, bytes), ex =>
+                        {
+                            Log.Warn($"用量歷史存檔失敗：{ex.Message}");
+                            failedWrites.Enqueue(id);
+                        }))
+                    {
+                        dirty.Remove(accountId);
+                        continue;
+                    }
+                }
+                JsonFile.Write(path, cache[accountId]);
                 dirty.Remove(accountId);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

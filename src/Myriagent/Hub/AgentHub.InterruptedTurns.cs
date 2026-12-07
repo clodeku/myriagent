@@ -249,7 +249,19 @@ internal sealed partial class AgentHub
             return;
         try
         {
-            RunningTurnStore.Save(store.GetConversationDirectory(c.Meta.Id), record);
+            var dir = store.GetConversationDirectory(c.Meta.Id);
+            var path = RunningTurnStore.PathFor(dir);
+            // 開了背景存檔：在這裡序列化、落盤交給背景（和這個對話的紀錄、meta.json 照排的順序寫；資料夾不在了就不寫）。
+            // 資料夾還沒建立的（新對話的第一輪：一輪開始時 meta.json 還沒存）照舊同步寫、建立資料夾——交給背景的話資料夾可能還不在，這一輪就沒有標記
+            var id = c.Meta.Id;
+            var bytes = SavesInBackground && Directory.Exists(dir) ? JsonFile.SerializeToBytes(record) : null;
+            if (bytes is null || !ItemsWriter.Enqueue(path, id, () => JsonFile.WriteBytes(path, bytes, createDirectory: false),
+                    ex => host.BeginInvoke(() => OnRunMarkerWriteFailed(id, ex))))
+            {
+                // 背景還沒寫的較舊快照作廢、正在寫的等它寫完：不會晚到蓋掉這份
+                itemsWriter?.ForgetKey(path);
+                RunningTurnStore.Save(dir, record);
+            }
             c.RunMarkerOnDisk = true;
             c.RunMarkerRisky = risk != null;
             c.RunMarkerFingerprint = fingerprint;
@@ -261,15 +273,34 @@ internal sealed partial class AgentHub
         }
     }
 
+    /// <summary>背景寫 running.json 失敗：記警告，下次維護照樣重寫（指紋清掉）</summary>
+    private void OnRunMarkerWriteFailed(string conversationId, Exception ex)
+    {
+        Log.Warn($"寫入執行中標記失敗（{conversationId}）：{ex.Message}");
+        if (!disposed && conversations.TryGetValue(conversationId, out var c))
+            c.RunMarkerFingerprint = null;
+    }
+
+    /// <summary>
+    /// 執行中讀回這台自己寫的 running.json：背景還沒寫的那份先寫完（開了背景存檔時，剛寫的快照可能還排著）
+    /// </summary>
+    private RunningTurnRecord? ReadRunMarker(ConversationState c)
+    {
+        var dir = store.GetConversationDirectory(c.Meta.Id);
+        itemsWriter?.Settle(c.Meta.Id, RunningTurnStore.PathFor(dir));
+        return RunningTurnStore.TryLoad(dir).Record;
+    }
+
     /// <summary>
     /// 這一輪結束、使用者按了停止、對話被刪除或接續已處理：刪 running.json。app 結束途中（disposed 之後）不刪：
     /// 代理程序被關掉時晚到的收尾不能讓下次啟動以為這一輪已經完成
     /// </summary>
-    private void DeleteRunMarker(ConversationState c)
+    /// <param name="now">同步刪（不交給背景）：刪除對話時——搬進回收區的資料夾不能帶著它</param>
+    private void DeleteRunMarker(ConversationState c, bool now = false)
     {
         if (disposed)
             return;
-        DeleteRunMarkerFile(c);
+        DeleteRunMarkerFile(c, now);
     }
 
     /// <summary>快照內容的指紋（不含時間：最後確認的時間、工具已執行多久）</summary>
@@ -278,13 +309,22 @@ internal sealed partial class AgentHub
             string.Join("\u001f", r.InterruptedTools.Select(t => t.ToolName + "\u001e" + t.Title)), string.Join("\u001f", r.PendingRequests),
             string.Join("\u001f", r.BackgroundTasks));
 
-    private void DeleteRunMarkerFile(ConversationState c)
+    private void DeleteRunMarkerFile(ConversationState c, bool now = false)
     {
         if (!c.RunMarkerOnDisk || c.IsReplica)
             return;
         try
         {
-            RunningTurnStore.Delete(store.GetConversationDirectory(c.Meta.Id));
+            var dir = store.GetConversationDirectory(c.Meta.Id);
+            var path = RunningTurnStore.PathFor(dir);
+            // 開了背景存檔：刪除也交給背景，照排的順序和這個對話的其他檔一起做（還沒寫的那份快照被換成刪除，不會在刪掉之後才寫出來）
+            var id = c.Meta.Id;
+            if (now || !SavesInBackground || !ItemsWriter.Enqueue(path, id, () => RunningTurnStore.Delete(dir),
+                    ex => Log.Warn($"刪除執行中標記失敗（{id}）：{ex.Message}")))
+            {
+                itemsWriter?.ForgetKey(path);
+                RunningTurnStore.Delete(dir);
+            }
             c.RunMarkerOnDisk = false;
             c.RunMarkerRisky = false;
             c.RunMarkerFingerprint = null;
@@ -412,7 +452,7 @@ internal sealed partial class AgentHub
                     continue;
                 c.RunMarkerWaitingBackground = false;
                 // 停下前寫的快照（讀不到就照現況補一份：背景工作已經沒了，說不出是哪些）；接續的一輪開始時（HookTurnStarted）重寫
-                var record = RunningTurnStore.TryLoad(store.GetConversationDirectory(c.Meta.Id)).Record
+                var record = ReadRunMarker(c)
                              ?? new RunningTurnRecord
                              {
                                  StartedAt = UnixMilliseconds(DateTime.Now),

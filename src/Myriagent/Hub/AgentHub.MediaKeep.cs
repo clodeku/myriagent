@@ -169,15 +169,30 @@ internal sealed partial class AgentHub
             SaveItemsInBackground(c);
     }
 
-    /// <summary>只存紀錄（快照交給背景寫，同定期維護）：中繼資料沒變，不經存檔的同步掛鉤</summary>
+    /// <summary>
+    /// 只存紀錄（快照交給背景寫，同定期維護；沒變的項目沿用上次的快照，ItemsSaveCache）：中繼資料沒變，不經存檔的同步掛鉤。
+    /// 結束 app 途中同步寫（背景存檔器接著就收掉了）
+    /// </summary>
     private void SaveItemsInBackground(ConversationState c)
     {
         if (c.IsDraft || c.IsReplica || !c.ItemsLoaded || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c))
             return;
-        var snapshot = new List<AgentChatItem>(c.Items.Count);
-        foreach (var item in c.Items)
-            snapshot.Add(item?.CloneForSave()!);
-        ItemsWriter.Enqueue(c.Meta.Id, store.GetItemsPath(c.Meta.Id), snapshot);
+        var cache = c.SaveCache ??= new ItemsSaveCache();
+        var snapshot = cache.Take(c.Items);
+        var path = store.GetItemsPath(c.Meta.Id);
+        if (disposed || savingForExit || !ItemsWriter.Enqueue(c.Meta.Id, path, snapshot, cache.Layout))
+        {
+            itemsWriter?.ForgetKey(path);
+            try
+            {
+                store.SaveItems(c.Meta.Id, snapshot, cache.Layout);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"對話 {c.Meta.Id} 的紀錄存檔失敗：{ex.Message}");
+                return;
+            }
+        }
         c.ItemsUnsaved = false;
     }
 
