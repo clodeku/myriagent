@@ -1667,6 +1667,8 @@ export async function runFx(ctx, vp) {
     return p && !p.hidden ? p.textContent : null;
   }, SEL), 2500, 30);
   await page.click(`${SEL} .jump`).catch(() => {});
+  // 等「最新」捲完（stickToBottom 下一格還會再貼一次底）：不然下面捲到圖片之後又被捲回最底，那一則離畫面遠（.it-far）、點不到
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   check('fxScrollPos', !!pos && /^第 \d+／\d+ 輪$/.test(pos), { pos });
 
   // 燈箱：影像資訊（解析度・格式）與舞台的角框鎖定
@@ -2257,6 +2259,25 @@ export async function runFx(ctx, vp) {
   await sleep(150);
   const farMid = await farState('mid');
   await sleep(150);
+  // 捲到最上面再按「最新」（2026-12-08 使用者回報：按了畫面常常是空白的，要再捲一下訊息才出現）：自己捲到最底的那一次捲動事件以前不重算，
+  // 最底那幾則留著 .it-far（content-visibility: hidden、大小照記得的，ResizeObserver 也不會叫）。按下之後的下一格就要換好
+  await farState(0);
+  await sleep(150);
+  const farJump = await page.evaluate((sel) => new Promise((resolve) => {
+    const sc = document.querySelector(sel + ' .scroller');
+    const btn = document.querySelector(sel + ' .jump');
+    const shown = !!btn && !btn.hidden;
+    if (btn) btn.click();
+    requestAnimationFrame(() => {
+      const v = sc.getBoundingClientRect();
+      const its = [...sc.querySelectorAll('.items > .it')];
+      const inView = its.filter((e) => { const r = e.getBoundingClientRect(); return (r.width || r.height) && r.bottom > v.top && r.top < v.bottom; });
+      resolve({ shown, dist: Math.round(sc.scrollHeight - sc.clientHeight - sc.scrollTop), inView: inView.length, farInView: inView.filter((e) => e.classList.contains('it-far')).length });
+    });
+  }), SEL);
+  await sleep(150);
+  await farState('mid'); // 下面的停放要在正中間（不跟著最底）
+  await sleep(150);
   const farSel = await page.evaluate((sel) => new Promise((resolve) => {
     const items = document.querySelector(sel + ' .items');
     const r = document.createRange();
@@ -2290,8 +2311,9 @@ export async function runFx(ctx, vp) {
   await page.evaluate((sel) => { const sc = document.querySelector(sel + ' .scroller'); sc.scrollTop = sc.scrollHeight; }, SEL);
   await sleep(400);
   check('fxFarItems', [farBottom, farTop, farMid].every((x) => x.far > 0 && x.badNear === 0) && farBottom.farCv === 'hidden' && farBottom.nearCv === 'auto'
+    && farJump.shown && farJump.dist < 2 && farJump.inView > 0 && farJump.farInView === 0
     && farSel.during === 0 && farSel.after > 0
-    && farPark.parkedOn && farPark.parked === farPark.before && farPark.back.badNear === 0 && farPark.back.far > farPark.parked, { farBottom, farTop, farMid, farSel, farPark });
+    && farPark.parkedOn && farPark.parked === farPark.before && farPark.back.badNear === 0 && farPark.back.far > farPark.parked, { farBottom, farTop, farMid, farJump, farSel, farPark });
 
   // 第十一批：分享給協作人的標記——側欄列是小人像＋人數、分頁是小人像，滑過列出名稱；不分享了就拿掉
   const collab11 = { list: [{ id: 'u1', userName: 'ming', displayName: '小明' }, { id: 'u2', userName: 'hua', displayName: '小華' }], shares: { [C]: ['u1', 'u2'] } };

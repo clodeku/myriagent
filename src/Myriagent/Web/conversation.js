@@ -146,6 +146,7 @@ export class ConvView {
     this.parked = false; // 停放中（park：整頁的檢視蓋著，版面留著）
     this.farCount = 0; // 標成 .it-far 的項目數（updateFar）
     this.farHeld = false; // 選取的文字在這個對話裡：不標（模組開頭的 selectionchange）
+    this.farStale = false; // 自己一下捲到最底跳得遠：那一次捲動事件要重算（scrollToBottom）
     this.savedTop = null;
     // 送出中（sendrules.js）：按下送出、宿主的使用者訊息還沒到的那幾則，與沒有送出、不確定的 { key, text, files, afterSeq, node, timer, state, failure }
     this.sending = [];
@@ -2074,8 +2075,14 @@ export class ConvView {
   }
 
   onScroll() {
-    // 自己捲到最底引起的那一次捲動事件：一定在最底，不必再讀捲動位置（讀了又要排一次版）
-    if (this.autoScrolled) { this.autoScrolled = false; this.atTop = false; return; }
+    // 自己捲到最底引起的那一次捲動事件：一定在最底，不必再讀捲動位置（讀了又要排一次版）。
+    // 一下跳了半個畫面以上的（scrollToBottom 記的 farStale）要重算離畫面遠的項目
+    if (this.autoScrolled) {
+      this.autoScrolled = false;
+      this.atTop = false;
+      if (this.farStale) { this.farStale = false; this.updateFar(); }
+      return;
+    }
     this.touch.lastScrollAt = performance.now();
     this.requestOlderPump();
     const sc = this.scroller;
@@ -2084,7 +2091,7 @@ export class ConvView {
     const dist = sc.scrollHeight - top - sc.clientHeight;
     if (dist <= NEAR_BOTTOM) this.setStick(true);
     else if (dist > LEAVE_BOTTOM) { this.setStick(false); this.userScrolled = true; }
-    // 離畫面遠的項目（自己捲到最底的那一次不必：內容長高了，ResizeObserver 會算）。捲動事件在影格的開頭、畫之前送，捲進來的同一格就拿掉
+    // 離畫面遠的項目（自己捲到最底的那一次多半不必：內容長高了，ResizeObserver 會算）。捲動事件在影格的開頭、畫之前送，捲進來的同一格就拿掉
     this.updateFar();
   }
 
@@ -2185,8 +2192,13 @@ export class ConvView {
   scrollToBottom() {
     const sc = this.scroller;
     // 已經在最底就不寫（不會有捲動事件，留著的旗標會吃掉使用者的下一次捲動）
-    if (sc.scrollHeight - sc.clientHeight - sc.scrollTop < 1) return;
+    const dist = sc.scrollHeight - sc.clientHeight - sc.scrollTop;
+    if (dist < 1) return;
     this.autoScrolled = true;
+    // 一下跳了半個畫面以上（「最新」鈕、捲上去看舊訊息時送出）：最底那幾則可能還標著 .it-far（content-visibility: hidden、大小照記得的，
+    // 跳過去 ResizeObserver 也不會叫），這一次的捲動事件要重算，不然畫面一片空白、要再捲一下才出現（2026-12-08 使用者回報）。
+    // 串流長高的那一點照舊不算（最底那幾則本來就不遠）
+    if (this.farCount && dist > sc.clientHeight / 2) this.farStale = true;
     sc.scrollTop = sc.scrollHeight;
   }
 
