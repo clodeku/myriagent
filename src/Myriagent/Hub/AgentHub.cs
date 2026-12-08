@@ -172,7 +172,13 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         /// <summary>CLI 熱更新：事件流上的目前程序、排定的換版與結果（AgentHub.Restart.cs）</summary>
         public readonly RestartTracking Restart = new();
 
-        public int WaitingCount => Items.Count(i => i.Status == AgentItemStatus.Waiting && !i.AnswerAsMessage);
+        /// <summary>
+        /// <see cref="Items"/> 的索引（依 id 找、等回應的卡片）：這些以前每次都掃整個清單。清單在尾端加項目、整個換掉不必通知它；
+        /// 移除、插在中間、重排之後要 <see cref="ItemIndex.Reset"/>，就地換掉一項用 <see cref="ItemIndex.Replace"/>
+        /// </summary>
+        public readonly ItemIndex Index = new();
+
+        public int WaitingCount => Index.WaitingCount(Items);
     }
 
     private readonly ConversationStore store;
@@ -1129,7 +1135,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         if (c == null)
             return;
         var items = EnsureItems(c);
-        int end = beforeId == null ? items.Count : items.FindIndex(i => i.Id == beforeId);
+        int end = beforeId == null ? items.Count : c.Index.IndexOf(items, beforeId);
         if (end < 0)
             end = items.Count;
         int start = Math.Max(0, end - PageSize);
@@ -2200,7 +2206,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     }
 
     private static AgentChatItem? FindItem(ConversationState c, string? itemId)
-        => itemId == null ? null : c.Items.FirstOrDefault(i => i.Id == itemId);
+        => c.Index.Find(c.Items, itemId);
 
     // ───────────────────────────── 對話設定 ─────────────────────────────
 

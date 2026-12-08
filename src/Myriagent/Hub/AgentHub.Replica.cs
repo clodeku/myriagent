@@ -252,6 +252,7 @@ internal sealed partial class AgentHub
             // 整份重來（第一次打開時 sync.db 存著的整份）：一次建好、依 Ord 排好（穩定排序；沒有 Ord 的排在最後），不逐筆找位置
             reorder = c.Items.Count > 0 || change.Upserts.Count > 0;
             c.Items.Clear();
+            c.Index.Reset();
             if (c.ReplicaItemsAvailable)
             {
                 // 同一個 id 出現兩次時留後面那一筆（同逐筆取代）
@@ -281,25 +282,21 @@ internal sealed partial class AgentHub
                     removed.Add(i);
                     return true;
                 });
+                if (removed.Count > 0)
+                    c.Index.Reset();
             }
 
             if (c.ReplicaItemsAvailable)
             {
-                var byId = new Dictionary<string, int>(c.Items.Count, StringComparer.Ordinal);
-                for (var i = 0; i < c.Items.Count; i++)
-                {
-                    if (c.Items[i].Id is { } id)
-                        byId.TryAdd(id, i);
-                }
-
+                // 依 id 找位置用對話的索引（以前每次更新都替整個清單建一份對照表；串流時每 50 ms 一次）
                 var middle = new List<AgentChatItem>();
                 var middleIds = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var item in change.Upserts)
                 {
-                    if (item.Id is { } id && byId.TryGetValue(id, out var index))
+                    if (item.Id is { } id && c.Index.IndexOf(c.Items, id) is >= 0 and var index)
                     {
                         item.Seq = c.Items[index].Seq;
-                        c.Items[index] = item;
+                        c.Index.Replace(c.Items, index, item);
                         changed.Add(item);
                         placed.Add(item);
                         continue;
@@ -317,8 +314,6 @@ internal sealed partial class AgentHub
                     if (InsertIndexByOrd(c.Items, item.Ord) == c.Items.Count)
                     {
                         c.Items.Add(item);
-                        if (item.Id is { } added)
-                            byId.TryAdd(added, c.Items.Count - 1);
                         item.Seq = ++c.LastSeq;
                         changed.Add(item);
                     }
@@ -339,6 +334,7 @@ internal sealed partial class AgentHub
                     var sorted = c.Items.OrderBy(i => i.Ord ?? long.MaxValue).ToList();
                     c.Items.Clear();
                     c.Items.AddRange(sorted);
+                    c.Index.Reset();
                 }
             }
         }

@@ -65,8 +65,11 @@ internal static class SyncStoreSchema
     /// </summary>
     public const string Hand1Replicas = "hand1_replicas";
 
-    /// <summary>每條連線開啟時設定（WAL、每次提交 fsync、等鎖 3 秒）</summary>
-    public const string ConnectionPragmas = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;";
+    /// <summary>
+    /// 每條連線開啟時設定（WAL、每次提交 fsync、等鎖 3 秒、頁面快取 32 MB）。頁面快取預設只有 2 MB：資料庫長到 1 GB 之後，
+    /// 讀一個大對話的發布紀錄每一頁都要向系統要（實機的副本：5.7 萬列 214 → 97 ms），32 MB 是整個程序只有這一條連線的代價
+    /// </summary>
+    public const string ConnectionPragmas = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000; PRAGMA cache_size=-32768;";
 
     /// <summary>第 1 版的表（建庫時在同一個交易裡執行；凍結，v2 起只加不改）</summary>
     public const string CreateV1 = """

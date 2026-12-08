@@ -62,7 +62,7 @@ internal sealed partial class AgentHub
             Toast("代理已經讀到這則訊息，取消不了", view: view);
             return;
         }
-        var item = c.Items.FirstOrDefault(i => i.Id == target.ItemId);
+        var item = c.Index.Find(c.Items, target.ItemId);
         if (item != null)
         {
             RemoveItem(c, item);

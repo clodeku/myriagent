@@ -937,6 +937,7 @@ internal sealed partial class AgentHub
     private void RemoveItem(ConversationState c, AgentChatItem item)
     {
         c.Items.Remove(item);
+        c.Index.Reset();
         c.ItemsUnsaved = true;
         if (dirtyItems.TryGetValue(c.Meta.Id, out var dirty))
             dirty.Remove(item.Id);

@@ -28,7 +28,7 @@ internal sealed partial class AgentHub : IMediaScopeSource
         var itemReference = query.ItemId is not (MediaServerRules.ListItemId or MediaServerRules.FileItemId or MediaServerRules.TransferItemId);
         if (itemReference && c.ItemsLoaded)
         {
-            var item = c.Items.FirstOrDefault(i => string.Equals(i.Id, query.ItemId, StringComparison.Ordinal));
+            var item = c.Index.Find(c.Items, query.ItemId);
             resolved = MediaServerRules.Resolve(item, query.AttachmentId, query.MediaPath);
             if (resolved is not null && query.AttachmentId is null)
             {

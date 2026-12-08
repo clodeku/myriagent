@@ -78,7 +78,7 @@ internal sealed partial class AgentHub
     {
         if (c == null || itemId == null)
             return;
-        var item = EnsureItems(c).FirstOrDefault(i => i.Id == itemId);
+        var item = c.Index.Find(EnsureItems(c), itemId);
         var text = QuickChatRules.SpeechText(item?.Text);
         if (text.Length == 0)
         {

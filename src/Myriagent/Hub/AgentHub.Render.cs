@@ -256,7 +256,7 @@ internal sealed partial class AgentHub
                 c.HiddenFlushedAtMs = shownAnywhere ? null : now;
                 var targets = ViewsOf(c).ToList();
                 HashSet<string>? later = null;
-                foreach (var item in c.Items.Where(i => ids.Contains(i.Id)).ToList())
+                foreach (var item in c.Index.FindAll(c.Items, ids))
                 {
                     // 很長的執行中項目依長度降頻（StreamFlushRules）：每送一次都要重新轉換整則 Markdown；沒送的留著，下一輪再看
                     var running = item.Status == AgentItemStatus.Running;
@@ -824,7 +824,7 @@ internal sealed partial class AgentHub
     /// （這一輪結束後仍等著回答）。清單、帳戶卡與系統匣都用它；閒置回收另用 WaitingCount（非同步提問不需要程序活著）
     /// </summary>
     private static bool AwaitsUser(ConversationState c)
-        => c.Items.Any(i => i.Status == AgentItemStatus.Waiting && i.Kind is AgentItemKind.Question or AgentItemKind.Approval or AgentItemKind.PlanApproval);
+        => c.Index.AwaitsUser(c.Items);
 
     private JObject RenderCli()
     {

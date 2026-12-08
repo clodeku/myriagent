@@ -99,6 +99,7 @@ internal sealed partial class AgentHub
                 || status is not (AgentItemStatus.Running or AgentItemStatus.Waiting) || item.Status == status)
                 continue;
             item.Status = status;
+            c.Index.Reset();   // 任何種類的項目都可能被改回等待中
             MarkItemDirty(c, item);
         }
 

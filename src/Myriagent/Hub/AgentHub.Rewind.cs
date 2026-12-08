@@ -39,7 +39,7 @@ internal sealed partial class AgentHub
     private AgentChatItem? RewindItem(ConversationState c, string? itemId)
     {
         EnsureItems(c, notifyUnreadable: false);
-        return c.ItemsLoaded ? c.Items.FirstOrDefault(i => i.Id == itemId) : null;
+        return c.ItemsLoaded ? c.Index.Find(c.Items, itemId) : null;
     }
 
     /// <summary>回溯前的預覽（rewindPreview）：對話回不回得去、檔案會改哪些（dry run）。結果只回給問的視窗</summary>

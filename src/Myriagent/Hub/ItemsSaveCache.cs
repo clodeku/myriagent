@@ -22,16 +22,23 @@ internal sealed class ItemsSaveCache
     /// <summary>上次取快照的時間</summary>
     public DateTime LastUsed { get; private set; } = DateTime.Now;
 
+    /// <summary>測試：替上次的快照建過幾次以 id 查的對照表（只在尾端加項目時不該建）</summary>
+    internal int IndexBuilds { get; private set; }
+
     /// <summary>
     /// 取這一次的存檔快照：和上次的快照存檔內容相同的項目沿用那份物件，其他的 <see cref="AgentChatItem.CloneForSave"/>。
     /// 先照位置找上次的快照（長對話幾乎都是在尾端加項目，位置對得上就不必查表），id 對不上（中間插入、刪除）才以 id 查；
-    /// 沿用一律要 <see cref="AgentChatItem.SameForSave"/>，所以同一份快照出現兩次（同一個 id 出現兩次，不該發生）寫出來照樣正確
+    /// 沿用一律要 <see cref="AgentChatItem.SameForSave"/>，所以同一份快照出現兩次（同一個 id 出現兩次，不該發生）寫出來照樣正確。
+    /// 上次的每一項都照位置對上了的話，接在後面的新項目不查表（2026-12-09：以前每加一項就替上次的整份快照建一次對照表，
+    /// 5 萬多項的對話每 30 秒的維護各建一次，UI 執行緒一次多卡幾十毫秒）
     /// </summary>
     public List<AgentChatItem> Take(IReadOnlyList<AgentChatItem> items)
     {
         ArgumentNullException.ThrowIfNull(items);
         var result = new List<AgentChatItem>(items.Count);
         Dictionary<string, AgentChatItem>? byId = null;
+        // 上次的快照有沒有哪一項沒照位置用掉（中間插入、刪除、重排）：都用掉了的話，新項目在上次的快照裡找不到可以沿用的
+        var shifted = false;
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
@@ -41,9 +48,16 @@ internal sealed class ItemsSaveCache
                 continue;
             }
             var candidate = i < previous.Count && previous[i] is { } atSame && atSame.Id == item.Id ? atSame : null;
-            if (candidate is null && item.Id is not null)
+            if (candidate is null && i < previous.Count)
+                shifted = true;
+            if (candidate is null && item.Id is not null && shifted)
             {
-                byId ??= IndexById(previous);
+                if (byId is null)
+                {
+                    byId = IndexById(previous);
+                    IndexBuilds++;
+                }
+
                 byId.TryGetValue(item.Id, out candidate);
             }
             result.Add(candidate is not null && item.SameForSave(candidate) ? candidate : item.CloneForSave());

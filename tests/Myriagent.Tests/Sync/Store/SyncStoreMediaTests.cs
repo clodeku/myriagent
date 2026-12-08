@@ -85,6 +85,85 @@ public sealed class SyncStoreMediaTests : IDisposable
     }
 
     [Fact]
+    public void 依項目讀_一個對話只整份讀一次_新增移除修剪之後和直接查的一樣()
+    {
+        using var store = Create();
+        var random = new Random(20261209);
+        var rows = new List<LocalMediaRefRow>();
+        for (var i = 0; i < 300; i++)
+        {
+            // 一半是附件、一半是媒體路徑；建立時間常常相同（同一個時間的依參照排）
+            var attachment = random.Next(2) == 0;
+            rows.Add(Row(ConversationId, "item-" + random.Next(40), attachment ? "att-" + i : null, attachment ? null : @"C:\out\" + i + ".png", random.Next(50)));
+        }
+
+        store.AddMediaRefs(rows);
+
+        // 期望值：整個對話讀一次（直接查），依項目分
+        IReadOnlyList<LocalMediaRefRow> Expected(string conversation, string item)
+            => store.LoadMediaRefs(conversation).Where(r => r.ItemId == item).ToList();
+
+        void Check()
+        {
+            for (var i = 0; i < 42; i++)
+                store.LoadMediaRefs(ConversationId, "item-" + i).Should().Equal(Expected(ConversationId, "item-" + i));
+        }
+
+        Check();
+        store.MediaRefCacheLoads.Should().Be(1, "重整時每個項目問一次，整個對話只讀一次");
+
+        // 新增：同一個項目的（建立時間在中間、和既有的相同、最後）、新的項目、別的對話、已經有的參照
+        var mid = Row(ConversationId, "item-3", "att-mid", null, 25);
+        var same = Row(ConversationId, "item-3", "att-same", null, 25);
+        var last = Row(ConversationId, "item-3", "att-last", null, 999);
+        var fresh = Row(ConversationId, "item-new", null, @"C:\out\new.png", 7);
+        var other = Row(OtherConversation, "item-3", "att-1", null, 1);
+        store.AddMediaRefs([last, mid, same, fresh, other, rows[0] with { ItemId = "item-zzz" }]);
+        Check();
+        store.LoadMediaRefs(ConversationId, "item-new").Should().Equal(fresh);
+        store.LoadMediaRefs(ConversationId, "item-zzz").Should().BeEmpty("參照已經有的不動");
+        store.LoadMediaRefs(OtherConversation, "item-3").Should().Equal(other);
+        store.MediaRefCacheLoads.Should().Be(2, "原本的對話沿用快取，別的對話第一次讀");
+
+        // 回傳的是副本：呼叫端改它不影響下一次
+        var mine = (LocalMediaRefRow[])store.LoadMediaRefs(ConversationId, "item-new");
+        mine[0] = other;
+        store.LoadMediaRefs(ConversationId, "item-new").Should().Equal(fresh);
+
+        // 移除一個項目、修剪：之後照樣和直接查的一樣
+        store.RemoveMediaRefs(ConversationId, "item-3").Should().BeGreaterThan(0);
+        store.LoadMediaRefs(ConversationId, "item-3").Should().BeEmpty();
+        Check();
+        var listOld = Row(ConversationId, MediaServerRules.ListItemId, null, @"C:\p\a.png", 1);
+        store.AddMediaRefs([listOld]);
+        store.LoadMediaRefs(ConversationId, MediaServerRules.ListItemId).Should().Equal(listOld);
+        store.PruneMediaRefs(listBefore: 1000, fileBefore: 1000).Should().Be(1);
+        store.LoadMediaRefs(ConversationId, MediaServerRules.ListItemId).Should().BeEmpty();
+        Check();
+
+        store.RemoveMediaRefs(ConversationId);
+        store.LoadMediaRefs(ConversationId, "item-1").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void 依項目讀的快取只留最近用到的幾個對話()
+    {
+        using var store = Create();
+        var conversations = Enumerable.Range(0, SyncStore.MediaRefCacheConversations + 2).Select(i => new string((char)('a' + i), 32)).ToList();
+        store.AddMediaRefs(conversations.Select(c => Row(c, "item-1", "att-1", null, 1)).ToList());
+        foreach (var c in conversations)
+            store.LoadMediaRefs(c, "item-1").Should().ContainSingle();
+        store.MediaRefCacheLoads.Should().Be(conversations.Count);
+
+        // 最近的幾個還在快取裡，最早的兩個被擠掉了
+        store.LoadMediaRefs(conversations[^1], "item-1").Should().ContainSingle();
+        store.LoadMediaRefs(conversations[2], "item-1").Should().ContainSingle();
+        store.MediaRefCacheLoads.Should().Be(conversations.Count);
+        store.LoadMediaRefs(conversations[0], "item-1").Should().ContainSingle();
+        store.MediaRefCacheLoads.Should().Be(conversations.Count + 1);
+    }
+
+    [Fact]
     public void 抽屜的列只讀這個對話_不早於界線_依建立時間排序()
     {
         using var store = Create();

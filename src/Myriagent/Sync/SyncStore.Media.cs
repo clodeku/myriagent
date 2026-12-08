@@ -29,23 +29,83 @@ internal sealed record LocalMediaRefRow(string Ref, string ConversationId, strin
 // 步 10 另讀 published_items 的截斷記號、清來源摘要（項目欄位 blob 的重送）
 internal sealed partial class SyncStore
 {
+    /// <summary>
+    /// 依項目讀的快取最多留幾個對話（最近用到的）。一個對話的列整份讀一次、依項目分好：索引只有 conversation_id，
+    /// 以前每個項目各查一次就要掃過這個對話全部的列——重整時每個帶媒體的項目都問一次（RefsMissing），
+    /// 項目數 × 參照數（2026-12-09 實機：1.5 萬個項目 × 1.66 萬列，五個這樣的對話讓引擎執行緒一直滿載、每秒讀 1 GB）
+    /// </summary>
+    internal const int MediaRefCacheConversations = 8;
+
+    /// <summary>對話 → 項目 → 列（依建立時間與參照排序，同查詢）；這個類別寫 media_refs_local 的每個方法都要跟著改它或丟掉它</summary>
+    private readonly Dictionary<string, Dictionary<string, List<LocalMediaRefRow>>> mediaRefCache = new(StringComparer.Ordinal);
+
+    /// <summary>快取裡的對話，最近用到的在最後</summary>
+    private readonly List<string> mediaRefCacheOrder = new();
+
+    /// <summary>測試：整份讀了幾次（快取沒中）</summary>
+    internal int MediaRefCacheLoads { get; private set; }
+
+    private Dictionary<string, List<LocalMediaRefRow>> MediaRefsByItem(string conversationId)
+    {
+        if (mediaRefCache.TryGetValue(conversationId, out var byItem))
+        {
+            if (mediaRefCacheOrder[^1] != conversationId)
+            {
+                mediaRefCacheOrder.Remove(conversationId);
+                mediaRefCacheOrder.Add(conversationId);
+            }
+
+            return byItem;
+        }
+
+        byItem = new Dictionary<string, List<LocalMediaRefRow>>(StringComparer.Ordinal);
+        foreach (var row in LoadMediaRefs(conversationId))
+        {
+            if (!byItem.TryGetValue(row.ItemId, out var rows))
+                byItem[row.ItemId] = rows = new List<LocalMediaRefRow>(1);
+            rows.Add(row);
+        }
+
+        MediaRefCacheLoads++;
+        mediaRefCache[conversationId] = byItem;
+        mediaRefCacheOrder.Add(conversationId);
+        if (mediaRefCacheOrder.Count > MediaRefCacheConversations)
+        {
+            mediaRefCache.Remove(mediaRefCacheOrder[0]);
+            mediaRefCacheOrder.RemoveAt(0);
+        }
+
+        return byItem;
+    }
+
+    private void DropMediaRefCache(string conversationId)
+    {
+        if (mediaRefCache.Remove(conversationId))
+            mediaRefCacheOrder.Remove(conversationId);
+    }
+
+    private void ClearMediaRefCache()
+    {
+        mediaRefCache.Clear();
+        mediaRefCacheOrder.Clear();
+    }
+
+    /// <summary>查詢的排序（ORDER BY created_at, ref；ref 是 ASCII，位元組序就是序數）</summary>
+    private static int CompareMediaRefRows(LocalMediaRefRow a, LocalMediaRefRow b)
+        => a.CreatedAt != b.CreatedAt ? a.CreatedAt.CompareTo(b.CreatedAt) : string.CompareOrdinal(a.Ref, b.Ref);
+
     /// <summary>這個對話（<paramref name="itemId"/> 不是 null 時只要這個項目）的列，依建立時間與參照排序</summary>
     public IReadOnlyList<LocalMediaRefRow> LoadMediaRefs(string conversationId, string? itemId = null)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(conversationId);
-        using var cmd = Command(null, itemId is null
-            ? """
-              SELECT ref, conversation_id, item_id, attachment_id, media_path, created_at
-              FROM media_refs_local WHERE conversation_id = $conversation ORDER BY created_at, ref
-              """
-            : """
-              SELECT ref, conversation_id, item_id, attachment_id, media_path, created_at
-              FROM media_refs_local WHERE conversation_id = $conversation AND item_id = $item ORDER BY created_at, ref
-              """);
-        Bind(cmd, ("$conversation", conversationId));
         if (itemId is not null)
-            Bind(cmd, ("$item", itemId));
+            return MediaRefsByItem(conversationId).TryGetValue(itemId, out var cached) ? cached.ToArray() : [];
+        using var cmd = Command(null, """
+            SELECT ref, conversation_id, item_id, attachment_id, media_path, created_at
+            FROM media_refs_local WHERE conversation_id = $conversation ORDER BY created_at, ref
+            """);
+        Bind(cmd, ("$conversation", conversationId));
         using var reader = cmd.ExecuteReader();
         var rows = new List<LocalMediaRefRow>();
         while (reader.Read())
@@ -68,6 +128,8 @@ internal sealed partial class SyncStore
         Bind(cmd, ("$conversation", conversationId));
         if (itemId is not null)
             Bind(cmd, ("$item", itemId));
+        // 不管成不成功都丟掉這個對話的快取（下次整份重讀）
+        DropMediaRefCache(conversationId);
         return cmd.ExecuteNonQuery();
     }
 
@@ -97,10 +159,38 @@ internal sealed partial class SyncStore
             throw new ArgumentException("媒體參照的列不合格（項目的列要恰有附件或媒體路徑其中一個）", nameof(rows));
         if (rows.Count == 0)
             return;
-        using var tx = connection.BeginTransaction();
-        foreach (var row in rows)
-            Insert(tx, row);
-        tx.Commit();
+        var inserted = new List<LocalMediaRefRow>(rows.Count);
+        try
+        {
+            using var tx = connection.BeginTransaction();
+            foreach (var row in rows)
+            {
+                if (Insert(tx, row) > 0)
+                    inserted.Add(row);
+            }
+
+            tx.Commit();
+        }
+        catch
+        {
+            // 提交有沒有成功不確定：這幾個對話下次整份重讀
+            foreach (var row in rows)
+                DropMediaRefCache(row.ConversationId);
+            throw;
+        }
+
+        // 真的寫進去的列（參照已經有的不動）補進快取裡已經有的對話
+        foreach (var row in inserted)
+        {
+            if (!mediaRefCache.TryGetValue(row.ConversationId, out var byItem))
+                continue;
+            if (!byItem.TryGetValue(row.ItemId, out var list))
+                byItem[row.ItemId] = list = new List<LocalMediaRefRow>(1);
+            var at = list.Count;
+            while (at > 0 && CompareMediaRefRows(list[at - 1], row) > 0)
+                at--;
+            list.Insert(at, row);
+        }
     }
 
     /// <summary>
@@ -140,6 +230,7 @@ internal sealed partial class SyncStore
             """);
         Bind(cmd, ("$list", MediaServerRules.ListItemId), ("$listBefore", listBefore), ("$file", MediaServerRules.FileItemId), ("$fileBefore", fileBefore),
             ("$xfer", MediaServerRules.TransferItemId), ("$xferBefore", xferBefore ?? fileBefore));
+        ClearMediaRefCache();
         return cmd.ExecuteNonQuery();
     }
 
@@ -201,7 +292,8 @@ internal sealed partial class SyncStore
         return forgotten;
     }
 
-    private void Insert(SqliteTransaction tx, LocalMediaRefRow row)
+    /// <summary>回寫進去的列數（參照已經有的是 0）</summary>
+    private int Insert(SqliteTransaction tx, LocalMediaRefRow row)
     {
         using var cmd = Command(tx, """
             INSERT INTO media_refs_local (ref, conversation_id, item_id, attachment_id, media_path, created_at)
@@ -210,6 +302,6 @@ internal sealed partial class SyncStore
             """);
         Bind(cmd, ("$ref", row.Ref), ("$conversation", row.ConversationId), ("$item", row.ItemId), ("$attachment", row.AttachmentId),
             ("$path", row.MediaPath), ("$at", row.CreatedAt));
-        cmd.ExecuteNonQuery();
+        return cmd.ExecuteNonQuery();
     }
 }

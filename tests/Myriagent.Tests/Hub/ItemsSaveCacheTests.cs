@@ -175,6 +175,43 @@ public sealed class ItemsSaveCacheTests(ITestOutputHelper output) : IDisposable
         layout.LastWrite.Reused.Should().Be(4);
     }
 
+    [Fact]
+    public void 快照_只在尾端加項目時不替上次的快照建對照表_中間變了才建()
+    {
+        var cache = new ItemsSaveCache();
+        var items = Enumerable.Range(0, 200).Select(i => new AgentChatItem { Id = "i" + i, Text = "第 " + i }).ToList();
+        var first = cache.Take(items);
+
+        // 一直在尾端加（長對話的每一次存檔）：前面的照位置沿用，新的直接複製
+        for (var round = 0; round < 3; round++)
+        {
+            items.Add(new AgentChatItem { Id = "n" + round, Text = "新" });
+            items[^2].Text += "改";
+            var taken = cache.Take(items);
+            taken.Take(199).Should().Equal(first.Take(199), (x, y) => ReferenceEquals(x, y));
+            taken[^1].Text.Should().Be("新");
+        }
+
+        cache.IndexBuilds.Should().Be(0);
+
+        // 同一個 id 又出現在尾端（不該發生）：不查表、另外複製一份，內容照樣正確
+        items.Add(items[0]);
+        var duplicated = cache.Take(items);
+        duplicated[^1].Should().NotBeSameAs(duplicated[0]);
+        duplicated[^1].Text.Should().Be(items[0].Text);
+        cache.IndexBuilds.Should().Be(0);
+        items.RemoveAt(items.Count - 1);
+        cache.Take(items);
+
+        // 中間移除一項：之後的位置都對不上，以 id 找（一次存檔只建一次）
+        var before = cache.Take(items);
+        items.RemoveAt(10);
+        var after = cache.Take(items);
+        cache.IndexBuilds.Should().Be(1);
+        after[10].Should().BeSameAs(before[11]);
+        after[^1].Should().BeSameAs(before[^1]);
+    }
+
     /// <summary>每個欄位都有值、巢狀物件的清單是空的（SameForSave 才可能是 true）</summary>
     private static AgentChatItem Comparable() => new()
     {

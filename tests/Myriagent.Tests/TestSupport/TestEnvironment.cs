@@ -22,6 +22,8 @@ internal static class TestEnvironment
         Directory.CreateDirectory(DataRoot);
         Environment.SetEnvironmentVariable("MYRIAGENT_AGENT_DATA", DataRoot);
         Environment.SetEnvironmentVariable(global::Myriagent.Background.BackgroundProgramRules.MarkerVariable, null);
+        // 對話項目的索引每次查詢都和整份掃描比對（不一樣就丟例外）：中樞的整批測試順便驗它
+        global::Myriagent.Hub.ItemIndex.Verify = true;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => TempDirectory.DeleteWithRetry(DataRoot);
     }
 }

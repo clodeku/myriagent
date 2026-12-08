@@ -148,7 +148,7 @@ internal sealed partial class AgentHub
     {
         if (disposed || !conversations.TryGetValue(conversationId, out var c) || c.IsReplica || !c.ItemsLoaded)
             return;
-        var item = c.Items.FirstOrDefault(i => i is not null && string.Equals(i.Id, itemId, StringComparison.Ordinal));
+        var item = c.Index.Find(c.Items, itemId);
         if (item is null)
             return;
         item.KeptMedia ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
