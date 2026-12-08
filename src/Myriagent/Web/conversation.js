@@ -2962,7 +2962,7 @@ export class ConvView {
     openMenu(null, items, { at, minWidth: 240 });
   }
 
-  /** 能不能延伸成新對話（forkConversation）：桌面完整視窗裡、這台的正式對話（彈出視窗開不了旁邊的窗格；副本與草稿宿主不處理） */
+  /** 能不能延伸成新對話（forkConversation）：桌面完整視窗裡、這台的正式對話（彈出視窗只有一個對話、放不了新分頁；副本與草稿宿主不處理） */
   canFork() {
     const hd = this.header;
     return !!hd && !hd.isDraft && !isHub && !this.isReplica() && state.mode === 'main';
@@ -2987,8 +2987,8 @@ export class ConvView {
       items.push({ label: '移到新視窗', icon: 'appWindow', desc: '也可以把分頁拖到視窗外', onSelect: () => post({ cmd: 'moveToNewWindow', conversationId: this.id, text: this.composer.ta.value }) });
     }
     if (!this.readOnlyReplica()) items.push({ label: this.drawer && this.drawer.isOpen ? '關閉檔案瀏覽器' : '瀏覽工作資料夾', icon: 'panelRight', onSelect: () => this.toggleDrawer() });
-    // 延伸成新對話（forkConversation）：複製到目前為止的內容，交給新的代理在旁邊的窗格接著做別的事；只有桌面這台的正式對話（瀏覽器版是 desktop_only）
-    if (this.canFork()) items.push({ label: '延伸成新對話', icon: 'gitBranch', desc: '複製目前的內容，由新的代理在旁邊的窗格接著做', onSelect: () => this.ws.forkConversation(this.id) });
+    // 延伸成新對話（forkConversation）：複製到目前為止的內容，交給新的代理在同一個窗格的新分頁接著做別的事；只有桌面這台的正式對話（瀏覽器版是 desktop_only）
+    if (this.canFork()) items.push({ label: '延伸成新對話', icon: 'gitBranch', desc: '複製目前的內容，由新的代理在新分頁接著做', onSelect: () => this.ws.forkConversation(this.id) });
     // 對話 ID（2026-11-15：貼給代理，讓它用 myriagent-remote send 通知這個對話；每台電腦、瀏覽器版都是同一個）：草稿還沒有
     if (!hd.isDraft) {
       const wire = String(this.id).toLowerCase();

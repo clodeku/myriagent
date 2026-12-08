@@ -53,8 +53,8 @@ const awaitingList = new Set();
 // { paneId, index, text, deviceId, at, oldId?, carry? }
 const draftSwaps = [];
 const DRAFT_SWAP_MS = 20000;
-// 「延伸成新對話」（forkConversation）送出、還在等宿主回 conversation 的：記號（送給宿主的 paneId）→ { afterId, at }。
-// 回覆到了才在原對話的窗格旁邊開新窗格：宿主失敗（只送 toast）時不留空窗格
+// 「延伸成新對話」（forkConversation）送出、還在等宿主回 conversation 的：記號（送給宿主的 paneId）→ { sourceId, paneId, at }。
+// 回覆到了才在原對話的窗格開新分頁（緊接在原對話的分頁後面）：宿主失敗（只送 toast）時不留空分頁
 const pendingForks = new Map();
 const FORK_WAIT_MS = 120000;
 // 嵌在別的頁面裡的對話（臨時對話的浮動面板，2026-11-11）：記號（送給宿主的 paneId）→ { el, id, open, shown, onChange }。
@@ -690,30 +690,31 @@ export function openScheduleAgent(path, task, accountId, conversationId, folder)
 
 /**
  * 延伸成新對話（對話標頭「⋯」選單、側欄右鍵選單）：宿主複製這個對話開一個由新代理接手的對話，回 conversation（帶這裡給的記號當 paneId）。
- * 新對話開在原對話的窗格旁邊的新窗格（兩個代理並排各自進行；窗格滿了就開在原窗格，原對話沒開著時以聚焦的窗格為準）
+ * 新對話開在原對話的窗格、緊接在原對話的分頁後面（2026-12-08 使用者要求：開在同一個對話框的分頁就好；以前是旁邊另開一個窗格）；
+ * 原對話沒開著時以聚焦的窗格為準
  */
 export function forkConversation(id) {
   if (state.view !== 'chat') emit('want-view', 'chat');
   const from = paneOf(id) || focusedPane();
   const token = 'fork-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-  pendingForks.set(token, { afterId: from ? from.id : null, at: Date.now() });
+  pendingForks.set(token, { sourceId: id, paneId: from ? from.id : null, at: Date.now() });
   post({ cmd: 'forkConversation', conversationId: id, paneId: token });
 }
 
-/** 延伸的回覆到了（conversation 的 paneId 是 forkConversation 的記號）：開好要放的窗格；不是延伸的回覆、等太久了回 null（照一般的放法） */
-function takeForkPane(token) {
+/**
+ * 延伸的回覆到了（conversation 的 paneId 是 forkConversation 的記號）：要放的窗格與位置——原對話現在所在的窗格（等回覆的期間可能被拖到別的窗格）、
+ * 原對話的分頁後面；原對話關掉了就放在送出時的窗格（不在了用聚焦的）、作用中的分頁後面（at 是 undefined）。
+ * 不是延伸的回覆、等太久了回 null（照一般的放法）
+ */
+function takeFork(token) {
   const f = typeof token === 'string' ? pendingForks.get(token) : null;
   if (!f) return null;
   pendingForks.delete(token);
   if (Date.now() - f.at > FORK_WAIT_MS) return null;
-  const after = paneById(f.afterId);
-  if (panes.length >= MAX_PANES || state.mode !== 'main') return after;
-  const p = addPane(after ? after.id : null);
-  // 第十批：新的窗格從原窗格那一側滑進來、靠原窗格的那一邊閃一道分支線（fx.css 的 .pane.fx-fork-in）
-  replayClass(p.el, 'fx-fork-in', 900);
-  focusPane(p.id);
-  scheduleLayout();
-  return p;
+  const src = paneOf(f.sourceId);
+  if (src) return { pane: src, at: src.tabs.indexOf(f.sourceId) + 1 };
+  const p = paneById(f.paneId) || focusedPane();
+  return p ? { pane: p, at: undefined } : null;
 }
 
 function openNew(accountId, paneId, deviceId) {
@@ -1010,8 +1011,9 @@ export function handleConversation(msg) {
     // 〔遠端〕伺服器主動重送的整份（F1 流量控制、通知溢出的重讀；不帶 reload 也沒有 paneId）：沒有分頁、也沒在等這個對話的回覆
     // （open、換帳戶）就是剛關掉的分頁，丟掉，不重開成停住不動的分頁（合併前審查 LIVE-3）
     if (isHub && !msg.paneId && !awaitingReply.has(id) && !(pendingSwitch && Date.now() - pendingSwitch.at < 8000)) return;
-    let p = paneById(msg.paneId) || takeForkPane(msg.paneId);
-    let at;
+    const fork = paneById(msg.paneId) ? null : takeFork(msg.paneId);
+    let p = paneById(msg.paneId) || (fork && fork.pane);
+    let at = fork ? fork.at : undefined;
     // 〔多視窗〕從別的視窗接住的分頁：放在放開的位置
     const inc = incoming.get(id);
     if (inc) {

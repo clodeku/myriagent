@@ -1134,7 +1134,7 @@ function rowMenu(id, anchor, at) {
       disabled: !!c.titling, onSelect: () => post({ cmd: 'autoTitle', conversationId: id }),
     },
     { label: '在新視窗開啟', icon: 'popout', onSelect: () => post({ cmd: 'popout', conversationId: id }) },
-    // 延伸成新對話（forkConversation，同標頭的「⋯」選單）：只有桌面這台的對話，新對話開在旁邊的窗格
+    // 延伸成新對話（forkConversation，同標頭的「⋯」選單）：只有桌面這台的對話，新對話開在原對話的窗格的新分頁
     autoTitle && !isHub && state.mode === 'main' && { label: '延伸成新對話', icon: 'gitBranch', desc: '複製目前的內容，由新的代理接著做', onSelect: () => ws.forkConversation(id) },
     // 對話 ID（2026-11-15：貼給代理，讓它用 myriagent-remote send 通知這個對話；每台電腦、瀏覽器版都是同一個）
     { label: '複製對話 ID', icon: 'copy', desc: id.toLowerCase(), onSelect: () => copyConversationId(id) },

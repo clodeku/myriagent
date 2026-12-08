@@ -623,7 +623,7 @@ class FakeHost {
       case 'setOutputStyle': if (c) { c.header = Object.assign({}, c.header, { outputStyle: m.style || null }); this.pushHeader(id); } break;
       case 'forkConversation': {
         // 同 AgentHub.Fork.cs：複製項目（新的 id、執行中的算已中斷）、最後加 noticeKind fork 的提示，回 conversation（帶網頁給的 paneId）＋focusConversation；
-        // opts.forkFail：模擬複製失敗（只送 toast）
+        // opts.forkFail：模擬複製失敗（只送 toast）；opts.forkDelay：晚這麼多毫秒才回（等回覆的期間搬動分頁）
         if (!c || c.header.isDraft) { this.send({ type: 'toast', text: '還沒送出過訊息的對話沒有內容可以延伸', isError: false }); break; }
         if (this.opts.forkFail) { this.send({ type: 'toast', text: '延伸失敗：磁碟已滿', isError: true }); break; }
         const fid = 'f' + (++this.seq);
@@ -637,9 +637,12 @@ class FakeHost {
         };
         const src = this.conversations.find((x) => x.id === id) || {};
         this.conversations.unshift(Object.assign({}, src, { id: fid, title, updatedAt: Date.now(), running: false, waiting: false, unread: false, forkedFrom: id, forkedFromTitle: c.header.title || '' }));
-        this.pushConversations();
-        this.sendConversation(fid, m.paneId);
-        this.send({ type: 'focusConversation', conversationId: fid });
+        const reply = () => {
+          this.pushConversations();
+          this.sendConversation(fid, m.paneId);
+          this.send({ type: 'focusConversation', conversationId: fid });
+        };
+        if (this.opts.forkDelay) setTimeout(reply, this.opts.forkDelay); else reply();
         break;
       }
       case 'listExternalConversations':

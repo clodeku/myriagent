@@ -1772,15 +1772,6 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 .md :is(h1, h2, h3, h4, h5), .md .md-alert-title, .card-title, .plan-title, .draft-title, .dlg-title, .pane-empty-title { text-wrap: balance; }
 .it-assistant:not(.running) .md :is(p, li) { text-wrap: pretty; }
 
-/* 第十批（一次性）：延伸成新對話（workspace.js 的 takeForkPane）——新的窗格從原窗格那一側滑進來，靠原窗格的那一邊閃一道分支線 */
-@media (prefers-reduced-motion: no-preference) {
-  .pane.fx-fork-in { animation: fx-fork-in 320ms var(--ease-out); }
-  .pane.fx-fork-in::before { content: ""; position: absolute; left: -1px; top: 6%; bottom: 6%; width: 2px; z-index: 3; pointer-events: none;
-    background: linear-gradient(transparent, var(--focus), transparent); box-shadow: 0 0 8px color-mix(in srgb, var(--focus) 60%, transparent);
-    animation: fx-glow-out 900ms var(--ease-out) both; }
-}
-@keyframes fx-fork-in { from { opacity: 0; transform: translateX(-16px); } }
-
 /* ───── 第十一批（靜態，2026-11-08）：分享給協作人的標記（側欄列與分頁，collabrules.shareBadge）、協作人的顏色（collabrules.collabColor：
    名稱前的小方塊、訊息框左緣那條線換成協作人的顏色、卡片上「由誰回應」同色） ───── */
 .crow-share { display: inline-flex; align-items: center; gap: 2px; flex: none; color: color-mix(in srgb, var(--link), var(--acc-text-mix)); font: 600 10.5px/1 var(--mono); }
