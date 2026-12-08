@@ -152,6 +152,69 @@ public sealed class EventLogTests
     }
 
     [Fact]
+    public async Task link_upsert_改登成目錄已有的帳號_連結搬過去_原帳戶沒有連結就刪除_改登回來恢復()
+    {
+        // 2026-12-08 擁有者要求：一台的 Antigravity 登的是另一個帳號，改登成其他電腦用的那個之後，帳戶卡要併過去
+        const string Other = "claude:org1:b@example.com";
+        await using var host = await HubTestHost.StartAsync();
+        var a = await AddDeviceAsync(host);
+        var b = await AddDeviceAsync(host);
+
+        await AppendAsync(host, a, Batch(Ev(1, SyncEventKinds.LinkUpsert, Link("acct-a", Identity, label: "主要"))));
+        var main = LatestAccount(host);
+        await AppendAsync(host, b, Batch(Ev(1, SyncEventKinds.LinkUpsert, Link("acct-b", Other, label: "另一個"))));
+        var other = LatestAccount(host);
+        other.LogicalAccountId.Should().NotBe(main.LogicalAccountId);
+
+        // b 改登成 a 的帳號（桌面照目錄的對應帶原本的邏輯帳戶）：搬到 a 的那個，原本的一台都沒有了→刪除
+        var moved = await AppendAsync(host, b, Batch(Ev(2, SyncEventKinds.LinkUpsert, Link("acct-b", Identity, logical: other.LogicalAccountId))));
+        moved.Ack.Results.Single().Rejected.Should().BeNull();
+        var merged = LatestAccount(host);
+        merged.LogicalAccountId.Should().Be(main.LogicalAccountId);
+        merged.Label.Should().Be("主要", "名稱以目錄的為準");
+        merged.Links.Select(l => (l.DeviceId, l.IdentityOk)).Should().BeEquivalentTo([(a, true), (b, true)]);
+        ServerPayloads<AccountDeletedPayload>(host, SyncEventKinds.AccountDeleted).Select(d => d.LogicalAccountId).Should().Equal(other.LogicalAccountId);
+        Count(host, "SELECT COUNT(*) FROM logical_accounts WHERE deleted_at IS NULL").Should().Be(1);
+        Count(host, "SELECT COUNT(*) FROM account_links").Should().Be(2);
+        await WaitForAuditAsync(host, AuditActions.AccountDeleted);
+
+        // 改登回原本的帳號：被刪掉的那個恢復、連結搬回去；a 的帳戶還有 a 連著，不刪
+        await AppendAsync(host, b, Batch(Ev(3, SyncEventKinds.LinkUpsert, Link("acct-b", Other, logical: main.LogicalAccountId))));
+        var restored = LatestAccount(host);
+        restored.LogicalAccountId.Should().Be(other.LogicalAccountId);
+        restored.Label.Should().Be("另一個");
+        restored.Links.Should().ContainSingle(l => l.DeviceId == b && l.IdentityOk);
+        var upserts = ServerPayloads<AccountUpsertPayload>(host, SyncEventKinds.AccountUpsert);
+        upserts.Last(u => u.LogicalAccountId == main.LogicalAccountId).Links.Select(l => l.DeviceId).Should().Equal(a);
+        Count(host, "SELECT COUNT(*) FROM logical_accounts WHERE deleted_at IS NULL").Should().Be(2);
+        ServerPayloads<AccountDeletedPayload>(host, SyncEventKinds.AccountDeleted).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task link_upsert_改登成目錄已有的帳號_這台已有別的本機帳戶連到它_不搬只標不符()
+    {
+        const string Other = "claude:org1:b@example.com";
+        await using var host = await HubTestHost.StartAsync();
+        var device = await AddDeviceAsync(host);
+
+        await AppendAsync(host, device, Batch(
+            Ev(1, SyncEventKinds.LinkUpsert, Link("acct-1", Identity)),
+            Ev(2, SyncEventKinds.LinkUpsert, Link("acct-2", Other))));
+        var upserts = ServerPayloads<AccountUpsertPayload>(host, SyncEventKinds.AccountUpsert);
+        var first = upserts.First(u => u.IdentityKey == Identity).LogicalAccountId;
+        var second = upserts.Last(u => u.IdentityKey == Other).LogicalAccountId;
+
+        // acct-2 也登成 acct-1 的帳號：搬過去會蓋掉 acct-1 的連結（主鍵是邏輯帳戶＋裝置），所以照舊標不符
+        await AppendAsync(host, device, Batch(Ev(3, SyncEventKinds.LinkUpsert, Link("acct-2", Identity, logical: second))));
+        var after = LatestAccount(host);
+        after.LogicalAccountId.Should().Be(second);
+        after.Links.Should().ContainSingle(l => l.LocalAccountId == "acct-2" && !l.IdentityOk);
+        ServerPayloads<AccountUpsertPayload>(host, SyncEventKinds.AccountUpsert).Last(u => u.LogicalAccountId == first).Links
+            .Should().ContainSingle(l => l.LocalAccountId == "acct-1");
+        ServerPayloads<AccountDeletedPayload>(host, SyncEventKinds.AccountDeleted).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task link_upsert_不知道身分時不建立帳戶_link_removed解除連結()
     {
         await using var host = await HubTestHost.StartAsync();

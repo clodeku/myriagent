@@ -223,7 +223,9 @@ internal sealed class Catalog(DeviceDirectory devices, IDevicePresence presence,
 
     /// <summary>
     /// 本機帳戶的狀態摘要（sync-protocol 6.1）。對應的邏輯帳戶依序取：這個本機帳戶已有的連結 → 裝置認定的 logicalAccountId（「在這台登入」目錄裡的帳戶）
-    /// → identityKey 相同的邏輯帳戶 → 以這台的名稱與顏色新建（identityKey 是 null 時不新建）。連結後身分不同（這台改登別的帳號）標 identityOk=false。
+    /// → identityKey 相同的邏輯帳戶 → 以這台的名稱與顏色新建（identityKey 是 null 時不新建）。連結後身分不同（這台改登別的帳號）標 identityOk=false；
+    /// 但改登的帳號在目錄裡已經有（種類相同、這台還沒有別的本機帳戶連到它）就把連結搬過去（<see cref="RelinkTarget"/>），原本的邏輯帳戶因此
+    /// 一台都沒有連結時從目錄刪除（2026-12-08 擁有者要求：同一台的 Antigravity 改登另一個帳號之後，帳戶卡要跟著併過去，不要留一張身分不符的）。
     /// </summary>
     private CatalogOutcome LinkUpsert(SyncWriteContext context, string deviceId, LinkUpsertPayload? p)
     {
@@ -261,11 +263,37 @@ internal sealed class Catalog(DeviceDirectory devices, IDevicePresence presence,
         if (account is null)
             return CatalogOutcome.Accepted;
 
+        var moved = false;
+        if (RelinkTarget(context, deviceId, account, p) is { } target)
+        {
+            if (target.DeletedAt is not null)
+            {
+                // 改登回之前被刪掉的帳號（例如搬走時刪掉的那個）：同上，恢復它（identity_key 唯一，不能另建）
+                context.Execute("UPDATE logical_accounts SET deleted_at = NULL, version = version + 1 WHERE logical_account_id = $id", ("$id", target.Id));
+                target = ReadAccount(context, target.Id)!;
+            }
+            account = target;
+            moved = true;
+        }
+
         if (existing is not null && existing != account.Id)
         {
             context.Execute("DELETE FROM account_links WHERE device_id = $d AND local_account_id = $l", ("$d", deviceId), ("$l", p.LocalAccountId));
             if (ReadAccount(context, existing) is { DeletedAt: null })
-                EmitAccount(context, existing);
+            {
+                if (moved && context.Scalar("SELECT COUNT(*) FROM account_links WHERE logical_account_id = $id", ("$id", existing)) is 0L)
+                {
+                    // 搬走之後一台都沒有連結：這個帳號已經被換掉了，從目錄刪除（同瀏覽器的「從目錄刪除」；之後有電腦回報這個身分會再恢復）
+                    DeleteAccount(context, existing);
+                    var removedId = existing;
+                    context.AuditAfterCommit(audit, new AuditEntry(AuditActors.Device, deviceId, null, AuditActions.AccountDeleted, removedId, AuditOutcomes.Ok,
+                        new { reason = "relinked", localAccountId = p.LocalAccountId, to = account.Id }));
+                }
+                else
+                {
+                    EmitAccount(context, existing);
+                }
+            }
         }
         var firstLink = context.Scalar("SELECT COUNT(*) FROM account_links WHERE logical_account_id = $id AND device_id = $d", ("$id", account.Id), ("$d", deviceId)) is 0L;
         var identityOk = p.IdentityKey is null || p.IdentityKey == account.IdentityKey;
@@ -290,6 +318,21 @@ internal sealed class Catalog(DeviceDirectory devices, IDevicePresence presence,
                 new { localAccountId = p.LocalAccountId, created, identityOk }));
         }
         return CatalogOutcome.Accepted;
+    }
+
+    /// <summary>
+    /// 連結要不要搬到另一個邏輯帳戶：這台回報的身分（不是 null）和 <paramref name="current"/> 的不同，而目錄裡已經有這個身分、種類相同的邏輯帳戶
+    /// （被刪除的也算，搬過去時恢復），而且這台還沒有連到它（伺服器以（邏輯帳戶, 裝置）為主鍵，搬過去會蓋掉這台另一個本機帳戶的連結）。
+    /// 回 null＝不搬（沒有這個身分的帳戶時照舊標 identityOk=false）
+    /// </summary>
+    private static AccountRow? RelinkTarget(SyncWriteContext context, string deviceId, AccountRow current, LinkUpsertPayload p)
+    {
+        if (p.IdentityKey is null || p.IdentityKey == current.IdentityKey)
+            return null;
+        if (ReadAccountByIdentity(context, p.IdentityKey) is not { } target || target.Id == current.Id || target.Provider != p.Provider)
+            return null;
+        var linkedHere = context.Scalar("SELECT COUNT(*) FROM account_links WHERE logical_account_id = $id AND device_id = $d", ("$id", target.Id), ("$d", deviceId));
+        return linkedHere is 0L ? target : null;
     }
 
     private CatalogOutcome LinkRemoved(SyncWriteContext context, string deviceId, LinkRemovedPayload? p)

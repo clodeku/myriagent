@@ -56,6 +56,27 @@ public sealed class AccountClaimScenarioTests(MyriagentHubFixture fixture) : ICl
     }
 
     [Fact]
+    public async Task Codex_改登成目錄已有的帳號_連結併過去_原本的邏輯帳戶從目錄刪除()
+    {
+        // 2026-12-08 擁有者要求：一台登的是另一個帳號，改登成其他電腦用的那個之後，帳戶卡要併過去（sync-protocol 6.1）
+        await using var a = await StartAsync("併入 A 機", LongRunDevice.Account("relink-a", AgentProvider.Codex, "relink-a@example.test"));
+        var main = await WaitForAsync(() => Db.LogicalAccountId("codex:relink-a@example.test"), "A 機的帳戶建立了邏輯帳戶");
+        await using var b = await StartAsync("併入 B 機", LongRunDevice.Account("relink-b", AgentProvider.Codex, "relink-b@example.test"));
+        var other = await WaitForAsync(() => Db.LogicalAccountId("codex:relink-b@example.test"), "B 機的帳戶建立了另一個邏輯帳戶");
+        await a.WaitUntilAsync(v => v.Catalog?.Accounts.ContainsKey(other) == true, Wait, "A 機看得到 B 機那個帳戶（這台未登入的卡片）");
+        var local = await b.Runtime.OnUi(() => b.Runtime.Accounts.Accounts.Single(x => x.Provider == AgentProvider.Codex));
+
+        await SetEmailAsync(b, local, "relink-a@example.test");
+
+        await b.WaitUntilAsync(v => SelfLink(v, main, b.DeviceId) is { IdentityOk: true }, Wait, "B 機的連結搬到 A 機的那個邏輯帳戶");
+        await a.WaitUntilAsync(v => v.Catalog?.Accounts.ContainsKey(other) == false, Wait, "原本的邏輯帳戶從目錄刪除（A 機不再有那張卡片）");
+        (await b.Inspect(v => v.Catalog?.Accounts.ContainsKey(other))).Should().BeFalse();
+        Db.LogicalAccountId("codex:relink-b@example.test").Should().BeNull();
+        Db.LinkIdentityOk(main, b.DeviceId).Should().BeTrue();
+        (await a.Inspect(v => SelfLink(v, main, a.DeviceId)?.IdentityOk)).Should().BeTrue("A 機的連結不受影響");
+    }
+
+    [Fact]
     public async Task Claude_org不明_email和目錄不同_標成身分不符()
     {
         await using var a = await StartAsync("宣告 A 機（Claude）", LongRunDevice.Account("claim-c", AgentProvider.Claude, "c@example.test", "org-claim"));

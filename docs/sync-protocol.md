@@ -383,7 +383,7 @@ deviceSig = Sign(裝置私鑰,     "myriagent-device-hello-v1\n{deviceId}\n{nonc
 
 ### 6.1 帳戶目錄
 
-- 裝置對每個本機帳戶送 `link.upsert`（狀態改變時）。伺服器依 `identityKey`（Claude `claude:{orgId}:{email 小寫}`、Codex `codex:{email 小寫}`；2026-10-22 起另有 Grok `grok:{email 小寫}`、Antigravity `antigravity:{email 小寫}`，桌面只在協商出 `prov1` 的連線上送這兩種，14.1）自動連結到邏輯帳戶；對不上就以這台的名稱與顏色新建一個。`identityKey` 是 null（還不知道身分）不自動連結。連結後身分變了（這台改登別的帳號）標 `identityOk: false`。
+- 裝置對每個本機帳戶送 `link.upsert`（狀態改變時）。伺服器依 `identityKey`（Claude `claude:{orgId}:{email 小寫}`、Codex `codex:{email 小寫}`；2026-10-22 起另有 Grok `grok:{email 小寫}`、Antigravity `antigravity:{email 小寫}`，桌面只在協商出 `prov1` 的連線上送這兩種，14.1）自動連結到邏輯帳戶；對不上就以這台的名稱與顏色新建一個。`identityKey` 是 null（還不知道身分）不自動連結。連結後身分變了（這台改登別的帳號）標 `identityOk: false`；但改登的帳號在目錄裡已經有（同一種代理、這台還沒有別的本機帳戶連到它，被刪除的也算、搬過去時恢復）就把這一格搬到那個邏輯帳戶，原本的邏輯帳戶因此一台都沒有連結時從目錄刪除（發 `account.deleted`、稽核 `account.deleted` 的 `reason: relinked`；之後有電腦回報那個身分會再恢復）——2026-12-08 擁有者要求：一台的 Antigravity 登的是另一個 Google 帳號，改登成其他電腦用的那個之後，帳戶卡要併過去，不要留一張身分不符的。
 - 結果一律以 `account.upsert` 發布；裝置從中只套用**名稱、顏色、順序與自己的對應**（`links[]` 裡 `deviceId` 是自己的那幾格），其餘只供顯示。
 - `link.removed`：這台移除了本機帳戶（「從這台移除」）。`account.deleted`：從目錄刪除；各台解除連結、本機帳戶保留（變成「未同步」）。
 
@@ -620,7 +620,7 @@ Unpaired ──配對──► Disconnected ──► Connecting ──► Hello
 - **目錄的對應優先**：目錄裡已經有這個本機帳戶的那一格時，一律帶目錄的邏輯帳戶，不看宣告（和伺服器的順序相同）。
 - **同一台同一個邏輯帳戶只認一個**：伺服器以 (邏輯帳戶, 裝置) 為主鍵，後到的會把前一個本機帳戶蓋掉。裝置只在下列條件都成立時才帶宣告（`CatalogSyncRules.ResolveLinkLogical`）：格式合格（`la_` 加 26 字 Crockford）、目錄裡有而且種類相同、這台還沒有本機帳戶連到它、清單裡前面的帳戶還沒宣告它。不成立的帳戶照身分鍵連結（沒有身分就不送）。網頁的 `accountAdd` 在宿主就先擋下重複的宣告（WPR `accountAdd`）。
 - **摘要**：未連結的帳戶摘要含 `logicalAccountId`，宣告改變會重送；連結之後摘要不含它（和名稱、顏色、順序一樣由目錄決定）。沒有宣告的帳戶這個欄位是 null、序列化時省略，既有帳戶的摘要不變。
-- **身分不符只標記**：宣告的帳戶之後登進了別的帳號，伺服器照 6.1 把那一格標成 `identityOk: false`，邏輯帳戶不換、不另建（`Sync/WithHub/AccountClaimScenarioTests`）。本機發起的登入不因此自動登出。
+- **身分不符只標記**：宣告的帳戶之後登進了別的帳號，伺服器照 6.1 把那一格標成 `identityOk: false`，邏輯帳戶不換、不另建（`Sync/WithHub/AccountClaimScenarioTests`）；登進的是目錄裡已經有的帳號時照 6.1 搬過去（2026-12-08 起）。本機發起的登入不因此自動登出。
 
 ### 13.2 Claude 的 org 不明時的身分鍵
 
