@@ -3078,7 +3078,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             if (itemsSaved)
             {
                 // 增量存檔：沒變的項目沿用上次的快照、從上一份檔案複製位元組，只序列化變了的（ItemsSaveCache）
-                var cache = c.SaveCache ??= new ItemsSaveCache();
+                var cache = SaveCacheOf(c);
                 var snapshot = cache.Take(c.Items);
                 var path = store.GetItemsPath(c.Meta.Id);
                 if (!itemsLater || !ItemsWriter.Enqueue(c.Meta.Id, path, snapshot, cache.Layout))
@@ -3156,6 +3156,24 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             return;
         if (!writer.Drain(timeout))
             writer.SettleAll(timeout);
+    }
+
+    /// <summary>很大的紀錄只寫尾段檔的門檻（<see cref="EnableItemsTail"/>）；null（預設、中樞測試）＝每次存檔整檔寫</summary>
+    private ItemsTailOptions? itemsTail;
+
+    /// <summary>
+    /// 很大的對話紀錄不每次存檔整檔重寫（AppController 在主視窗第一次就緒之後打開）：前面沒變的項目留在 items.json 不動，
+    /// 之後的寫成尾段檔 items.json.tail，尾段寫多了、對話停下 10 分鐘才整檔寫一次併回去（ItemsJsonFile、ItemsJsonTail、ItemsTailRules）。
+    /// 中樞預設沒開：沒接上的宿主與測試照舊每次整檔寫
+    /// </summary>
+    internal void EnableItemsTail(ItemsTailOptions? options = null) => itemsTail = options ?? new ItemsTailOptions();
+
+    /// <summary>這個對話的增量存檔快取（沒有就建），帶上目前尾段檔的門檻</summary>
+    private ItemsSaveCache SaveCacheOf(ConversationState c)
+    {
+        var cache = c.SaveCache ??= new ItemsSaveCache();
+        cache.Layout.Tail = itemsTail;
+        return cache;
     }
 
     private ItemsFileWriter? itemsWriter;
@@ -3270,7 +3288,19 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 SaveConversationInBackground(c);
             // 停下一陣子的對話丟掉增量存檔的快取（下次存檔整份序列化一次再建）
             if (c.SaveCache is { } cache && ItemsSaveCache.ShouldDrop(c.Running, cache.LastUsed, now))
-                c.SaveCache = null;
+            {
+                // 還有尾段檔的先併回主檔（整檔寫一次；Take 會更新最後使用的時間，下一次到期、尾段沒了才丟快取）：
+                // 停下來的對話在磁碟上只剩一個 items.json
+                if (cache.Layout.HasTail && c.ItemsLoaded && !c.IsDraft && !c.IsReplica)
+                {
+                    cache.Layout.RequestFullWrite();
+                    SaveItemsInBackground(c);
+                }
+                else
+                {
+                    c.SaveCache = null;
+                }
+            }
             // 執行中與等背景工作的：更新 running.json 的快照（背景工作已經沒了的刪掉）
             RefreshRunMarker(c, now);
             // 有存活的背景工作（Claude run_in_background）不回收：背景工作撐不過程序重開；開著 Remote Control 的也不回收（隨時能從手機接手）

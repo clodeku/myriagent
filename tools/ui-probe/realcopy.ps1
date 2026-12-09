@@ -51,7 +51,7 @@ if ($Setup) {
     foreach ($dir in Get-ChildItem (Join-Path $src 'conversations') -Directory) {
         $dst = Join-Path $conv $dir.Name
         New-Item -ItemType Directory -Force $dst | Out-Null
-        foreach ($f in 'meta.json', 'items.json') {
+        foreach ($f in 'meta.json', 'items.json', 'items.json.tail') {
             $p = Join-Path $dir.FullName $f
             if (Test-Path $p) { Copy-Item $p $dst -Force; $bytes += (Get-Item $p).Length }
         }

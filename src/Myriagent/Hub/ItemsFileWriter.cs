@@ -41,6 +41,6 @@ internal sealed class ItemsFileWriter : BackgroundFileWriter
         else if (layout is not null)
             ItemsJsonFile.Write(path, snapshot, layout, createDirectory: false);
         else
-            JsonFile.Write(path, snapshot, createDirectory: false);
+            ItemsJsonFile.WriteFull(path, snapshot, createDirectory: false);
     }
 }

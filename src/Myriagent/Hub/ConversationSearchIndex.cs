@@ -151,14 +151,14 @@ internal sealed class ConversationSearchIndex
         (stamp, length) = (0, 0);
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists)
+            // 很大的紀錄另有尾段檔（ItemsJsonTail）：把它的大小與修改時間算進去
+            if (ItemsJsonTail.Stamp(path) is not var (itemsLength, itemsTicks))
             {
                 if (cache.TryRemove(conversationId, out _))
                     Volatile.Write(ref dirty, 1);
                 return Array.Empty<string>();
             }
-            (stamp, length) = (info.LastWriteTimeUtc.Ticks, info.Length);
+            (stamp, length) = (itemsTicks, itemsLength);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

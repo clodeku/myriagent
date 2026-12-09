@@ -169,11 +169,9 @@ internal sealed class LocalMediaResolver
         var path = Path.Combine(conversationDirectory, ItemsFileName);
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists)
+            // 很大的紀錄另有尾段檔（ItemsJsonTail）：鍵把它算進去、內容讀接起來的
+            if (ItemsJsonTail.Stamp(path) is not var (length, ticks))
                 return null;
-            var length = info.Length;
-            var ticks = info.LastWriteTimeUtc.Ticks;
             if (!indexes.TryGetValue(path, out var index) || !index.Matches(length, ticks))
                 index = LoadIndex(path, length, ticks);
 
@@ -227,7 +225,7 @@ internal sealed class LocalMediaResolver
     private static ItemsIndex ReadIndex(string path, long length, long lastWriteTicks)
     {
         List<IndexEntry>? entries;
-        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, ReadBufferBytes, FileOptions.SequentialScan))
+        using (var stream = ItemsJsonTail.OpenRead(path, ReadBufferBytes))
         using (var reader = new StreamReader(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true))
         using (var json = new JsonTextReader(reader))
             entries = IndexSerializer.Deserialize<List<IndexEntry>>(json);

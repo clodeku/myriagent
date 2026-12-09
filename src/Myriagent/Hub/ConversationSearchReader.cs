@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using Myriagent.Agents;
+using Myriagent.Core;
 using Newtonsoft.Json;
 using JsonSerializer = Newtonsoft.Json.JsonSerializer;
 
@@ -46,7 +47,8 @@ internal static class ConversationSearchReader
         try
         {
             // 中樞存檔是寫暫存檔再取代：讀的時候允許別人寫入與取代，不擋住存檔。自己有緩衝區，不要 FileStream 再緩衝一次
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
+            // 很大的紀錄另有尾段檔：讀接起來的內容（ItemsJsonTail）
+            using var stream = ItemsJsonTail.OpenRead(path, 1);
             try
             {
                 return ReadFast(stream);

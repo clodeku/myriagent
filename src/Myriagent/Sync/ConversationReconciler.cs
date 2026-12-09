@@ -213,6 +213,8 @@ internal static class ConversationReconciler
     private static byte[] ReadShared(string path)
     {
         using var stream = OpenShared(path);
+        if (stream.Length > Array.MaxLength)
+            throw new IOException($"{path} 太大（{stream.Length} 位元組）");
         var buffer = new byte[checked((int)stream.Length)];
         stream.ReadExactly(buffer);
         return buffer;
@@ -225,6 +227,9 @@ internal static class ConversationReconciler
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
-    private static FileStream OpenShared(string path)
-        => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
+    /// <summary>
+    /// 紀錄的內容：很大的對話有尾段檔時是主檔的前段接尾段（<see cref="ItemsJsonTail"/>）——只讀主檔會少掉上次整檔寫入之後的項目，
+    /// 發布過的就被當成刪掉了。接起來的內容和整檔寫一次逐位元組相同，所以尾段併回主檔之後摘要不變
+    /// </summary>
+    private static Stream OpenShared(string path) => ItemsJsonTail.OpenRead(path, 64 * 1024);
 }

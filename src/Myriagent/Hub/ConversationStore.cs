@@ -172,8 +172,56 @@ internal sealed class ConversationStore
     /// <summary>讀對話內容；失敗時 Status 告訴呼叫端不可以把空清單存回去（Corrupt 已備份原檔、Unreadable 原檔還在）</summary>
     public (List<AgentChatItem> Items, JsonReadStatus Status, string? BackupPath) TryLoadItems(string conversationId)
     {
-        var (status, items, backup) = JsonFile.TryRead<List<AgentChatItem>>(Path.Combine(GetConversationDirectory(conversationId), ItemsFileName));
+        var path = Path.Combine(GetConversationDirectory(conversationId), ItemsFileName);
+        if (TryLoadWithTail(path) is { } merged)
+            return merged;
+        var (status, items, backup) = JsonFile.TryRead<List<AgentChatItem>>(path);
         return (items ?? new List<AgentChatItem>(), status, backup);
+    }
+
+    private static readonly JsonSerializer ItemsSerializer = CreateItemsSerializer();
+
+    /// <summary>同 JsonConvert.DeserializeObject：陣列之後不能有多餘的內容</summary>
+    private static JsonSerializer CreateItemsSerializer()
+    {
+        var serializer = JsonSerializer.Create(JsonFile.Settings);
+        serializer.CheckAdditionalContent = true;
+        return serializer;
+    }
+
+    /// <summary>
+    /// 有尾段檔（<see cref="ItemsJsonTail"/>：很大的紀錄上次整檔寫入之後的內容）時讀主檔的前段接尾段。回 null＝照原本的讀法只讀主檔
+    /// （沒有尾段檔、尾段對不上主檔〔過時的〕、套用之後解析不了〔尾段檔改名留著〕）；尾段檔在卻讀不了回 Unreadable——
+    /// 不能退回只讀主檔：少掉的項目會被當成這個對話的內容存回去
+    /// </summary>
+    private static (List<AgentChatItem> Items, JsonReadStatus Status, string? BackupPath)? TryLoadWithTail(string path)
+    {
+        if (!ItemsJsonTail.Exists(path) || !File.Exists(path))
+            return null;
+        try
+        {
+            var (stream, tail) = ItemsJsonTail.Open(path, 1 << 20);
+            using (stream)
+            {
+                if (!tail)
+                    return null;
+                using var reader = new StreamReader(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true, 1 << 16, leaveOpen: true);
+                using var json = new JsonTextReader(reader);
+                if (ItemsSerializer.Deserialize<List<AgentChatItem>>(json) is { } items)
+                    return (items, JsonReadStatus.Ok, null);
+            }
+        }
+        catch (JsonException ex)
+        {
+            Log.Warn($"{path} 接上尾段檔之後內容損毀：{ex.Message}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"讀不到 {path} 或它的尾段檔：{ex.Message}");
+            return (new List<AgentChatItem>(), JsonReadStatus.Unreadable, null);
+        }
+        ItemsJsonTail.Quarantine(path);
+        return null;
     }
 
     /// <summary>
@@ -255,7 +303,7 @@ internal sealed class ConversationStore
     {
         if (RefusesReplica(conversationId, "寫 " + ItemsFileName))
             return;
-        JsonFile.Write(Path.Combine(GetConversationDirectory(conversationId), ItemsFileName), items ?? Array.Empty<AgentChatItem>());
+        ItemsJsonFile.WriteFull(Path.Combine(GetConversationDirectory(conversationId), ItemsFileName), items ?? Array.Empty<AgentChatItem>());
     }
 
     /// <summary>增量存 items.json（<paramref name="snapshot"/> 是 ItemsSaveCache 取的快照；輸出和整份序列化逐位元組相同，ItemsJsonFile）</summary>

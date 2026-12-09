@@ -155,6 +155,10 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         // 磁碟忙的時候一次落盤要好幾秒，不能讓 UI 執行緒等（2026-12-08）。結束 app 時照舊同步寫完
         Hub.EnableBackgroundSaves();
         Accounts.EnableBackgroundSaves();
+        // 很大的對話紀錄（4 MB 以上）不每次存檔整檔重寫，只寫變動的尾段（items.json.tail；AgentHub.EnableItemsTail）。
+        // 主視窗第一次就緒（換版的健康閘門過了）才開始：這一版要是被回滾，舊版不認得尾段檔、只讀得到主檔
+        if (Environment.GetEnvironmentVariable("MYRIAGENT_AGENT_NO_ITEMS_TAIL") != "1")
+            Hub.MainViewReady += () => Hub.EnableItemsTail();
         // 開分頁時很大的紀錄（4 MB 以上）在背景讀，讀好才顯示：上百 MB 的紀錄在 UI 執行緒讀一次要一兩秒（AgentHub.ItemsLoad.cs）
         Hub.EnableBackgroundLoads();
         // 回覆裡顯示的圖片與影片在對話資料夾留一份（attachments\.kept\）：原檔之後被刪或被覆寫，對話裡照樣看得到當時那一張

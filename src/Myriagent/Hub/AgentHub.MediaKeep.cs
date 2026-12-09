@@ -177,7 +177,7 @@ internal sealed partial class AgentHub
     {
         if (c.IsDraft || c.IsReplica || !c.ItemsLoaded || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c))
             return;
-        var cache = c.SaveCache ??= new ItemsSaveCache();
+        var cache = SaveCacheOf(c);
         var snapshot = cache.Take(c.Items);
         var path = store.GetItemsPath(c.Meta.Id);
         if (disposed || savingForExit || !ItemsWriter.Enqueue(c.Meta.Id, path, snapshot, cache.Layout))
