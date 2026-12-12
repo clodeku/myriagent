@@ -132,7 +132,8 @@ internal sealed partial class AgentHub
         if (item.Kind != AgentItemKind.Assistant || item.MediaPaths is not { Count: > 0 } media || item.Text is not { } text
             || !text.Contains("![", StringComparison.Ordinal))
             return item;
-        var inline = AgentMarkdownRenderer.LocalImagePaths(text, workingDirectory);
+        // 寫成圖片語法的影片（![說明](a.mp4)）在內文裡只是檔案連結，照樣留在訊息下方播放
+        var inline = AgentMarkdownRenderer.LocalImagePaths(text, workingDirectory).Where(AgentMarkdownRenderer.DrawsInline).ToList();
         if (inline.Count == 0 || !media.Any(p => inline.Contains(p, StringComparer.OrdinalIgnoreCase)))
             return item;
         var shown = ChatItemCopyRules.Copy(item);

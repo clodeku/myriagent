@@ -287,6 +287,39 @@ public class AgentMarkdownRendererTests
         images.Should().Equal(@"C:\out\home.png");
     }
 
+    /// <summary>
+    /// 2026-12-12 使用者回報對話框播不了影片：代理把影片寫成圖片語法（![說明](C:\out\a.mp4)），以前畫成 &lt;img&gt;、只剩破圖，
+    /// 中樞又以為內文已經畫出來、把訊息下方的播放器拿掉。不是能直接顯示的圖片（影片、PDF、SVG）改成檔案連結、不登記成圖片
+    /// </summary>
+    [Fact]
+    public void 圖片語法引用的影片與文件_不畫成img_改成檔案連結()
+    {
+        var images = new List<string>();
+        var html = AgentMarkdownRenderer.ToHtml(
+            @"成片：![成片示範](C:/out/成片 LOGO.mp4) ![](C:\out\b.webm) ![報告](C:\out\r.pdf) ![向量](C:\out\v.svg) 截圖：![圖](C:\out\a.png)".Replace("C:/out/成片 LOGO.mp4", "<C:/out/成片 LOGO.mp4>"),
+            images);
+
+        images.Should().Equal(@"C:\out\a.png");
+        html.Should().Contain("<a href=\"https://myriagent.local/open?path=" + Uri.EscapeDataString(@"C:\out\成片 LOGO.mp4") + "\">成片示範</a>");
+        html.Should().Contain("<a href=\"https://myriagent.local/open?path=C%3A%5Cout%5Cb.webm\">b.webm</a>", "沒有說明就寫檔名");
+        html.Should().Contain("<a href=\"https://myriagent.local/open?path=C%3A%5Cout%5Cr.pdf\">報告</a>");
+        html.Should().Contain("<a href=\"https://myriagent.local/open?path=C%3A%5Cout%5Cv.svg\">向量</a>");
+        html.Should().Contain("<img src=\"https://myriagent.local/media?path=C%3A%5Cout%5Ca.png\" alt=\"圖\" />");
+        System.Text.RegularExpressions.Regex.Matches(html, "<img ").Count.Should().Be(1);
+
+        // 指定網址實作：連結用它的；沒有網址可給（別台電腦的對話）照原文顯示說明或檔名
+        AgentMarkdownRenderer.ToHtml(@"![成片](C:\out\a.mp4)", null, null, new ServerUrls())
+            .Should().Be("<p><a href=\"/f/C%3A%5Cout%5Ca.mp4\">成片</a></p>\n");
+        AgentMarkdownRenderer.ToHtml(@"![成片](C:\out\a.mp4) ![](C:\out\b.mp4)", null, null, new NoLinkUrls())
+            .Should().Be("<p>成片 b.mp4</p>\n");
+
+        // 中樞靠這兩個決定哪些媒體已經畫在內文裡：影片照樣列在圖片語法引用的檔裡（要記進媒體），但不算畫在內文
+        AgentMarkdownRenderer.LocalImagePaths(@"![成片](C:\out\a.mp4) ![圖](C:\out\a.png)", null).Should().Equal(@"C:\out\a.mp4", @"C:\out\a.png");
+        AgentMarkdownRenderer.DrawsInline(@"C:\out\a.mp4").Should().BeFalse();
+        AgentMarkdownRenderer.DrawsInline(@"C:\out\a.PNG").Should().BeTrue();
+        AgentMarkdownRenderer.DrawsInline(@"C:\out\a.gif").Should().BeTrue();
+    }
+
     [Fact]
     public void 指定網址實作時_文字裡的路徑也用它()
         => AgentMarkdownRenderer.ToHtml(@"見 C:\out\a.png 與 `C:\out\b.txt`", null, null, new ServerUrls())

@@ -249,6 +249,29 @@ public sealed class AgentHubMediaKeepTests
     }
 
     [Fact]
+    public void 回覆把影片寫成Markdown圖片語法_內文是檔案連結_影片照樣在訊息下方播放()
+    {
+        // 2026-12-12 使用者回報對話框播不了影片：代理寫 ![成片示範](C:/…/成片.mp4)，內文畫成 <img>（破圖），
+        // 影片雖然記進了媒體，這台渲染時卻被當成「內文已經畫出來」拿掉，訊息下方也沒有播放器
+        using var h = new HubHarness();
+        var video = WritePng(h, @"out\成片 LOGO.mp4");
+        var shot = WritePng(h, @"out\shot.png");
+        var (id, s) = h.StartConversation(h.Main, h.Claude);
+
+        h.Raise(s, new AgentTextCompletedEvent("m:1",
+            $"現在直接放 MP4 影片。\n\n![成片示範](<{video.Replace('\\', '/')}>)\n\n截圖 ![畫面](<{shot.Replace('\\', '/')}>)"));
+
+        var item = Item(h, id, i => i.Kind == AgentItemKind.Assistant);
+        item.MediaPaths.Should().BeEquivalentTo(new[] { video, shot });
+        var local = h.OnUi(() => h.Hub.RenderItemForTests(id, item.Id));
+        ((JArray)local["media"]!).Select(m => m.Value<string>("path")).Should().Equal(new[] { video }, "影片在訊息下方播放；圖片已經畫在內文裡、不重複");
+        var html = local.Value<string>("html")!;
+        html.Should().Contain("/open?path=" + Uri.EscapeDataString(video)).And.Contain(">成片示範</a>");
+        html.Should().Contain("<img src=\"https://myriagent.local/media?path=" + Uri.EscapeDataString(shot));
+        System.Text.RegularExpressions.Regex.Matches(html, "<img ").Count.Should().Be(1, "影片不畫成 img");
+    }
+
+    [Fact]
     public void 修正之前的回覆_載入紀錄時_留了副本的Markdown圖片補進媒體_沒留的不補_只看一次()
     {
         var id = Guid.NewGuid().ToString("N");

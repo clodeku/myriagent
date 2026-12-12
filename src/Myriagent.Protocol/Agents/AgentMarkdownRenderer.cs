@@ -100,6 +100,20 @@ internal static partial class AgentMarkdownRenderer
                     link.Url = "#";
                     continue;
                 }
+                if (!DrawsInline(localPath))
+                {
+                    // 圖片語法引用的不是能直接顯示的圖片（代理常把影片寫成 ![說明](C:\out\a.mp4)，也有 PDF、SVG）：<img> 畫不出來、只剩破圖
+                    // （2026-12-12 使用者回報對話框播不了影片），改成檔案連結；影片另由中樞記進媒體、接在訊息下方播放（AddInlineMedia）
+                    link.IsImage = false;
+                    if (link.FirstChild == null)
+                        link.AppendChild(new LiteralInline(Path.GetFileName(localPath)));
+                    var href = LinkUrl(localPath, urls);
+                    if (href == "#")
+                        Unwrap(link);
+                    else
+                        link.Url = href;
+                    continue;
+                }
                 var src = ImageUrl(localPath, urls);
                 if (src == "#")
                 {
@@ -134,7 +148,7 @@ internal static partial class AgentMarkdownRenderer
     }
 
     /// <summary>
-    /// Markdown 圖片語法（<c>![說明](路徑)</c>）引用的本機圖片路徑，解析方式同 <see cref="ToHtml(string?, ICollection{string}?, string?, IMediaUrlBuilder?)"/>
+    /// Markdown 圖片語法（<c>![說明](路徑)</c>）引用的本機檔路徑（圖片，也含寫成圖片語法的影片等：畫不畫在內文裡看 <see cref="DrawsInline"/>），解析方式同 <see cref="ToHtml(string?, ICollection{string}?, string?, IMediaUrlBuilder?)"/>
     /// （相對路徑以 <paramref name="baseDirectory"/> 解析；網址的不算）。不看檔案在不在、不重複、依出現順序；
     /// 文字裡沒有圖片語法時不解析、回空清單。巢狀過深解析不了的也回空清單
     /// </summary>
@@ -167,6 +181,12 @@ internal static partial class AgentMarkdownRenderer
 
         return result;
     }
+
+    /// <summary>
+    /// 圖片語法引用的本機檔會不會由 Markdown 畫在內文裡（<c>&lt;img&gt;</c>）：只有能直接顯示的圖片；
+    /// 影片、PDF、SVG 等在內文裡是檔案連結（影片由中樞接在訊息下方播放）。中樞靠它決定哪些媒體已經畫在內文裡、不必在下方重複
+    /// </summary>
+    public static bool DrawsInline(string path) => AgentAttachmentRules.IsDisplayableImage(path);
 
     /// <summary>純文字轉 HTML（使用者訊息：保留換行、不解讀 Markdown）</summary>
     public static string PlainToHtml(string? text)
