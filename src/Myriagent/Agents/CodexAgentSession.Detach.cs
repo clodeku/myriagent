@@ -34,6 +34,8 @@ internal sealed partial class CodexAgentSession
 
         public string? ThreadId { get; set; }
 
+        public CodexRuntimeSnapshot? Runtime { get; set; }
+
         public string? RolloutPath { get; set; }
 
         /// <summary>程序啟動時的設定組合（Signature）：之後的送出拿它和新的設定比，不同才重開</summary>
@@ -310,6 +312,7 @@ internal sealed partial class CodexAgentSession
             Version = quiescent ? DetachState.IdleVersion : DetachState.TurnVersion,
             Process = released,
             ThreadId = threadId,
+            Runtime = runtime,
             RolloutPath = rolloutPath,
             Signature = processSignature,
             CliVersion = processCli?.Version,
@@ -499,6 +502,7 @@ internal sealed partial class CodexAgentSession
             checkpoint = fromCheckpoint ? new Checkpoint(state.ReplayOut!.Value, state.Parser!) : null;
             replay = replaying;
             threadId = state.ThreadId;
+            runtime = state.Runtime;
             turnId = null;
             sandboxReady = state.SandboxReady;
             sharedLaunch = shared;

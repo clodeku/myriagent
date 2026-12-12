@@ -72,6 +72,7 @@ internal static class ChatItemCopyRules
             OutputStyle = meta.OutputStyle,
             CodexServiceTier = meta.CodexServiceTier,
             CodexMode = meta.CodexMode,
+            CodexSummary = meta.CodexSummary,
             CodexSkills = meta.CodexSkills?.ToList(),
             ResumeAt = meta.ResumeAt,
             QuotaWait = meta.QuotaWait,

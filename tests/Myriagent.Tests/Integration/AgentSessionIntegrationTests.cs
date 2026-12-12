@@ -116,6 +116,29 @@ public sealed class AgentSessionIntegrationTests : IDisposable
         => string.Join("\n", events.OfType<AgentTextCompletedEvent>().Select(t => t.Text));
 
     [EnvFact("MYRIAGENT_IT", Reason)]
+    public async Task Codex_持續執行與推理摘要_使用主對話的實際回報()
+    {
+        var settings = Settings(AgentProvider.Codex, null, false, "gpt-6.3-astra") with
+        {
+            Effort = "persistent", CodexSummary = "concise",
+        };
+        using var session = new CodexAgentSession();
+        var events = await RunTurnAsync(session, new AgentTurnInput("這是短測試。只回覆 OK，不用工具，不要另開任務。", []), settings);
+        events.OfType<AgentTurnCompletedEvent>().Last().Outcome.Should().Be(AgentTurnOutcome.Completed);
+        var report = session.CodexRuntime!.Data;
+        report.Value<string>("model").Should().Be(settings.Model);
+        report.Value<string>("effort").Should().Be("persistent");
+        report.Value<string>("summary").Should().Be("concise");
+        report.Value<string>("sandbox").Should().NotBeNullOrEmpty();
+        var thread = events.OfType<AgentSessionStartedEvent>().Last().SessionId;
+        var next = await RunTurnAsync(session, new AgentTurnInput("只回覆 OK，不用工具。", []),
+            settings with { SessionId = thread, SessionStarted = true, Effort = null, CodexSummary = "none" });
+        next.OfType<AgentTurnCompletedEvent>().Last().Outcome.Should().Be(AgentTurnOutcome.Completed);
+        session.CodexRuntime!.Data.Value<string>("effort").Should().NotBeNullOrEmpty().And.NotBe("persistent");
+        session.CodexRuntime!.Data.Value<string>("summary").Should().Be("none");
+    }
+
+    [EnvFact("MYRIAGENT_IT", Reason)]
     public async Task Codex_原生規劃確認後執行_回報整輪差異()
     {
         var settings = Settings(AgentProvider.Codex, null, false, CodexModel, AgentPermissionMode.FullAccess) with { CodexMode = "plan" };

@@ -49,12 +49,19 @@ internal static class CodexControlRules
                 ["scope"] = s["scope"], ["enabled"] = s.Value<bool?>("enabled") ?? false,
             }));
 
-    public static JArray SpeedTiers(JObject? response, string? model)
+    public static bool IsSummary(string? value) => value is "auto" or "concise" or "detailed" or "none";
+
+    public static JObject? ModelRow(JObject? response, string? model)
     {
         var rows = (response?["data"] as JArray ?? []).OfType<JObject>().ToList();
         var chosen = CodexAgentSession.NormalizeModel(model);
-        var row = chosen == null ? rows.FirstOrDefault(m => m.Value<bool?>("isDefault") == true)
+        return chosen == null ? rows.FirstOrDefault(m => m.Value<bool?>("isDefault") == true)
             : rows.FirstOrDefault(m => m.Value<string>("model") == chosen || m.Value<string>("id") == chosen);
+    }
+
+    public static JArray SpeedTiers(JObject? response, string? model)
+    {
+        var row = ModelRow(response, model);
         // 只使用 CLI 回報的 id；0.164.0 的 Fast 是 priority，不能照顯示名稱送 fast。
         return new JArray((row?["serviceTiers"] as JArray ?? []).OfType<JObject>()
             .Where(t => !string.IsNullOrWhiteSpace(t.Value<string>("id")))

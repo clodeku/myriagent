@@ -28,6 +28,7 @@ internal sealed partial class AgentHub
             case AgentSessionStartedEvent started:
                 // CLI 啟動成功：要先回答的使用條款已經回答了（AgentHub.ClaudeTerms.cs）
                 ForgetClaudeTerms(c);
+                if (c.Meta.Provider == AgentProvider.Codex) MarkHeaderDirty(c);
                 if (!string.IsNullOrWhiteSpace(started.SessionId))
                 {
                     bool changed = c.Meta.SessionId != started.SessionId || !c.Meta.SessionStarted || c.Meta.SessionAccountId != c.Meta.AccountId;
@@ -402,6 +403,9 @@ internal sealed partial class AgentHub
                 OnClaudeCustomizations(c, customizations);
                 break;
 
+            case AgentCodexRuntimeChangedEvent:
+                MarkHeaderDirty(c);
+                break;
             case AgentCodexGoalEvent codexGoal:
                 c.CodexGoal = codexGoal.Goal?.DeepClone() as JObject;
                 MarkHeaderDirty(c);
@@ -452,6 +456,7 @@ internal sealed partial class AgentHub
             case AgentProcessExitedEvent exited:
                 // 程序結束：下一則訊息會自動重開並續接；執行中結束已由 TurnCompleted 回報。那個實例的等待卡片作廢（AgentHub.Restart.cs）
                 OnProcessExited(c, exited);
+                if (c.Meta.Provider == AgentProvider.Codex) MarkHeaderDirty(c);
                 ForgetGoal(c);
                 break;
 

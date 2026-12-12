@@ -139,6 +139,7 @@ internal sealed partial class AgentHub
         c.Meta.CodexSkills = null;
         c.Meta.CodexServiceTier = null;
         c.Meta.CodexMode = null;
+        c.Meta.CodexSummary = null;
         c.CodexGoal = null;
         if (provider != c.Meta.Provider)
             ApplyDraftProvider(c, provider);

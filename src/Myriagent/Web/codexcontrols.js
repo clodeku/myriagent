@@ -1,8 +1,9 @@
 import { h } from './util.js';
-import { post, onHostMessage } from './store.js';
+import { post, onHostMessage, accountOf, EFFORT_LABEL, EFFORT_DESC } from './store.js';
 import { openMenu, openDialog, toast, spinner } from './ui.js';
 import { goalSummary, speedOptions, reviewCommand } from './codexrules.js';
 
+const summaries = { auto: '自動', concise: '簡潔', detailed: '詳細', none: '關閉' };
 const pending = new Map();
 let serial = 0;
 let opened = null;
@@ -39,6 +40,9 @@ function sendOperation(composer, text) {
 export function openCodexMenu(composer, anchor) {
   const cx = composer.header.codex || {};
   openMenu(anchor, [
+    { label: '實際執行狀態…', desc: '查看 CLI 回報的模型、權限與指示來源', onSelect: () => openCodexPanel(composer, 'runtime') },
+    { label: '推理摘要…', desc: summaries[cx.summary] || '沿用 CLI 設定', onSelect: () => openCodexPanel(composer, 'summary') },
+    { type: 'sep' },
     { label: '規劃模式…', desc: cx.mode === 'plan' ? '目前先規劃，確認後再執行' : '一般執行', disabled: composer.runningNow(), onSelect: () => openCodexPanel(composer, 'mode') },
     { label: '開始執行計畫', disabled: composer.runningNow() || cx.mode !== 'plan' || !cx.hasPlan,
       onSelect: async () => {
@@ -68,7 +72,7 @@ export function refreshCodexPanel(composer) {
 }
 
 export function openCodexPanel(composer, section) {
-  const names = { goal: '持續目標', skills: '指定技能', speed: '速度模式', mode: '規劃模式' };
+  const names = { runtime: '實際執行狀態', summary: '推理摘要', goal: '持續目標', skills: '指定技能', speed: '速度模式', mode: '規劃模式' };
   const content = h('div', { class: 'codex-content' }, spinner(), h('span', { text: '讀取 Codex 狀態…' }));
   const error = h('p', { class: 'codex-error', role: 'alert', hidden: true });
   const body = h('div', { class: 'codex-panel' }, content, error);
@@ -86,6 +90,61 @@ export function openCodexPanel(composer, section) {
     try { const result = await request(composer, action, args); toast('已更新 Codex 設定'); return result; }
     catch (ex) { error.textContent = ex.message; error.hidden = false; return null; }
     finally { button.disabled = false; refresh(composer.header); }
+  }
+  if (section === 'runtime') {
+    let revision = 0;
+    let version;
+    let last;
+    let label;
+    async function read() {
+      const ticket = ++revision;
+      version = composer.header.codex?.runtimeVersion;
+      last = null;
+      reload.disabled = true;
+      error.hidden = true;
+      content.replaceChildren(spinner());
+      try {
+        const result = await request(composer, 'runtime');
+        if (closed || ticket !== revision) return;
+        last = result;
+        render();
+      } catch (ex) {
+        if (closed || ticket !== revision) return;
+        content.replaceChildren();
+        error.textContent = ex.message;
+        error.hidden = false;
+      } finally { if (ticket === revision) reload.disabled = false; }
+    }
+    function render() {
+      label = composer.runningNow() ? '執行中' : '閒置';
+      renderRuntime(content, composer.header, last.state, label);
+    }
+    refresh = hd => {
+      if (!hd.codex || hd.provider !== 'Codex' || composer.isReplica()) { d.close(); return; }
+      if (version !== hd.codex.runtimeVersion) read();
+      else if (last && label !== (composer.runningNow() ? '執行中' : '閒置')) render();
+    };
+    reload.addEventListener('click', read);
+    read();
+    return;
+  }
+  if (section === 'summary') {
+    reload.hidden = true;
+    const select = h('select', { class: 'input', 'aria-label': '推理摘要' });
+    const current = composer.header.codex?.summary;
+    if (!current) select.append(h('option', { value: '', text: '沿用 CLI 設定', disabled: true }));
+    for (const [value, text] of Object.entries(summaries)) select.append(h('option', { value, text }));
+    select.value = current || '';
+    const apply = h('button', { type: 'button', class: 'btn primary', text: '套用摘要', disabled: !select.value });
+    select.addEventListener('change', () => { apply.disabled = !select.value; });
+    apply.addEventListener('click', async () => {
+      const result = await act(apply, 'summary', { summary: select.value });
+      if (result && !closed) d.close();
+    });
+    content.replaceChildren(h('label', { class: 'codex-field' }, h('span', { text: '推理摘要' }), select),
+      h('p', { class: 'codex-note', text: '從下一輪起生效。控制模型提供的摘要詳略，不會改變推理強度或最終回答。實際支援依模型而定。' }),
+      h('div', { class: 'codex-actions' }, apply));
+    return;
   }
   async function load() {
     reload.disabled = true;
@@ -111,6 +170,8 @@ export function openCodexPanel(composer, section) {
           h('div', { class: 'codex-actions' }, apply));
       }
       if (section === 'goal') {
+        if (composer.currentEffort().value === 'persistent')
+          content.append(h('p', { class: 'codex-note', text: '已選 ∞ 持續執行，可直接送出長任務。下方目標另有自動續跑與預算設定，暫停目標不會更改推理強度。' }));
         if (data.goalError) throw new Error(data.goalError);
         const goal = Object.hasOwn(data, 'goal') ? data.goal : (composer.header.codex || {}).goal;
         const objective = h('textarea', { class: 'input codex-objective', rows: 4, maxLength: 4000, placeholder: '例如：完成訂單匯出功能，並讓建置與測試通過' });
@@ -211,6 +272,38 @@ export function openCodexPanel(composer, section) {
   }
   reload.addEventListener('click', load);
   load();
+}
+
+function renderRuntime(content, hd, state, label) {
+  const note = text => h('p', { class: 'codex-note', text });
+  content.replaceChildren();
+  if (!state) {
+    content.append(h('strong', { text: '尚無執行狀態' }),
+      note('這個對話尚未連上 Codex 程序。送出訊息後會自動更新，開啟面板不會啟動或續接任務。'));
+    return;
+  }
+  const route = state.reroute;
+  const grid = h('dl', { class: 'codex-runtime' });
+  const row = (name, value) => grid.append(h('dt', { text: name }), h('dd', { text: value || '未回報' }));
+  const show = (labels, value) => Object.hasOwn(labels, value) ? labels[value] : value;
+  const account = accountOf(hd.accountId);
+  const model = route?.to || state.model;
+  content.append(h('div', { class: 'codex-runtime-title' }, h('strong', { text: model || 'Codex' }), h('span', { text: label })));
+  if (route) content.append(note((hd.running ? '本輪' : '上一輪') + '模型重新導向　' + (route.from || state.model || '未知') + ' → ' + route.to + (route.reason ? '（' + route.reason + '）' : '')));
+  if (account) row('帳戶', account.label);
+  row('模型提供者', state.modelProvider);
+  row('推理強度', show(EFFORT_LABEL, state.effort));
+  row('推理摘要', show(summaries, state.summary));
+  row('速度模式', show({ priority: 'Fast', default: '標準' }, state.serviceTier));
+  row('工作方式', show({ plan: '先規劃', default: '一般執行' }, state.mode));
+  row('核准時機', show({ 'on-request': '代理提出要求時', 'on-failure': '執行失敗時', untrusted: '未信任的操作', never: '不要求核准', custom: '自訂規則' }, state.approvalPolicy));
+  row('核准者', show({ user: '使用者', auto_review: '自動審查', guardian_subagent: '審查子代理' }, state.approvalsReviewer));
+  row('沙箱', show({ readOnly: '唯讀', workspaceWrite: '工作區可寫入', dangerFullAccess: '完整存取', externalSandbox: '外部沙箱' }, state.sandbox));
+  row('工作目錄', state.cwd);
+  row('已載入的指示', state.instructionSources?.join('\n') || (state.instructionSources ? '無' : null));
+  content.append(grid);
+  if (state.effort === 'persistent') content.append(note('∞ 持續執行　' + EFFORT_DESC.persistent + '。'));
+  content.append(note('顯示目前程序最近一次確認的設定。選單變更可能在下一輪才生效。'));
 }
 
 function openReview(composer) {

@@ -147,7 +147,7 @@ internal sealed partial class CodexAgentSession
             if (action != "goalPause")
             {
                 if (IsRunning) throw new InvalidOperationException("請先停止這一輪，再設定或繼續持續目標");
-                await ValidateTierAsync(current, settings);
+                await ValidateOptionsAsync(current, settings);
                 // 先暫停原有目標再載入，讓權限、資料夾與模型全部套用後才開始自動執行。
                 var previous = await ControlRequestAsync(current, "thread/goal/get", new JObject { ["threadId"] = thread });
                 if (previous["goal"] is JObject)
@@ -174,7 +174,7 @@ internal sealed partial class CodexAgentSession
 
     private async Task ApplyControlSettingsAsync(AgentProcess current, string thread, AgentSessionSettings settings, CodexPolicy policy)
     {
-        await ValidateTierAsync(current, settings);
+        await ValidateOptionsAsync(current, settings);
         var p = new JObject
         {
             ["threadId"] = thread, ["cwd"] = settings.WorkingDirectory,
@@ -184,14 +184,14 @@ internal sealed partial class CodexAgentSession
         if (NormalizeModel(settings.Model) is { } model) p["model"] = model;
         if (!string.IsNullOrEmpty(settings.Effort) && settings.Effort != "default") p["effort"] = settings.Effort;
         if (settings.CodexServiceTier != null) p["serviceTier"] = settings.CodexServiceTier;
-        await ApplyModeAsync(current, p, settings);
+        await ApplyReasoningAsync(current, p, settings);
         await ControlRequestAsync(current, "thread/settings/update", p);
     }
 
     private async Task ApplySelectedSkillsAsync(AgentProcess current, JObject turn, AgentSessionSettings settings)
     {
-        await ValidateTierAsync(current, settings);
-        await ApplyModeAsync(current, turn, settings);
+        await ValidateOptionsAsync(current, settings);
+        await ApplyReasoningAsync(current, turn, settings);
         if (settings.CodexServiceTier != null)
         {
             turn["serviceTier"] = settings.CodexServiceTier;
@@ -206,10 +206,20 @@ internal sealed partial class CodexAgentSession
         }
     }
 
-    private async Task ValidateTierAsync(AgentProcess current, AgentSessionSettings settings)
+    private async Task ValidateOptionsAsync(AgentProcess current, AgentSessionSettings settings)
     {
-        if (settings.CodexServiceTier is not (null or "default") && !CodexControlRules.AllowsTier(
-            CodexControlRules.SpeedTiers(await ModelsForControlsAsync(current), settings.Model), settings.CodexServiceTier))
+        if (settings.Effort != "persistent" && settings.CodexServiceTier is (null or "default")) return;
+        // 換帳戶、模型或 CLI 後以這個程序自己的目錄為準。選預設時優先採用已開啟對話實際使用的模型。
+        var models = await ModelsForControlsAsync(current);
+        var model = NormalizeModel(settings.Model) ?? CodexRuntime?.Data.Value<string>("model");
+        if (settings.Effort == "persistent")
+        {
+            var row = CodexControlRules.ModelRow(models, model);
+            if (row == null || row.Value<bool?>("hidden") == true || row["supportedReasoningEfforts"] is not JArray efforts
+                || !efforts.OfType<JObject>().Any(e => e.Value<string>("reasoningEffort") == "persistent"))
+                throw new InvalidOperationException("目前帳戶的模型未提供持續執行，請在推理強度選單改回預設或選擇其他模型");
+        }
+        if (!CodexControlRules.AllowsTier(CodexControlRules.SpeedTiers(models, model), settings.CodexServiceTier))
             throw new InvalidOperationException("目前模型不支援已選的速度模式，請在 Codex 工具改回標準或重新選擇");
     }
 
@@ -221,8 +231,21 @@ internal sealed partial class CodexAgentSession
             throw new InvalidOperationException("這個 Codex CLI 沒有回報所選模式，請更新 CLI 或改回一般執行");
     }
 
-    private async Task ApplyModeAsync(AgentProcess current, JObject target, AgentSessionSettings settings)
+    private async Task ApplyReasoningAsync(AgentProcess current, JObject target, AgentSessionSettings settings)
     {
+        if (CodexControlRules.IsSummary(settings.CodexSummary))
+            target["summary"] = settings.CodexSummary;
+        // turn/start 省略 effort 可能沿用前一輪的持續執行；切回預設時要明確送出一般強度。
+        var effort = settings.Effort;
+        if (effort is (null or "default") && CodexRuntime?.Data.Value<string>("effort") == "persistent")
+        {
+            var chosen = NormalizeModel(settings.Model) ?? CodexRuntime?.Data.Value<string>("model");
+            effort = settings.CodexConfiguredEffort
+                ?? CodexControlRules.ModelRow(await ModelsForControlsAsync(current), chosen)?.Value<string>("defaultReasoningEffort");
+            if (string.IsNullOrEmpty(effort))
+                throw new InvalidOperationException("無法確認預設推理強度，請選擇要使用的強度");
+            target["effort"] = effort;
+        }
         if (settings.CodexMode == null) return;
         await ValidateModeAsync(current, settings.CodexMode);
         string? model;
@@ -230,7 +253,7 @@ internal sealed partial class CodexAgentSession
         if (string.IsNullOrWhiteSpace(model))
             model = (await ModelsForControlsAsync(current))["data"]?.OfType<JObject>().FirstOrDefault(m => m.Value<bool?>("isDefault") == true)?.Value<string>("model");
         if (string.IsNullOrWhiteSpace(model)) throw new InvalidOperationException("無法確認規劃模式使用的模型，請先選擇模型");
-        target["collaborationMode"] = CodexControlRules.CollaborationMode(settings.CodexMode, model, settings.Effort);
+        target["collaborationMode"] = CodexControlRules.CollaborationMode(settings.CodexMode, model, effort);
     }
 
     public async Task<AgentMcpStatusResult> GetMcpStatusAsync(AgentSessionSettings settings)

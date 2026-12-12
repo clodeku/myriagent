@@ -9,6 +9,9 @@ namespace Myriagent.Agents;
 /// </summary>
 internal abstract record AgentEvent;
 
+/// <summary>本機面板重新讀取狀態，路徑與權限細節不經事件廣播。</summary>
+internal sealed record AgentCodexRuntimeChangedEvent : AgentEvent;
+
 /// <summary>Codex 持久目標的完整狀態；null＝已清除。</summary>
 internal sealed record AgentCodexGoalEvent(JObject? Goal) : AgentEvent;
 

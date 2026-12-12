@@ -722,6 +722,7 @@ internal sealed partial class CodexAgentSession : IAgentSession
     private void ResetProcessStateLocked()
     {
         checkpoint = null;
+        runtime = null;
         replay = null;
         pendingRequests.Clear();
         requestKeys.Clear();
@@ -898,6 +899,7 @@ internal sealed partial class CodexAgentSession : IAgentSession
             if (!ReferenceEquals(process, source))
                 return;
             threadId = thread;
+            runtime = CodexRuntimeSnapshot.FromThread(response);
             rolloutPath = path;
             if (path != null)
                 lastRollout = (thread, path);
@@ -1059,6 +1061,9 @@ internal sealed partial class CodexAgentSession : IAgentSession
             PublishSafePoint();
             return;
         }
+
+        if (result.Notification is { } notice)
+            ObserveRuntime(source, notice.Method, notice.Params);
 
         if (result.StartedTurnId != null)
         {

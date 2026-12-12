@@ -899,7 +899,8 @@ internal sealed partial class AgentHub
             ["defaultEffort"] = DefaultEffortFor(c, models),
             ["permission"] = AgentPermissionModes.Normalize(c.Meta.Provider, c.Meta.PermissionMode).ToString(),
             ["permissionModes"] = RenderPermissionModes(c.Meta.Provider),
-            ["models"] = RenderModelList(EnsureDefaultModel(models).ToList(), DefaultModelLabel(c.Meta.Provider, models,
+            ["models"] = RenderModelList(EnsureDefaultModel(models,
+                c.Meta.Provider == AgentProvider.Codex && !c.IsReplica && account != null ? CodexConfigured(account).Model : null).ToList(), DefaultModelLabel(c.Meta.Provider, models,
                 c.IsReplica ? null : accounts.Find(c.Meta.AccountId), c.IsReplica)),
             ["commands"] = new JArray(commands.Select(x => new JObject
             {
@@ -1039,10 +1040,15 @@ internal sealed partial class AgentHub
             DefaultModels(provider))).ToList();
 
     /// <summary>模型清單最前面一定有「預設」</summary>
-    private static IEnumerable<AgentModelOption> EnsureDefaultModel(IReadOnlyList<AgentModelOption> models)
+    private static IEnumerable<AgentModelOption> EnsureDefaultModel(IReadOnlyList<AgentModelOption> models, string? configured = null)
     {
         if (!models.Any(m => m.Value.Equals("default", StringComparison.OrdinalIgnoreCase)))
-            yield return new AgentModelOption("default", "預設", "帳戶預設模型", models.FirstOrDefault()?.Efforts ?? Array.Empty<string>(), models.FirstOrDefault()?.DefaultEffort);
+        {
+            // 帳戶指定的模型可能和目錄首列不同，不能把首列的持續執行選項套給其他模型。
+            var selected = string.IsNullOrWhiteSpace(configured) ? models.FirstOrDefault()
+                : models.FirstOrDefault(m => m.Value.Equals(configured, StringComparison.OrdinalIgnoreCase));
+            yield return new AgentModelOption("default", "預設", "帳戶預設模型", selected?.Efforts ?? Array.Empty<string>(), selected?.DefaultEffort);
+        }
         foreach (var m in models)
             yield return m;
     }

@@ -6,7 +6,7 @@ import { post, postWithFiles, state, accountOf, EFFORT_LABEL, EFFORT_DESC, permi
 import { modelText, effortText } from './settingsrules.js';
 import { openMenu, openDialog, confirmDialog, toast, spinner, hasLayer } from './ui.js';
 import { codexShown } from './codexrules.js';
-import { openCodexMenu, refreshCodexPanel } from './codexcontrols.js';
+import { openCodexMenu, openCodexPanel, refreshCodexPanel } from './codexcontrols.js';
 import { attachmentTile, planRow } from './items.js';
 import { uploadFile } from './hubapi.js';
 import {
@@ -1050,8 +1050,8 @@ export class Composer {
     const ef = this.currentEffort();
     const label = effortText(ef.value, ef.defaultEffort, EFFORT_LABEL, ef.supported);
     this.effortBtn.querySelector('.pick-label').textContent = label;
-    this.effortBtn.classList.toggle('ultra', ef.value === 'ultracode'); // Ultracode：按鈕也標成帳戶色（fx.css 的 .pick.ultra）
-    this.effortBtn.title = '推理強度：' + label + (ef.supported ? '' : '，目前的模型不支援這個強度，可改回預設');
+    this.effortBtn.classList.toggle('ultra', ef.value === 'ultracode' || ef.value === 'persistent'); // Ultracode：按鈕也標成帳戶色（fx.css 的 .pick.ultra）
+    this.effortBtn.title = '推理強度：' + label + (ef.value === 'persistent' ? '，' + EFFORT_DESC.persistent : '') + (ef.supported ? '' : '，目前的模型不支援這個強度，可改回預設');
     // 模型不支援推理強度就不顯示；但目前帶著一個不支援的值時要留著，才看得到、也改得回預設
     this.effortBtn.hidden = !ef.efforts.length && ef.supported;
 
@@ -1244,6 +1244,8 @@ export class Composer {
     const items = models.map((m) => ({ label: modelText(m), desc: m.description, checked: m.value === cur, onSelect: () => this.setOption('model', m.value) }));
     if (!models.some((m) => m.value === 'default')) items.unshift({ label: '預設', desc: '帳戶預設模型', checked: cur === 'default', onSelect: () => this.setOption('model', 'default') });
     if (cur !== 'default' && !models.some((m) => m.value === cur)) items.push({ label: cur, desc: '目前使用中', checked: true, onSelect: () => {} });
+    if (codexShown(hd, { isHub, isReplica: this.isReplica() }))
+      items.push({ type: 'sep' }, { label: '實際執行狀態…', onSelect: () => openCodexPanel(this, 'runtime') });
     // Claude 的主代理與輸出風格：選了預設以外的值才有自己的晶片，平常從這裡進入
     const extra = claudeMenuEntries(hd, { isHub, isReplica: this.isReplica() });
     if (extra.length) {
@@ -1262,7 +1264,7 @@ export class Composer {
     const ef = this.currentEffort();
     const items = [{ label: effortText('default', ef.defaultEffort, EFFORT_LABEL), desc: '依模型與帳戶的預設', checked: ef.value === 'default', onSelect: () => this.setOption('effort', 'default') }];
     // Ultracode（xhigh 加上動態工作流程，可以同時派多個代理）和一般強度不同：選單裡標成帳戶色的描邊與記號（fx.css 的 .mi-ultra）
-    for (const e of ef.efforts) items.push({ label: EFFORT_LABEL[e] || e, desc: EFFORT_DESC[e], hint: e, checked: ef.value === e, cls: e === 'ultracode' ? 'mi-ultra' : null, onSelect: () => this.setOption('effort', e) });
+    for (const e of ef.efforts) items.push({ label: EFFORT_LABEL[e] || e, desc: e === 'ultra' && this.header.provider === 'Codex' ? '極限推理，可自動委派工作' : EFFORT_DESC[e], hint: e, checked: ef.value === e, cls: e === 'ultracode' || e === 'persistent' ? 'mi-ultra' : null, onSelect: () => this.setOption('effort', e) });
     if (!ef.supported) items.push({ label: EFFORT_LABEL[ef.value] || ef.value, desc: '目前使用中，這個模型不支援', hint: ef.value, checked: true, onSelect: () => {} });
     openMenu(this.effortBtn, items, { placement: 'top-start', minWidth: 180, restoreFocus: this.menuRestore() });
   }

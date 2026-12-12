@@ -1884,6 +1884,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             ForkSource: account.Provider == AgentProvider.Claude ? c.Meta.ForkSourceTranscript : null,
             CodexServiceTier: c.Meta.CodexServiceTier,
             CodexMode: c.Meta.CodexMode,
+            CodexSummary: c.Meta.CodexSummary,
+            CodexConfiguredEffort: account.Provider == AgentProvider.Codex ? CodexConfigured(account).Effort : null,
             CodexSkills: c.Meta.CodexSkills,
             DelegationMcpPipeName: DelegationMcpFor(c)?.PipeName,
             // 自動壓縮上限是這一家 CLI 的設定：已開的對話也套用（改了下次送出時重開程序）
@@ -2564,6 +2566,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             c.Meta.OutputStyle = null;
             c.Meta.CodexServiceTier = null;
             c.Meta.CodexMode = null;
+            c.Meta.CodexSummary = null;
             c.Meta.CodexSkills = null;
         }
         else if (!string.IsNullOrEmpty(c.Meta.Model) && c.Meta.Model != "default")

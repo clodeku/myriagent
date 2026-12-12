@@ -155,10 +155,10 @@ export function emit(evt, ...args) {
 let reqSeq = 0;
 export const nextRequestId = (prefix = 'r') => prefix + (++reqSeq);
 
-export const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '極限', minimal: '最低', ultracode: 'Ultracode' };
+export const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '極限', persistent: '∞ 持續執行', minimal: '最低', ultracode: 'Ultracode' };
 
 /** 推理強度選單的說明（只有不看名稱猜不出來的才有） */
-export const EFFORT_DESC = { ultracode: '超高強度，並可用 Workflow 同時派多個代理' };
+export const EFFORT_DESC = { persistent: '長時間處理同一項任務，可能大幅增加額度消耗', ultracode: '超高強度，並可用 Workflow 同時派多個代理' };
 
 export const STATUS_LABEL = {
   checking: '檢查中', ready: '已登入', notLoggedIn: '尚未登入', apiKey: 'API Key 登入', notInstalled: '未安裝 CLI', error: '發生錯誤',

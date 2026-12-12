@@ -21,6 +21,8 @@ internal sealed partial class AgentHub
             ["goal"] = c.CodexGoal?.DeepClone(), ["busy"] = c.CodexControlBusy,
             ["serviceTier"] = c.Meta.CodexServiceTier,
             ["mode"] = c.Meta.CodexMode,
+            ["summary"] = c.Meta.CodexSummary,
+            ["runtimeVersion"] = c.Session?.CodexRuntime?.Version,
             ["hasPlan"] = c.Items.Any(i => i.Kind == AgentItemKind.Tool && i.ToolKind == "plan" && i.Status == AgentItemStatus.Done && !string.IsNullOrWhiteSpace(i.Text)),
             ["selectedSkills"] = new JArray((c.Meta.CodexSkills ?? []).Select(s => new JObject { ["name"] = s.Name, ["path"] = s.Path })),
         };
@@ -37,9 +39,30 @@ internal sealed partial class AgentHub
             Post(view, reply);
             return;
         }
+        // 讀取或調整下一輪摘要都不必建立程序、續接對話或喚醒持續目標。
+        if (action == "runtime")
+        {
+            var snapshot = c.Session?.CodexRuntime;
+            reply["result"] = new JObject { ["version"] = snapshot?.Version, ["state"] = snapshot?.Data.DeepClone() };
+            Post(view, reply);
+            return;
+        }
         if (c.CodexControlBusy)
         {
             reply["error"] = "上一個 Codex 操作還在處理，請稍候";
+            Post(view, reply);
+            return;
+        }
+        if (action == "summary")
+        {
+            if (command["summary"] is JValue { Value: string summary } && CodexControlRules.IsSummary(summary))
+            {
+                c.Meta.CodexSummary = summary;
+                if (!c.IsDraft) SaveConversation(c, saveItems: false);
+                MarkHeaderDirty(c);
+                reply["result"] = new JObject { ["summary"] = summary };
+            }
+            else reply["error"] = "不支援的推理摘要選項";
             Post(view, reply);
             return;
         }

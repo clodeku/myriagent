@@ -24,7 +24,7 @@ public sealed class CodexControlsSessionTests : IDisposable
             $finish = $false
             switch ($m.method) {
                 'initialize' { $r = @{ userAgent = 'fake/0.164.0'; codexHome = 'fake' } }
-                'model/list' { $r = @{ data = @(@{ id = 'fake'; model = 'fake'; isDefault = $true; serviceTiers = @(@{ id = 'priority'; name = 'Fast' }) }); nextCursor = $null } }
+                'model/list' { $r = @{ data = @(@{ id = 'fake'; model = 'fake'; isDefault = $true; defaultReasoningEffort = 'low'; supportedReasoningEfforts = @(@{ reasoningEffort = 'persistent' }); serviceTiers = @(@{ id = 'priority'; name = 'Fast' }) }); nextCursor = $null } }
                 'skills/list' { $r = @{ data = @(@{ cwd = 'work'; skills = @(@{ name = 'test-skill'; path = 'C:/skills/test/SKILL.md'; description = 'test'; enabled = $true }); errors = @() }) } }
                 'collaborationMode/list' { $r = @{ data = @(@{ mode = 'default'; name = 'Default' }, @{ mode = 'plan'; name = 'Plan' }) } }
                 'thread/goal/get' { $r = @{ goal = $goal } }
@@ -34,7 +34,7 @@ public sealed class CodexControlsSessionTests : IDisposable
                     $r = @{ goal = $goal }
                 }
                 'thread/goal/clear' { $goal = $null }
-                'thread/start' { $r = @{ thread = @{ id = 'thread-fake' }; model = 'fake' } }
+                'thread/start' { $r = @{ thread = @{ id = 'thread-fake' }; model = 'fake'; instructionSources = @('C:/work/AGENTS.md'); sandbox = @{ type = 'workspaceWrite' }; approvalPolicy = 'on-request'; approvalsReviewer = 'user'; unrelated = 'private'  } }
                 'thread/resume' { $r = @{ thread = @{ id = $m.params.threadId }; model = 'fake' } }
                 'mcpServerStatus/list' {
                     if ($m.params.cursor) { $r = @{ data = @(@{ name = 'second'; authStatus = 'notLoggedIn'; tools = @{} }); nextCursor = $null } }
@@ -48,7 +48,18 @@ public sealed class CodexControlsSessionTests : IDisposable
             }
             Emit @{ id = $m.id; result = $r }
             if ($finish) {
+                if ($m.params.effort -eq 'persistent') {
+                    Emit @{ method = 'thread/settings/updated'; params = @{ threadId = 'thread-fake'; threadSettings = @{
+                        model = 'fake'; effort = 'persistent'; summary = $m.params.summary; sandboxPolicy = @{ type = 'readOnly' }
+                        serviceTier = 'priority'; collaborationMode = @{ mode = 'plan' }; unrelated = 'private'
+                    } } }
+                    Emit @{ method = 'thread/settings/updated'; params = @{ threadId = 'child'; threadSettings = @{ model = 'child' } } }
+                }
                 Emit @{ method = 'turn/started'; params = @{ threadId = 'thread-fake'; turn = @{ id = 'turn-1'; status = 'inProgress' } } }
+                if ($m.params.effort -eq 'persistent') {
+                    Emit @{ method = 'model/rerouted'; params = @{ threadId = 'thread-fake'; turnId = 'turn-1'; fromModel = 'fake'; toModel = 'fallback' } }
+                    Emit @{ method = 'model/rerouted'; params = @{ threadId = 'child'; turnId = 'turn-1'; toModel = 'child' } }
+                }
                 Emit @{ method = 'turn/completed'; params = @{ threadId = 'thread-fake'; turn = @{ id = 'turn-1'; status = 'completed' } } }
             }
         }
@@ -85,6 +96,50 @@ public sealed class CodexControlsSessionTests : IDisposable
     public void Dispose() => temp.Dispose();
 
     [Fact]
+    public async Task 持續執行與摘要送入原生參數_實際狀態只取主對話_切回預設不沿用()
+    {
+        using var session = new CodexAgentSession();
+        var events = CodexAgentSessionTests.Collect(session);
+        var settings = Settings() with { Effort = "persistent", CodexMode = "plan", CodexSummary = "detailed" };
+        session.CodexRuntime.Should().BeNull();
+        await session.SendAsync(new AgentTurnInput("長任務", []), settings);
+        await CodexAgentSessionTests.TakeUntilAsync(events, e => e is AgentTurnCompletedEvent);
+        var sent = Calls().Last(c => c.Value<string>("method") == "turn/start")["params"]!;
+        sent.Value<string>("summary").Should().Be("detailed");
+        sent.Value<string>("effort").Should().Be("persistent");
+        sent["collaborationMode"]!["settings"]!.Value<string>("reasoning_effort").Should().Be("persistent");
+        var live = session.CodexRuntime!.Data;
+        live.Value<string>("model").Should().Be("fake");
+        live.Value<string>("sandbox").Should().Be("readOnly");
+        live.Value<string>("approvalsReviewer").Should().Be("user");
+        live.Value<string>("effort").Should().Be("persistent");
+        live.Value<string>("summary").Should().Be("detailed");
+        live.Value<string>("mode").Should().Be("plan");
+        live["instructionSources"]![0]!.ToString().Should().Be("C:/work/AGENTS.md");
+        live["reroute"]!.Value<string>("to").Should().Be("fallback");
+        live.ToString().Should().NotContain("private");
+        await session.SendAsync(new AgentTurnInput("下一輪", []), settings with { Effort = null, CodexSummary = "none" });
+        await CodexAgentSessionTests.TakeUntilAsync(events, e => e is AgentTurnCompletedEvent);
+        var next = Calls().Last(c => c.Value<string>("method") == "turn/start")["params"]!;
+        next.Value<string>("effort").Should().Be("low");
+        next.Value<string>("summary").Should().Be("none");
+        session.CodexRuntime!.Data["reroute"].Should().BeNull();
+        live["reroute"].Should().NotBeNull();
+        await session.CloseAsync();
+        session.CodexRuntime.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task 新帳戶沒有對應模型時不送出持續執行()
+    {
+        using var session = new CodexAgentSession();
+        var settings = Settings() with { Model = "old", Effort = "persistent" };
+        var send = () => session.SendAsync(new AgentTurnInput("長任務", []), settings);
+        await send.Should().ThrowAsync<InvalidOperationException>().WithMessage("*持續執行*");
+        Calls().Select(c => c.Value<string>("method")).Should().NotContain("turn/start");
+    }
+
+    [Fact]
     public async Task 開面板只讀取_不載入原對話也不開始一輪()
     {
         using var session = new CodexAgentSession();
@@ -100,7 +155,7 @@ public sealed class CodexControlsSessionTests : IDisposable
     public async Task 繼續目標前先暫停_載入並套用設定後才啟動()
     {
         using var session = new CodexAgentSession();
-        var settings = Settings(started: true) with { CodexServiceTier = "priority" };
+        var settings = Settings(started: true) with { CodexServiceTier = "priority", CodexSummary = "concise" };
         await session.CodexControlAsync("goalResume", new JObject(), settings);
         var relevant = Calls().Where(c => c.Value<string>("method")!.StartsWith("thread/")).ToList();
         relevant.Select(c => c.Value<string>("method")).Should().ContainInOrder("thread/goal/get", "thread/goal/set", "thread/resume", "thread/settings/update", "thread/goal/set");
@@ -108,6 +163,7 @@ public sealed class CodexControlsSessionTests : IDisposable
         relevant.Last()["params"]!.Value<string>("status").Should().Be("active");
         var applied = relevant.Single(c => c.Value<string>("method") == "thread/settings/update")["params"]!;
         applied.Value<string>("serviceTier").Should().Be("priority");
+        applied.Value<string>("summary").Should().Be("concise");
         applied.Value<string>("approvalPolicy").Should().Be("never");
         applied.Value<string>("cwd").Should().Be(settings.WorkingDirectory);
     }

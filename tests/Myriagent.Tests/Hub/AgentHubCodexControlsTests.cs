@@ -6,6 +6,30 @@ namespace Myriagent.Tests.Hub;
 public class AgentHubCodexControlsTests
 {
     [Fact]
+    public async Task 讀狀態與設定摘要不用啟動程序_無效摘要不覆蓋選擇()
+    {
+        using var h = new HubHarness();
+        var (id, session) = h.StartConversation(h.Main, h.Codex);
+        h.CompleteTurn(session);
+        foreach (var value in new[] { "auto", "detailed", "none", "concise", "bad" })
+        {
+            var mark = h.Main.Mark();
+            h.Command(h.Main, "codexControl", new { conversationId = id, requestId = value, action = "summary", summary = value });
+            var reply = await h.Main.WaitForAsync("codexControl", since: mark);
+            (reply["error"] != null).Should().Be(value == "bad");
+        }
+        var start = h.Main.Mark();
+        h.Command(h.Main, "codexControl", new { conversationId = id, requestId = "status", action = "runtime" });
+        var response = await h.Main.WaitForAsync("codexControl", since: start);
+        response["result"]!["state"]!.Type.Should().Be(JTokenType.Null);
+        session.CodexControls.Count.Should().Be(0);
+        h.Conversation(id)!.CodexSummary.Should().Be("concise");
+        h.Command(h.Main, "send", new { conversationId = id, text = "繼續" });
+        await h.WaitUntilAsync(() => session.Sent.Count == 2, "摘要隨下一輪送出");
+        session.Sent.All[^1].Settings.CodexSummary.Should().Be("concise");
+    }
+
+    [Fact]
     public async Task 控制尚未回覆時不送訊息_失敗回覆後恢復可操作()
     {
         using var h = new HubHarness();

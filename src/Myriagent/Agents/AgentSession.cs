@@ -99,7 +99,9 @@ internal sealed record AgentSessionSettings(
     string? DelegationMcpPipeName = null,
     long? AutoCompactTokens = null,
     int? AutoCompactPercent = null,
-    string? CodexMode = null)
+    string? CodexMode = null,
+    string? CodexSummary = null,
+    string? CodexConfiguredEffort = null)
 {
     /// <summary>
     /// 經代理主機開 CLI 程序（設計 docs/plans/2026-11-26-agent-host.md；中樞接上主機時才有）；null＝直接開。
@@ -358,6 +360,9 @@ internal interface IAgentSession : IDisposable
     event Action<AgentEvent>? EventReceived;
 
     Task SendAsync(AgentTurnInput input, AgentSessionSettings settings);
+
+    /// <summary>只有本機的 Codex 程序有實際執行狀態。</summary>
+    CodexRuntimeSnapshot? CodexRuntime => null;
 
     /// <summary>Codex 本機控制面板；動作由 CodexControlRules 限定。</summary>
     Task<JObject> CodexControlAsync(string action, JObject args, AgentSessionSettings settings)
