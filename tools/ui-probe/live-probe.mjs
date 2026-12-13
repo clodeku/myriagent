@@ -18,6 +18,7 @@ import * as LF from './live-fixtures.mjs';
 import * as RF from './remote-fixtures.mjs';
 import { runCollaboratorView, runOwnerCollaborators } from './live-collab.mjs';
 import { runHistoryScroll, installMeter } from './older-scroll.mjs';
+import { png } from './lightbox-mem.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.join(here, 'out', 'live');
@@ -1256,6 +1257,100 @@ async function runMobileLightbox() {
   await sleep(300);
   const t = await lightboxTouch(app, itemSel(id, 'i2') + ' .media .mimg', 'hub-mobile-lightbox-pinch');
   check('hubMobileLightboxTouch', t.ok && t.result.fit.nav && !!t.result.nav, t.result);
+  await HP.closePage(app);
+}
+
+/**
+ * 手機開大圖不吃顯示記憶體（2026-12-13 使用者回報：手機版放大預覽圖片時常會讓手機上的程式直接當掉）：390×844、裝置像素比 3、觸控，
+ * 圖片是真的 3840×2160 PNG。圖片元素的排版大小不能比舞台大、不能有 will-change，打開之後、放到最大、平移之後都不是合成圖層
+ * （CDP 的 LayerTree：照原始大小排版、加 will-change 時是一整層原始大小的合成圖層，在 3 倍的手機上約 300 MB）；打開的動畫期間暫時升成的那一層也不能比舞台大多少。
+ * 另驗當掉的線索：上次留下的記號（頁面在前景、檢視器開著時結束）在這次開啟時回報一筆 clientError、記號清掉；檢視器開著時有記號、關掉就清掉
+ */
+async function runMobileLightboxLight() {
+  const id = LF.CONV.idle;
+  const big = png(3840, 2160);
+  const left = JSON.stringify({ t: Date.now() - 120000, nw: 8064, nh: 6048, pct: 5, maxPct: 300, vw: 390, vh: 748, dpr: 3, bg: false });
+  const app = await openWithLayout('mobile-lightbox-light', layoutOf([[[id], id]]), { open: { vp: { w: 390, h: 844 }, hasTouch: true, dpr: 3,
+    // 只在最上層的文件、這個分頁第一次載入時放（iframe 與之後的載入不重放）
+    initScript: `try { if (window === top && !sessionStorage.getItem('lbSeed')) { sessionStorage.setItem('lbSeed', '1'); localStorage.setItem('myriagent.lbView', ${JSON.stringify(left)}); } } catch {}`,
+    media: (p) => (p === '/m/k3b' ? { status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }, body: big } : null) } });
+  await waitLoaded(app, [id]);
+  const { page } = app;
+  const crumb = () => page.evaluate(() => { try { return JSON.parse(localStorage.getItem('myriagent.lbView')); } catch { return 'bad'; } });
+  // 1. 上次的記號：回報一筆、清掉
+  const report = await until(() => app.hub.cmds('clientError').map((c) => c.cmd).find((r) => String(r.message).includes('圖片檢視器還開著')), 4000);
+  const crumbAfterReport = await crumb();
+  check('hubLightboxCrashCrumb', !!report && report.kind === 'error' && /8064×6048/.test(String(report.detail)) && /"maxZoomPct":300/.test(String(report.detail)) && crumbAfterReport === null,
+    { report, crumbAfterReport });
+
+  await page.click('#btnSidebar');
+  await sleep(300);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('LayerTree.enable');
+  let layers = [];
+  cdp.on('LayerTree.layerTreeDidChange', (e) => { if (e.layers) layers = e.layers; });
+  /** 圖片元素自己的合成圖層（沒有回 null）與排版大小、will-change */
+  const imgState = async () => {
+    const dom = await page.evaluate(() => {
+      const img = document.querySelector('.lb:not(.leaving) .lb-img');
+      const stage = document.querySelector('.lb .lb-stage');
+      if (!img || !stage) return null;
+      const s = stage.getBoundingClientRect();
+      return { w: img.offsetWidth, h: img.offsetHeight, shown: Math.round(img.getBoundingClientRect().width), stage: { w: s.width, h: s.height }, willChange: getComputedStyle(img).willChange, label: document.querySelector('.lb .lb-zoom').textContent };
+    });
+    if (!dom) return null;
+    let layer = null;
+    try {
+      const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.lb .lb-img' });
+      const { node } = await cdp.send('DOM.describeNode', { nodeId });
+      const l = layers.find((x) => x.backendNodeId === node.backendNodeId);
+      if (l) layer = { w: Math.round(l.width), h: Math.round(l.height) };
+    } catch { /* 沒有就是沒有 */ }
+    return Object.assign(dom, { layer });
+  };
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((p) => ({ x: p.x, y: p.y, id: p.id })) });
+  const pinch = async (c, from, to, steps = 12) => {
+    const at = (d) => [{ x: c.x - d / 2, y: c.y, id: 0 }, { x: c.x + d / 2, y: c.y, id: 1 }];
+    await touch('touchStart', at(from).slice(0, 1));
+    await touch('touchStart', at(from));
+    for (let i = 1; i <= steps; i++) { await touch('touchMove', at(from + (to - from) * i / steps)); await sleep(16); }
+    await touch('touchEnd', []);
+    await sleep(120);
+  };
+  // 2. 打開：動畫期間暫時的合成圖層最大多大
+  await page.tap(itemSel(id, 'i2') + ' .media .mimg');
+  let animArea = 0;
+  const fit = await until(async () => {
+    const s = await imgState();
+    if (s && s.layer) animArea = Math.max(animArea, s.layer.w * s.layer.h);
+    return (await lbView(app)) ? s : null;
+  }, 8000, 30);
+  await sleep(400); // 動畫結束後圖層樹更新
+  const r = { fit: await imgState(), animArea };
+  if (fit) {
+    const st = await page.evaluate(() => { const b = document.querySelector('.lb .lb-stage').getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; });
+    const c = { x: st.x + st.w / 2, y: st.y + st.h / 2 };
+    // 3. 放到最大（800%）、再單指平移
+    for (let i = 0; i < 3; i++) await pinch(c, 40, 320);
+    await sleep(400);
+    r.max = await imgState();
+    await touch('touchStart', [{ x: c.x, y: c.y, id: 0 }]);
+    for (let i = 1; i <= 10; i++) { await touch('touchMove', [{ x: c.x - 12 * i, y: c.y - 18 * i, id: 0 }]); await sleep(16); }
+    await touch('touchEnd', []);
+    await sleep(400);
+    r.pan = await imgState();
+    r.crumbOpen = await crumb();
+    await shot(app, 'hub-mobile-lightbox-light-max');
+    await page.keyboard.press('Escape');
+    await until(async () => ((await lightboxOpen(app)) ? null : true), 3000);
+    r.crumbClosed = await crumb();
+  }
+  await cdp.detach().catch(() => {});
+  const light = (s) => !!s && s.layer === null && s.willChange === 'auto' && s.w <= s.stage.w && s.h <= s.stage.h;
+  check('hubMobileLightboxLight', light(r.fit) && light(r.max) && light(r.pan) && r.max.label === '800%' && r.max.shown > 30000
+    && r.animArea <= r.fit.stage.w * r.fit.stage.h * 2
+    && !!r.crumbOpen && r.crumbOpen.nw === 3840 && r.crumbOpen.nh === 2160 && r.crumbOpen.maxPct === 800 && r.crumbOpen.bg === false && r.crumbClosed === null, r);
   await HP.closePage(app);
 }
 
@@ -6709,6 +6804,7 @@ const SCENARIOS = [
   { checks: ['hubChat390NoHScroll', 'hubPhoneNoPageZoom'], run: runChat390 },
   { checks: ['hubMobileComposer', 'hubMobileDeviceName', 'hubMobileEnterNewline', 'hubMobileSendApart', 'hubMobileMenuNoKeyboard', 'hubMobileEnterOwnSetting'], run: runMobileComposer },
   { checks: ['hubMobileLightboxTouch'], run: runMobileLightbox },
+  { checks: ['hubMobileLightboxLight', 'hubLightboxCrashCrumb'], run: runMobileLightboxLight },
   { checks: ['hubTabletLightboxTouch'], run: runTabletLightbox },
   { checks: ['hubTabletAcctsFolded', 'hubTabletSwipePanels'], run: runTabletPanels },
   { checks: ['desktopTabletAcctsFolded', 'desktopTouchSwipePanels'], run: runDesktopTouchPanels },

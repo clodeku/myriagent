@@ -63,6 +63,7 @@ import * as devcontrol from './devicecontrol.js';
 import * as layoutSync from './layoutsync.js';
 import * as remoteDesk from './remotedesk.js';
 import { installErrorReporting } from './errorreport.js';
+import { reportUnfinishedView } from './viewer.js';
 import { startFlash, isFlashing, forgetFlash } from './attnflash.js';
 import { onExternalConversations } from './importconv.js';
 import { updateTabBadge } from './favbadge.js';
@@ -776,6 +777,7 @@ function onInit(m) {
   // 開機掃描（fx.css 的 .app.fx-boot：網格淡出、一道掃描光由上往下掃過一次，約 0.9 秒）：app 打開時播一次，設定套用之後才判斷要不要動
   if (!booted) {
     booted = true;
+    reportUnfinishedView(); // 上次頁面結束時圖片檢視器還開著（手機上被系統結束）：回報一筆（viewer.js）
     replayClass(appEl, 'fx-boot', 1100);
     initSpotlight();
     // 第十二批：點按準星、空白頁的全像視差與程式碼框的行準星（都只在互動的那一下）、離開夠久再回來的喚醒掃描（fx.css 的 .app.fx-wake）

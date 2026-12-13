@@ -10,6 +10,15 @@ export function zoomRange(fitScale) {
   return { min: Math.min(fitScale, 0.1), max: 8 };
 }
 
+/**
+ * 圖片的 transform：tx、ty 是圖片左上角在舞台上的位置，scale 是對原始像素的倍率，base 是元素排版時用的倍率（符合視窗的倍率）。
+ * 元素的排版大小是「原始大小 × base」（不會比舞台大），所以轉換裡的倍率是 scale ÷ base——viewer.js 檔頭說明為什麼不照原始大小排版
+ */
+export function viewTransform(tx, ty, scale, base) {
+  const k = base > 0 ? scale / base : scale;
+  return 'translate(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px) scale(' + k.toFixed(5) + ')';
+}
+
 /** 移動超過這個距離（|dx|+|dy|）就是拖曳、不是點一下：滑鼠 3px；手指會抖，觸控與觸控筆放寬到 10px */
 export function tapSlop(pointerType) {
   return pointerType === 'mouse' ? 3 : 10;
@@ -115,6 +124,29 @@ export function flingOffset(dx, dy, w, h) {
   const far = Math.hypot(w, h);
   if (!(d > 0)) return { x: 0, y: far };
   return { x: dx / d * far, y: dy / d * far };
+}
+
+// ───── 檢視器開著時的記號（瀏覽器版：頁面被系統結束時留下線索）─────
+
+/**
+ * 檢視器開著時留在 localStorage 的記號：圖片的原始大小、目前與放到過最大的倍率（百分比）、舞台大小、裝置像素比、頁面是不是在背景。
+ * 不含檔名與網址
+ */
+export function viewCrumb(now, nw, nh, scale, maxScale, vw, vh, dpr, hidden) {
+  return { t: now, nw, nh, pct: Math.round(scale * 100), maxPct: Math.round(Math.max(scale, maxScale || 0) * 100), vw: Math.round(vw), vh: Math.round(vh), dpr: dpr || 1, bg: !!hidden };
+}
+
+/**
+ * 下次開啟時看到上次留下的記號（raw 是 localStorage 的字串）：頁面在前景、檢視器開著時結束的才回報 { message, detail }——
+ * 多半是瀏覽器程序被系統結束（記憶體不夠）；使用者開著檢視器直接把 app 滑掉也會有。在背景被收掉的、讀不懂的回 null
+ */
+export function crumbReport(raw, now) {
+  let c = null;
+  try { c = JSON.parse(raw); } catch { return null; }
+  if (!c || typeof c !== 'object' || !(c.nw > 0) || !(c.nh > 0) || !(c.t > 0) || c.bg) return null;
+  const detail = { image: c.nw + '×' + c.nh, megapixels: Math.round(c.nw * c.nh / 1e5) / 10, zoomPct: c.pct, maxZoomPct: c.maxPct, stage: c.vw + '×' + c.vh, dpr: c.dpr,
+    minutesAgo: Math.max(0, Math.round((now - c.t) / 60000)) };
+  return { message: '上次頁面結束時圖片檢視器還開著（可能是瀏覽器把頁面結束了）', detail: JSON.stringify(detail) };
 }
 
 // ───── 長按（觸控長按＝右鍵選單）─────

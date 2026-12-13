@@ -112,10 +112,14 @@
 .lb-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
 .lb-stage.zoomed { cursor: grab; }
 .lb-stage.dragging { cursor: grabbing; }
+/* 圖片的排版大小由 viewer.js 設成符合視窗的大小、倍率只用 transform；**不要加 will-change、translate3d、translateZ**：一加就是合成圖層，
+   手機上大圖的那一層會吃掉幾百 MB 的顯示記憶體、瀏覽器程序被系統結束（viewer.js 檔頭；live-probe 的 hubMobileLightboxLight 把關） */
 .lb-img {
   position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; user-select: none; -webkit-user-drag: none;
-  box-shadow: 0 12px 44px rgba(0, 0, 0, .5); will-change: transform;
+  box-shadow: 0 12px 44px rgba(0, 0, 0, .5);
 }
+/* 放大之後不畫陰影：陰影跟著 transform 一起放大（模糊半徑乘上倍率），每一格都要重算一大片模糊；放大後圖片邊緣多半在畫面外 */
+.lb-stage.zoomed .lb-img { box-shadow: none; }
 .lb-nav {
   position: absolute; top: calc(50% + 24px); z-index: 2; width: 40px; height: 64px; transform: translateY(-50%);
   display: flex; align-items: center; justify-content: center; border-radius: 8px; color: #dcdcdc; background: rgba(255, 255, 255, .06);

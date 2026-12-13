@@ -132,6 +132,40 @@ test('長按：移動超過 10px 就不是長按；自己送過之後 1 秒內�
   assert.equal(V.duplicateContextMenu(1000, 900), false, '時鐘倒退（不同的時間來源）不算');
 });
 
+test('圖片的 transform：元素排版在符合視窗的大小，轉換的倍率是相對它的', () => {
+  // 3840 寬的圖、符合視窗 0.089：排版 342px；倍率 0.089 時轉換是 1，放到 800% 時是 8 ÷ 0.089
+  assert.equal(V.viewTransform(24, 300.04, 0.089, 0.089), 'translate(24.0px,300.0px) scale(1.00000)');
+  assert.equal(V.viewTransform(-1200.26, -80, 8, 0.089), 'translate(-1200.3px,-80.0px) scale(89.88764)');
+  assert.equal(V.viewTransform(0, 0, 0.5, 1), 'translate(0.0px,0.0px) scale(0.50000)');
+  assert.equal(V.viewTransform(0, 0, 0.5, 0), 'translate(0.0px,0.0px) scale(0.50000)', '還沒有排版倍率時照原本的倍率');
+});
+
+test('檢視器開著時的記號：不含檔名；下次開啟時只回報在前景結束的', () => {
+  const c = V.viewCrumb(1000000, 3840, 2160, 0.089, 4.2, 390.4, 747.6, 3, false);
+  assert.deepEqual(c, { t: 1000000, nw: 3840, nh: 2160, pct: 9, maxPct: 420, vw: 390, vh: 748, dpr: 3, bg: false });
+  const r = V.crumbReport(JSON.stringify(c), 1000000 + 5 * 60000);
+  assert.match(r.message, /圖片檢視器還開著/);
+  assert.deepEqual(JSON.parse(r.detail), { image: '3840×2160', megapixels: 8.3, zoomPct: 9, maxZoomPct: 420, stage: '390×748', dpr: 3, minutesAgo: 5 });
+  // 在背景被收掉的、讀不懂的、不完整的都不回報
+  assert.equal(V.crumbReport(JSON.stringify(V.viewCrumb(1, 3840, 2160, 1, 1, 390, 748, 3, true)), 2), null);
+  assert.equal(V.crumbReport('不是 JSON', 2), null);
+  assert.equal(V.crumbReport('null', 2), null);
+  assert.equal(V.crumbReport(JSON.stringify({ t: 1, nw: 0, nh: 10 }), 2), null);
+  // 目前的倍率比記下的最大值大時，最大值跟著它
+  assert.equal(V.viewCrumb(1, 100, 100, 2, 1, 10, 10, 1, false).maxPct, 200);
+});
+
+test('燈箱的圖片不能升成合成圖層：樣式不加 will-change、不用 3D 轉換（手機上大圖的合成圖層會讓瀏覽器程序被系統結束）', () => {
+  const css = readFileSync(path.join(webDir, 'media.css'), 'utf8');
+  const rules = [...css.matchAll(/([^{}]*\.lb-img[^{}]*)\{([^}]*)\}/g)];
+  assert.ok(rules.length >= 1);
+  for (const m of rules) assert.ok(!/will-change|translate3d|translateZ|perspective|backface-visibility/.test(m[2]), m[1].trim());
+  const fx = readFileSync(path.join(webDir, 'fx.css'), 'utf8');
+  for (const m of fx.matchAll(/([^{}]*\.lb-img[^{}]*)\{([^}]*)\}/g)) assert.ok(!/will-change|translate3d|translateZ|perspective|backface-visibility/.test(m[2]), m[1].trim());
+  const viewer = readFileSync(path.join(webDir, 'viewer.js'), 'utf8').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '');
+  assert.ok(!/translate3d|translateZ|willChange|will-change|scale3d|matrix3d/.test(viewer));
+});
+
 test('viewerrules.js 沒有 import、沒有 HTML 寫入點；viewer.js、mediamenu.js 也沒有 HTML 寫入點', () => {
   assert.ok(!/^\s*import\s/m.test(source));
   const sink = /innerHTML|outerHTML|insertAdjacentHTML|document\.write|setHtml|patchHtml/;

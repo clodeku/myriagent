@@ -1,13 +1,21 @@
 // 圖片燈箱（滾輪以游標為中心縮放、拖曳平移、雙擊切換符合視窗／100%、左右切換；觸控：兩指捏合縮放、單指平移、雙點切換、
 // 沒有放大時單指拖到旁邊放開就關閉）與影片播放器（觸控同樣拖到旁邊關閉）。右上角一律有關閉鈕（窄的畫面工具列收成只有圖示，關閉鈕不會被擠出去）；
 // 圖片與影片上按右鍵或觸控長按開媒體選單（mediamenu.js：複製、另存新檔）
+//
+// 燈箱的圖片怎麼畫（2026-12-13 使用者回報：手機版放大預覽圖片時常會讓手機上的程式直接當掉）：圖片元素的排版大小一律是「符合視窗」的大小
+// （S.base，不會比舞台大），倍率與位置只用 transform（translate＋scale），而且**不加 will-change、不做 3D 轉換**——平常不是合成圖層，
+// 由瀏覽器照轉換直接畫進舞台（被舞台裁切），顯示記憶體只有一個畫面大、放到多大都一樣清楚。以前圖片照原始大小排版、加 will-change: transform
+// 再縮小：瀏覽器要替它留一整層「原始大小 × 裝置像素比」的合成圖層（4K 截圖在 3 倍的手機上是 11520×6480、約 300 MB；手機拍的 4800 萬像素
+// 照片約 1.7 GB），iPhone 的瀏覽器程序超過記憶體上限就被系統結束。打開、關閉、放回原位的動畫（Web Animations）期間瀏覽器會暫時把圖片升成
+// 合成圖層，那一層就是排版的大小——所以排版大小不能跟著放大的倍率長。量法 tools/ui-probe/lightbox-mem.mjs，live-probe 的 hubMobileLightboxLight 把關
 import { h, iconButton, clamp, replayClass } from './util.js';
 import { icon } from './icons.js';
 import { post, isHub } from './store.js';
+import { reportIssue } from './errorreport.js';
 import { pushLayer, removeLayer } from './ui.js';
 import { calmMotion } from './theme.js';
 import { zoomRange, tapSlop, pinchStart, pinchMove, snapBackAfterPinch, isDoubleTap, imageInfoLabel,
-  canSwipeDismiss, dismissProgress, shouldDismiss, releaseVelocity, flingOffset } from './viewerrules.js';
+  canSwipeDismiss, dismissProgress, shouldDismiss, releaseVelocity, flingOffset, viewTransform, viewCrumb, crumbReport } from './viewerrules.js';
 import { framedVideo } from './framedvideo.js';
 import { mediaPathCmd as pathCmd, openMediaMenu, canSaveMedia, saveMedia, canShareMedia, shareMediaItem } from './mediamenu.js';
 import { saveViaShare } from './share.js';
@@ -63,6 +71,22 @@ function guardOpeningClicks(el) {
 
 // ───── 燈箱 ─────
 let lb = null;
+const CRUMB_KEY = 'myriagent.lbView';
+
+/**
+ * 上次頁面結束時檢視器還開著（而且頁面在前景）：回報一筆（見 createLightbox 的 crumb）。app.js 在第一次 init 之後叫一次；
+ * 記號不管回不回報都清掉
+ */
+export function reportUnfinishedView() {
+  if (!isHub) return;
+  try {
+    const raw = localStorage.getItem(CRUMB_KEY);
+    if (raw == null) return;
+    localStorage.removeItem(CRUMB_KEY);
+    const r = crumbReport(raw, Date.now());
+    if (r) reportIssue(r.message, r.detail);
+  } catch { /* 讀不了就算了 */ }
+}
 
 /** origin 是點的縮圖（有的話打開時圖片從它的位置放大、關閉時縮回去） */
 export function openLightbox(list, index, origin = null) {
@@ -111,7 +135,7 @@ function createLightbox() {
   let drag = null, pinch = null, multi = false, lastTap = null, lastType = 'mouse';
 
   const S = {
-    el, list: [], index: 0, scale: 1, fitScale: 1, tx: 0, ty: 0, nw: 0, nh: 0, prevFocus: null, open: false, closeTimer: 0,
+    el, list: [], index: 0, scale: 1, fitScale: 1, base: 1, tx: 0, ty: 0, nw: 0, nh: 0, prevFocus: null, open: false, closeTimer: 0,
     origin: null, originIndex: -1, zoomIn: false,
     layer: { dismissable: true, close: () => S.close() },
     /** 掛上燈箱；還在關閉的淡出動畫裡（元素尚未移除）就取消移除，重新放回圖層堆疊 */
@@ -140,6 +164,7 @@ function createLightbox() {
       saveBtn.hidden = !canSaveMedia(it);
       shareBtn.hidden = !canShareMedia(it);
       errEl.hidden = true;
+      S.maxScale = 0;
       resEl.textContent = '';
       loadingEl.hidden = false;
       img.style.visibility = 'hidden';
@@ -150,6 +175,7 @@ function createLightbox() {
         replayClass(stage, 'fx-lb-lock', 640); // 舞台的角框從外面收進來鎖定一次（fx.css）
         S.fit();
         img.style.visibility = '';
+        S.crumb();
         // 剛打開：從縮圖的位置放大到符合視窗（只動 transform；減少動態、縮圖不在畫面上時不做）
         const r = S.zoomIn ? S.originRect() : null;
         S.zoomIn = false;
@@ -171,6 +197,8 @@ function createLightbox() {
       S.show();
     },
     stageSize() { const r = stage.getBoundingClientRect(); return { w: r.width, h: r.height, x: r.left, y: r.top }; },
+    /** 圖片在舞台上的位置（左上角）與倍率（對原始像素）換成 transform：元素排版在 S.base 倍，所以轉換的倍率是相對它的（見檔頭） */
+    tf(tx, ty, scale) { return viewTransform(tx, ty, scale, S.base); },
     /** 縮圖在畫面上的位置：換過張、縮圖不在畫面上、減少動態時回 null（不做放大與縮回） */
     originRect() {
       const o = S.origin;
@@ -182,13 +210,18 @@ function createLightbox() {
     /** 圖片疊在縮圖上的 transform（以寬度對齊；圖片的 transform-origin 是舞台的左上角） */
     originTransform(r) {
       const st = S.stageSize();
-      return 'translate(' + (r.left - st.x).toFixed(1) + 'px,' + (r.top - st.y).toFixed(1) + 'px) scale(' + (r.width / S.nw).toFixed(4) + ')';
+      return S.tf(r.left - st.x, r.top - st.y, r.width / S.nw);
     },
     fit() {
       const st = S.stageSize();
       if (!S.nw || !S.nh) return;
       S.fitScale = Math.min(1, (st.w - 48) / S.nw, (st.h - 48) / S.nh);
       if (!(S.fitScale > 0)) S.fitScale = 1;
+      // 排版大小＝符合視窗的大小（不會比舞台大；見檔頭）。視窗大小變了、換了一張才會改
+      S.base = S.fitScale;
+      const bw = (S.nw * S.base).toFixed(2) + 'px', bh = (S.nh * S.base).toFixed(2) + 'px';
+      if (img.style.width !== bw) img.style.width = bw;
+      if (img.style.height !== bh) img.style.height = bh;
       S.scale = S.fitScale;
       S.tx = (st.w - S.nw * S.scale) / 2;
       S.ty = (st.h - S.nh * S.scale) / 2;
@@ -213,7 +246,7 @@ function createLightbox() {
       S.ty = hh <= st.h ? (st.h - hh) / 2 : clamp(S.ty, st.h - hh, 0);
     },
     apply() {
-      img.style.transform = 'translate(' + S.tx.toFixed(1) + 'px,' + S.ty.toFixed(1) + 'px) scale(' + S.scale.toFixed(4) + ')';
+      img.style.transform = S.tf(S.tx, S.ty, S.scale);
       zoomLabel.textContent = Math.round(S.scale * 100) + '%';
       stage.classList.toggle('zoomed', S.scale > S.fitScale + 0.001);
     },
@@ -232,9 +265,24 @@ function createLightbox() {
       replayClass(el, 'swipe-back', 200);
     },
     /** opts.flingTo：拖曳關閉時圖片沿著拖的方向飛出去的位置（{ tx, ty }） */
+    /**
+     * 瀏覽器版：檢視器開著時在 localStorage 留一筆記號（圖片大小、放到多大、畫面大小；不含檔名），關閉、頁面正常離開時清掉。
+     * 頁面被系統結束（手機記憶體不夠）不會有任何事件，下次開啟時記號還在就回報一筆（reportUnfinishedView），記錄裡才看得到發生過、是多大的圖
+     */
+    crumb(clear = false) {
+      if (!isHub) return;
+      try {
+        if (clear) { S.maxScale = 0; localStorage.removeItem(CRUMB_KEY); return; }
+        if (!S.open || !S.nw) return;
+        S.maxScale = Math.max(S.maxScale || 0, S.scale);
+        const st = S.stageSize();
+        localStorage.setItem(CRUMB_KEY, JSON.stringify(viewCrumb(Date.now(), S.nw, S.nh, S.scale, S.maxScale, st.w, st.h, window.devicePixelRatio, document.hidden)));
+      } catch { /* 存不了就不記 */ }
+    },
     close(opts = {}) {
       if (!S.open) return;
       S.open = false;
+      S.crumb(true);
       removeLayer(S.layer);
       setBackdropInert(false); // 先解除 inert，焦點才放得回縮圖
       const fling = opts.flingTo && !calmMotion() ? opts.flingTo : null;
@@ -243,7 +291,7 @@ function createLightbox() {
       el.classList.add('leaving');
       if (fling) {
         el.classList.add('flinging');
-        img.animate([{ transform: img.style.transform }, { transform: 'translate(' + fling.tx.toFixed(1) + 'px,' + fling.ty.toFixed(1) + 'px) scale(' + S.scale.toFixed(4) + ')' }],
+        img.animate([{ transform: img.style.transform }, { transform: S.tf(fling.tx, fling.ty, S.scale) }],
           { duration: 200, easing: 'cubic-bezier(.4, 0, 1, 1)', fill: 'forwards' });
       } else if (r) {
         el.classList.add('zoom-back');
@@ -356,6 +404,7 @@ function createLightbox() {
     }
     if (pts.size > 0) return;
     stage.classList.remove('dragging');
+    S.crumb();
     if (drag && drag.dismiss && drag.moved) {
       // 拖曳關閉放開：拖得夠遠或往外甩就關（圖片沿著拖的方向飛出去），否則放回原位
       const d = drag;
@@ -414,6 +463,9 @@ function createLightbox() {
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); S.close(); }
   });
   window.addEventListener('resize', () => { if (el.isConnected && S.nw) S.fit(); });
+  // 記號：頁面正常離開（換頁、關分頁）清掉；退到背景時記下來（在背景被系統收掉的不算當掉）
+  window.addEventListener('pagehide', () => S.crumb(true));
+  document.addEventListener('visibilitychange', () => S.crumb());
   return S;
 }
 

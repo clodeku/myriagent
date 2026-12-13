@@ -474,8 +474,8 @@ function watchPage(pages, app) {
 /**
  * 開頁面的工廠：browser 是 chromium.launch 的結果；o.now 是夾具的時間基準（預設現在）。回傳 {pages, openHub, openDesktop, closeAll}。
  * openHub(name, o)：o.vp（預設 1440×900）、url（預設 /app/）、init(ready, conn)（預設 remote-fixtures 的 browserInit）、initOpts（probeInit 的 opts）、
- *   hub(hub)、api(api)（載入前調整）、waitReady（預設 true：等 #app.ready）、hasTouch、userAgent（模擬 iPhone 等）、media(路徑)（/m/、/t/ 的替代回應，見 serveHub）。
- * openDesktop(name, o)：o.init（init 物件或 (ready) => init；預設 remote-fixtures 的 desktopInit）、onPost(msg, host)（其他指令）、initOpts、vp、hasTouch、
+ *   hub(hub)、api(api)（載入前調整）、waitReady（預設 true：等 #app.ready）、hasTouch、userAgent（模擬 iPhone 等）、media(路徑)（/m/、/t/ 的替代回應，見 serveHub）、dpr（裝置像素比，預設 1；手機是 3）。
+ * openDesktop(name, o)：o.init（init 物件或 (ready) => init；預設 remote-fixtures 的 desktopInit）、onPost(msg, host)（其他指令）、initOpts、vp、hasTouch、dpr、
  *   media(路徑)（/media、/thumb、/m/、/t/ 的替代回應，見 serveDesktop）。
  */
 export function createPages(browser, o = {}) {
@@ -484,7 +484,7 @@ export function createPages(browser, o = {}) {
 
   async function openHub(name, opt = {}) {
     const vp = opt.vp || { w: 1440, h: 900 };
-    const context = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1, colorScheme: 'dark', locale: 'zh-TW', timezoneId: 'Asia/Taipei', hasTouch: !!opt.hasTouch, ...(opt.userAgent ? { userAgent: opt.userAgent } : {}) });
+    const context = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: opt.dpr || 1, colorScheme: 'dark', locale: 'zh-TW', timezoneId: 'Asia/Taipei', hasTouch: !!opt.hasTouch, ...(opt.userAgent ? { userAgent: opt.userAgent } : {}) });
     const log = [];
     const hub = new FakeSignalRHub({ url: HUB_URL, init: opt.init || ((ready) => RF.browserInit(now, { mode: ready && ready.mode })), log });
     const api = new FakeApi();
@@ -513,7 +513,7 @@ export function createPages(browser, o = {}) {
 
   async function openDesktop(name, opt = {}) {
     const vp = opt.vp || { w: 1440, h: 900 };
-    const context = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1, colorScheme: 'dark', locale: 'zh-TW', timezoneId: 'Asia/Taipei', hasTouch: !!opt.hasTouch, ...(opt.userAgent ? { userAgent: opt.userAgent } : {}) });
+    const context = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: opt.dpr || 1, colorScheme: 'dark', locale: 'zh-TW', timezoneId: 'Asia/Taipei', hasTouch: !!opt.hasTouch, ...(opt.userAgent ? { userAgent: opt.userAgent } : {}) });
     const page = await context.newPage();
     const host = { posted: [], page, send: (msg) => page.evaluate((m) => window.__host(m), JSON.parse(JSON.stringify(msg))) };
     const initOf = (ready) => {
