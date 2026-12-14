@@ -340,6 +340,12 @@
 .df-ic .ic { width: 15px; height: 15px; color: var(--text-2); display: block; }
 .df-dir .df-ic .ic { color: var(--amber); }
 .df-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 選那台的工作資料夾（pickDeviceFolder）：每列是按鈕，點了打開 */
+.df-pick .df-row { width: 100%; grid-template-columns: 18px minmax(0, 1fr) auto; border-width: 0 0 1px; background: none; font-family: inherit; text-align: left; }
+.df-pick .df-row:hover { background: color-mix(in srgb, var(--text-hi), transparent 94%); }
+.df-pick .df-row:focus-visible { outline: 2px solid var(--border-2); outline-offset: -2px; }
+.df-pick .df-sel { flex: 0 1 auto; }
+.df-group { padding: 7px 10px 4px; font-size: 11.5px; font-weight: 600; color: var(--text-2); }
 .df-size, .df-when { font-size: 11.5px; color: var(--text-2); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .df-status { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
 .df-status .ic { width: 14px; height: 14px; flex: none; }
@@ -404,6 +410,8 @@
 @media (max-width: 640px) {
   .df-row { grid-template-columns: 18px 18px minmax(0, 1fr) 70px; }
   .df-when { display: none; }
+  .df-pick .df-row { grid-template-columns: 18px minmax(0, 1fr); }
+  .df-pick .df-sel { flex: 1 0 100%; }
   .df-x { grid-template-columns: 16px minmax(0, 1fr) minmax(90px, 40%) auto; }
   .df-x-size { display: none; }
 }

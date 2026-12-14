@@ -5,6 +5,7 @@ using System.Text.Json;
 using Myriagent.Security;
 using Myriagent.Sync;
 using MyriagentHub.Audit;
+using MyriagentHub.Data;
 using MyriagentHub.Pairing;
 using MyriagentHub.Realtime;
 using MyriagentHub.Sync;
@@ -394,6 +395,52 @@ public sealed class PairingTests
         {
             TempDir.TryDelete(dir);
         }
+    }
+
+    /// <summary>
+    /// 發布過的在 server_meta 記一筆，之後啟動只查那一筆（2026-12-14：以前每次啟動把整條 catalog 流讀一遍，快取冷的時候超過部署的健康閘門）；
+    /// 舊版發布過、還沒有記號的從撤銷的時間往後找得到，補上記號、不重發
+    /// </summary>
+    [Fact]
+    public async Task 撤銷發布過的記在server_meta_舊版沒有記號的找得到就不重發()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        using var device = await TestDevice.AddAsync(host);
+        var writer = host.Services.GetRequiredService<SyncWriter>();
+        var catalog = host.Services.GetRequiredService<Catalog>();
+        await AppendAsync(host, device.Id, Batch(Ev(1, SyncEventKinds.LinkUpsert, Link("acct-1", "claude:org1:a@example.com"))));
+        await host.Services.GetRequiredService<PairingService>().RevokeAsync(device.Id, DeviceRegistryRules.RevokedRetired, null, null);
+        var info = host.Services.GetRequiredService<DeviceDirectory>().Get(device.Id)!;
+        var marker = "SELECT COUNT(*) FROM server_meta WHERE key = '" + RevocationCompletion.MarkerPrefix + device.Id + "'";
+        Count(host, marker).Should().Be(1);
+
+        await writer.WriteAsync(c => c.Execute("DELETE FROM server_meta WHERE key = $k", ("$k", RevocationCompletion.MarkerPrefix + device.Id)));
+        (await writer.WriteAsync(c => RevocationCompletion.Complete(c, catalog, [info]))).Should().BeEmpty("事件已經在了");
+        Count(host, marker).Should().Be(1, "找到之後補上記號");
+        ServerPayloads<DeviceRevokedPayload>(host, SyncEventKinds.DeviceRevoked).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task 依時間找事件的起點_中間有刪掉的也對()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        var writer = host.Services.GetRequiredService<SyncWriter>();
+        await writer.WriteAsync(c =>
+        {
+            c.Execute("DELETE FROM events");
+            for (var seq = 1000; seq < 1400; seq++)
+            {
+                if (seq % 7 < 4 || seq is > 1100 and < 1250)
+                    continue; // 壓縮刪掉的
+                c.Execute("INSERT INTO events(seq, stream, cls, author, kind, payload, created_at) VALUES($s, 'x', 'x', 'server', 'x', '{}', $t)", ("$s", seq), ("$t", seq * 10L));
+            }
+            foreach (var at in new long[] { 0, 10_000, 10_555, 11_800, 13_980, 99_999 })
+            {
+                var from = RevocationCompletion.FirstSeqAt(c, at);
+                var expected = c.Scalar("SELECT MIN(seq) FROM events WHERE created_at >= $t", ("$t", at));
+                c.Scalar("SELECT MIN(seq) FROM events WHERE seq >= $s", ("$s", from)).Should().Be(expected, "時間 {0}", at);
+            }
+        });
     }
 
     // ───── 工具 ─────

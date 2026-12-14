@@ -53,6 +53,9 @@ internal sealed class StartupTask(int order, string name, Func<CancellationToken
 /// </summary>
 internal sealed class StartupSequence(IEnumerable<IStartupTask> tasks, ILogger<StartupSequence> log) : IHostedLifecycleService
 {
+    /// <summary>一個步驟超過這麼久就記警告（事件記錄只收警告以上：啟動變慢要在健康閘門逾時之前就看得到）</summary>
+    private static readonly TimeSpan SlowStep = TimeSpan.FromSeconds(5);
+
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         foreach (var task in tasks.OrderBy(t => t.Order))
@@ -68,6 +71,8 @@ internal sealed class StartupSequence(IEnumerable<IStartupTask> tasks, ILogger<S
                 throw;
             }
             log.LogInformation("啟動步驟完成：{Step}（{Ms} ms）", task.Name, sw.ElapsedMilliseconds);
+            if (sw.Elapsed >= SlowStep)
+                log.LogWarning("啟動步驟很慢：{Step} 花了 {Ms} ms（部署的健康閘門只等 60 秒）", task.Name, sw.ElapsedMilliseconds);
         }
     }
 

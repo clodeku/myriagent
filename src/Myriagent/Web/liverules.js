@@ -1324,10 +1324,14 @@ export function ownerRunning(header, origin) {
 
 /**
  * 「瀏覽資料夾…」（D33）：瀏覽器版的對話與新對話（伺服器草稿，2026-10-27：伺服器把草稿的 listFiles dirsOnly 轉給選的那台，列它的最近資料夾）有；
- * 桌面用資料夾對話框，桌面的遠端草稿只能手輸路徑或挑最近用過的。
+ * 桌面這台的對話用資料夾對話框；桌面要在其他電腦開的新對話（remoteDraft）也有（2026-12-14 使用者要求：選好電腦就能瀏覽那台的資料夾）。
  * 執行中（副本看擁有者那邊的，ownerRunning）、沒連線、電腦離線、政策不是 Control（dirsOnly 是層級 2，要 Control）時停用並說明。回 {shown, enabled, reason}
  */
-export function folderPickerGate({ mode, origin, header, device, live, peer } = {}) {
+export function folderPickerGate({ mode, origin, header, device, live, peer, remoteDraft } = {}) {
+  if (remoteDraft && origin === 'draft' && !isHubMode(mode)) {
+    const reason = peer === 'down' ? PEER_DOWN_TEXT : peer !== 'live' ? '目前沒有連上伺服器，連上之後才能瀏覽資料夾' : remoteBlock(device, true, '瀏覽資料夾');
+    return { shown: true, enabled: !reason, reason };
+  }
   // 〔桌面遠端操作〕可以操作的副本同瀏覽器版（桌面的連線由 peer 判斷）
   if (controllable(origin, peer)) live = true;
   else if (!isHubMode(mode) || (origin !== 'remote' && origin !== 'draft')) return { shown: false, enabled: false, reason: null };

@@ -1,7 +1,7 @@
 // 電腦狀態面板的檔案傳輸（sync-protocol 14.15）：右鍵（觸控是長按）點一台電腦，
 // 瀏覽那台整台本機磁碟的資料夾與檔案（deviceBrowse）、多選下載（deviceFetch → 桌面 peerXferSave 寫進這台的資料夾／瀏覽器交給瀏覽器下載）、
 // 上傳（桌面 peerUpload {deviceId}／瀏覽器 E4 → devicePut；那台接收的進度看 deviceStats 的 xfers）。
-// 規則在 devicefilesrules.js；文字一律 textContent，class 一律 df- 前綴。
+// 選那台的工作資料夾（pickDeviceFolder，2026-12-14）用同一個 deviceBrowse，只列資料夾。規則在 devicefilesrules.js；文字一律 textContent，class 一律 df- 前綴。
 import { h, setHidden, fmtBytes, fmtRelative, baseName } from './util.js';
 import { icon, FILE_ICON } from './icons.js';
 import { state, post, postWithFiles, isHub, nextRequestId, newId, peerId } from './store.js';
@@ -22,6 +22,8 @@ const handheld = () => isHandheld({ coarsePointer: !!(coarseMq && coarseMq.match
 
 /** deviceBrowse 的 requestId → 對話框的工作階段 */
 const browses = new Map();
+/** 選工作資料夾時另外問的最近資料夾（listFiles dirsOnly）的 requestId → 挑選的工作階段 */
+const recentLists = new Map();
 /** deviceFetch 的 requestId → 傳輸 */
 const fetches = new Map();
 /** 桌面代傳的上傳（uploadId → 傳輸） */
@@ -267,6 +269,95 @@ async function droppedFiles(dt) {
   return out;
 }
 
+// ───── 選那台的工作資料夾（2026-12-14 使用者要求：在這台開其他電腦的對話時，要能瀏覽那台的資料夾選工作區） ─────
+
+/**
+ * 瀏覽那台整台的磁碟、選一個資料夾（對話的「瀏覽資料夾…」）：同檔案傳輸的 deviceBrowse，只列資料夾。
+ * current＝目前的工作資料夾、recent＝那台最近用過的（桌面的遠端草稿，標頭帶的）；askRecent＝對話 id：標頭沒有帶時另外問那台
+ * （listFiles dirsOnly，問不到就不列）。選定叫 onPick(path)，按取消不叫
+ */
+export function pickDeviceFolder(deviceId, { current = null, recent = [], askRecent = null, onPick }) {
+  const s = {
+    pick: { current, recent, onPick, after: false }, deviceId, path: null, parent: null, entries: [], selected: new Set(), anchor: null,
+    loading: false, error: null, truncated: false, requestId: null,
+  };
+  s.up = iconBtn('up', '上一層', () => browse(s, s.parent));
+  s.home = iconBtn('desktop', '磁碟與常用資料夾', () => browse(s, null));
+  s.input = h('input', { type: 'text', class: 'df-path', spellcheck: false, placeholder: '輸入路徑（例如 D:\\專案）後按 Enter', 'aria-label': '路徑', dataset: { field: 'pickInput' } });
+  s.input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    browse(s, R.normalizePath(s.input.value));
+  });
+  s.input.addEventListener('input', () => renderFooter(s));
+  s.refresh = iconBtn('refresh', '重新整理', () => browse(s, s.path));
+  s.crumbs = h('div', { class: 'df-crumbs', role: 'navigation', 'aria-label': '路徑' });
+  s.list = h('div', { class: 'df-list', role: 'list', tabIndex: -1 });
+  s.list.addEventListener('keydown', (e) => { if (e.key === 'Backspace' && s.path) { e.preventDefault(); browse(s, s.parent); } });
+  s.status = h('div', { class: 'df-status', 'aria-live': 'polite' });
+  s.selInfo = h('span', { class: 'df-sel', dataset: { field: 'pickPath' } });
+  s.pickBtn = h('button', { type: 'button', class: 'btn primary', dataset: { field: 'pickFolder' }, text: '選這個資料夾' });
+  s.pickBtn.addEventListener('click', () => {
+    const t = pickTargetOf(s);
+    if (!t.enabled) return;
+    if (t.check) { browse(s, t.path); s.pick.after = true; return; } // 打了還沒打開的路徑：那台打得開才選（onFiles）
+    finishPick(s);
+  });
+  const cancel = h('button', { type: 'button', class: 'btn', dataset: { field: 'pickCancel' }, text: '取消' });
+  cancel.addEventListener('click', () => s.d.close());
+  s.d = openDialog({
+    title: '選擇「' + nameOf(deviceId) + '」的工作資料夾', className: 'df-dlg df-pick', width: 680, initialFocus: s.list,
+    body: h('div', { class: 'df-body' }, h('div', { class: 'df-bar' }, s.home, s.up, s.input, s.refresh), s.crumbs, s.list, s.status),
+    footer: [s.selInfo, h('span', { class: 'grow' }), cancel, s.pickBtn],
+    onClose: () => { s.d = null; s.requestId = null; },
+  });
+  renderCrumbs(s);
+  renderList(s);
+  browse(s, null);
+  if (askRecent) askRecentFolders(s, askRecent);
+}
+
+const pickTargetOf = (s) => R.pickTarget({ path: s.path, typed: s.input.value, loading: s.loading, error: s.error });
+
+function finishPick(s) {
+  const { onPick } = s.pick;
+  const path = s.path;
+  s.d.close();
+  onPick(path);
+}
+
+/** 標頭沒有帶最近資料夾的對話（瀏覽器版、桌面的副本）：問那台，回來補在磁碟清單上面（onFiles）；被拒、沒回應就不列 */
+function askRecentFolders(s, conversationId) {
+  const rid = nextRequestId('dfr');
+  recentLists.set(rid, s);
+  const cid = post({ cmd: 'listFiles', requestId: rid, conversationId, path: null, dirsOnly: true });
+  if (cid === null) recentLists.delete(rid);
+  else track(cid, { onSettle: (st) => { if (st !== 'done') recentLists.delete(rid); } });
+}
+
+/** 挑選的清單：點了就打開那個資料夾；虛擬根分成「最近用過」與「磁碟與常用資料夾」 */
+function renderPickList(s) {
+  if (s.list.contains(document.activeElement)) s.list.focus({ preventScroll: true }); // 點的那一列要換掉了：焦點留在清單（Backspace 回上一層）
+  s.list.textContent = '';
+  const add = (name, path, note) => {
+    const row = h('button', { type: 'button', class: 'df-row df-dir', role: 'listitem', title: path },
+      h('span', { class: 'df-ic' }, icon('folder')), h('span', { class: 'df-name', text: name }), h('span', { class: 'df-when', text: note || '' }));
+    row.addEventListener('click', () => browse(s, path));
+    s.list.append(row);
+  };
+  if (s.path) {
+    for (const e of s.entries) add(e.name, e.path, typeof e.modified === 'number' ? fmtRelative(e.modified) : '');
+    return;
+  }
+  const recent = R.pickRecent(s.pick.current, s.pick.recent);
+  if (recent.length) {
+    s.list.append(h('div', { class: 'df-group', text: '最近用過' }));
+    for (const r of recent) add(r.path, r.path, r.current ? '目前的' : '');
+  }
+  if (s.entries.length) s.list.append(h('div', { class: 'df-group', text: '磁碟與常用資料夾' }));
+  for (const e of s.entries) add(e.name, e.path, '');
+}
+
 // ───── 瀏覽（deviceBrowse） ─────
 
 function browse(s, path) {
@@ -274,6 +365,7 @@ function browse(s, path) {
   s.requestId = rid;
   s.loading = true;
   s.error = null;
+  if (s.pick) s.pick.after = false;
   browses.set(rid, s);
   renderStatus(s);
   const cid = post({ cmd: 'deviceBrowse', deviceId: s.deviceId, requestId: rid, path: path || null });
@@ -295,6 +387,7 @@ function failBrowse(s, rid, text) {
   if (s.requestId !== rid) return;
   s.loading = false;
   s.error = text;
+  if (s.pick) s.pick.after = false;
   renderStatus(s);
 }
 
@@ -315,6 +408,15 @@ function failText(code, deviceId) {
 
 /** 宿主的 files：deviceBrowse 的回覆（conversationId 是 null、requestId 是自己送的）才收，回 true */
 export function onFiles(m) {
+  if (m && typeof m.requestId === 'string' && recentLists.has(m.requestId)) {
+    // 選工作資料夾的最近資料夾（帶對話 id；askRecentFolders）
+    const s = recentLists.get(m.requestId);
+    recentLists.delete(m.requestId);
+    if (!s.d || m.error) return true;
+    s.pick.recent = R.pickEntries(m.entries, true).map((e) => e.path);
+    if (!s.path) renderList(s);
+    return true;
+  }
   if (!m || m.conversationId || typeof m.requestId !== 'string' || !browses.has(m.requestId)) return false;
   const s = browses.get(m.requestId);
   browses.delete(m.requestId);
@@ -323,17 +425,21 @@ export function onFiles(m) {
   // 有錯誤也切到那一層（路徑列、上一層、空的清單），錯誤寫在清單下方：網路芳鄰的「網路」找不到電腦時要看得出已經在「網路」、可以直接輸入路徑
   // （2026-11-09 實機：以前留在上一層的清單，看起來像沒反應）；沒帶路徑的錯誤（舊版）照舊只顯示錯誤
   s.error = m.error || null;
+  const choose = !!s.pick && s.pick.after && !m.error;
+  if (s.pick) s.pick.after = false;
   if (m.error && typeof m.path !== 'string') { renderStatus(s); return true; }
   s.path = typeof m.path === 'string' ? m.path : null;
   s.parent = s.path ? (typeof m.parent === 'string' ? m.parent : null) : null;
-  s.entries = R.sortEntries(m.entries);
+  s.entries = s.pick ? R.pickEntries(m.entries, !s.path) : R.sortEntries(m.entries);
   s.truncated = !!m.truncated;
   s.selected = new Set();
   s.anchor = null;
   s.input.value = s.path || '';
+  if (choose && s.path) { finishPick(s); return true; }
   renderCrumbs(s);
   renderList(s);
   renderStatus(s);
+  if (s.pick) s.list.scrollTop = 0;
   return true;
 }
 
@@ -352,6 +458,7 @@ function renderCrumbs(s) {
 }
 
 function renderList(s) {
+  if (s.pick) { renderPickList(s); renderFooter(s); return; }
   s.list.textContent = '';
   s.entries.forEach((e, i) => {
     const dir = e.kind === 'dir';
@@ -385,13 +492,21 @@ function renderStatus(s) {
   if (s.loading) s.status.append(spinner('df-spin'), h('span', { text: '讀取中…' }));
   else if (s.error) s.status.append(icon('warning'), h('span', { class: 'df-err', text: s.error }));
   else if (s.preparing) s.status.append(spinner('df-spin'), h('span', { text: '手機正在準備選的檔案（相片、影片要先轉檔或複製），檔案大、數量多時要等一下才開始上傳' }));
-  else if (!s.entries.length) s.status.append(h('span', { text: s.path ? '這個資料夾是空的' : '沒有可以瀏覽的磁碟' }));
+  else if (!s.entries.length) s.status.append(h('span', { text: !s.path ? '沒有可以瀏覽的磁碟' : s.pick ? '裡面沒有資料夾' : '這個資料夾是空的' }));
   else if (s.truncated) s.status.append(h('span', { text: '項目太多，只列出前面的一部分' }));
   setHidden(s.status, !s.status.childNodes.length);
   s.list.classList.toggle('df-busy', !!s.loading);
+  if (s.pick) renderFooter(s);
 }
 
 function renderFooter(s) {
+  if (s.pick) {
+    const t = pickTargetOf(s);
+    s.selInfo.textContent = t.text;
+    s.selInfo.title = t.text;
+    s.pickBtn.disabled = !t.enabled;
+    return;
+  }
   const files = R.selectedFiles(s.entries, s.selected);
   const folders = R.selectedFolders(s.entries, s.selected);
   const bytes = files.reduce((a, f) => a + (typeof f.size === 'number' ? f.size : 0), 0);

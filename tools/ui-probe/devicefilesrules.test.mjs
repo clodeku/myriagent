@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   transferMenu, hubDeskMenu, HUB_DESK_ID, normalizePath, crumbs, isDriveRoot, sortEntries, selectAt, toggleAll, selectedFiles, nextToStart, isFinished,
   percent, stateText, parseXfers, applyXfer, uploadProblem, locationLabel, NETWORK_ROOT, isNetworkPath, canUploadHere, MAX_ACTIVE_DOWNLOADS, MAX_ACTIVE_UPLOADS, MAX_UPLOAD_BYTES,
+  pickEntries, pickRecent, pickTarget, PICK_NETWORK_TEXT,
   selectedFolders, FETCH_MANY_BATCH, chunk, splitRelative, downloadSubfolder, uploadSubfolder, folderProgress, folderText, browserFolderDownloadProblem, uniqueBrowserName,
 } from '../../src/Myriagent/Web/devicefilesrules.js';
 
@@ -408,4 +409,28 @@ test('stateText：iPhone、iPad 交給分享選單的下載另外說明', () => 
   assert.equal(stateText({ state: 'done', dir: 'down', shared: true, browser: true }), '已交給分享選單');
   assert.equal(stateText({ state: 'done', dir: 'down', browser: true }), '已交給瀏覽器下載');
   assert.equal(stateText({ state: 'done', dir: 'down' }), '已下載');
+});
+
+test('pickEntries：選工作資料夾只列資料夾，網路芳鄰與對應的網路磁碟機不列，虛擬根照那台的順序', () => {
+  const d = (name, path, kind = 'dir') => ({ name, path, kind });
+  const root = [d('系統 (C:)', 'C:\\'), d('資料 (D:)', 'D:\\'), d('桌面', 'C:\\Users\\me\\Desktop'), d('Z: (\\\\NAS\\資料)', 'Z:\\'), d('網路', '\\\\')];
+  assert.deepEqual(pickEntries(root, true).map((e) => e.name), ['系統 (C:)', '資料 (D:)', '桌面']);
+  assert.deepEqual(pickEntries([d('b', 'C:\\b'), d('a.txt', 'C:\\a.txt', 'doc'), d('a10', 'C:\\a10'), d('a2', 'C:\\a2')], false).map((e) => e.name), ['a2', 'a10', 'b']);
+  assert.deepEqual(pickEntries(null, true), []);
+});
+
+test('pickRecent：目前的排第一、不分大小寫去重、網路路徑不列、有上限', () => {
+  assert.deepEqual(pickRecent('c:\\repo\\A', ['C:\\repo\\a', 'D:\\x', '\\\\nas\\s', null]), [{ path: 'C:\\repo\\A', current: true }, { path: 'D:\\x', current: false }]);
+  assert.deepEqual(pickRecent(null, undefined), []);
+  assert.equal(pickRecent(null, Array.from({ length: 20 }, (_, i) => 'C:\\' + i)).length, 8);
+});
+
+test('pickTarget：打開的資料夾直接選；路徑列打了別的先打開再選；網路、讀取中、有錯誤不能選', () => {
+  assert.equal(pickTarget({ path: null, typed: '' }).enabled, false);
+  assert.deepEqual(pickTarget({ path: 'C:\\a', typed: 'C:\\a' }), { enabled: true, path: 'C:\\a', check: false, text: 'C:\\a' });
+  assert.deepEqual(pickTarget({ path: 'C:\\a', typed: 'd:/b/' }), { enabled: true, path: 'D:\\b', check: true, text: 'D:\\b' });
+  assert.equal(pickTarget({ path: 'C:\\a', typed: 'C:\\a', loading: true }).enabled, false);
+  assert.equal(pickTarget({ path: 'C:\\a', typed: 'C:\\a', error: 'x' }).enabled, false);
+  assert.equal(pickTarget({ path: 'C:\\a', typed: 'C:\\b', error: 'x' }).enabled, true, '上一個打不開，換一個照樣可以試');
+  assert.deepEqual(pickTarget({ path: null, typed: '\\\\nas\\s' }), { enabled: false, path: null, check: false, text: PICK_NETWORK_TEXT });
 });

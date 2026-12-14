@@ -50,7 +50,7 @@ const GROK_ALIAS = 'e2e-grok';
 const AGY_ALIAS = 'e2e-agy';
 const GROK_N = 40;
 // 標頭的權限選單（AgentPermissionModes.For；Antigravity 不能在對話中詢問）與送出鈕的說明（composer.js）
-const MODES = { Grok: ['Ask', 'AcceptEdits', 'Plan', 'Auto', 'FullAccess'], Antigravity: ['AcceptEdits', 'Plan', 'Auto', 'FullAccess'] };
+const MODES = { Grok: ['Ask', 'AcceptEdits', 'Plan', 'Auto', 'FullAccess'], Antigravity: ['Ask', 'AcceptEdits', 'Plan', 'Auto', 'FullAccess'] };
 const QUEUE_TITLE = '加入佇列（這一輪完成後送出）';
 const STREAM_N = 40;
 const SEED = { count: 3, olderThanDays: 1, itemsPerConversation: 6, seed: 20261021, baseTimeUtc: '2026-10-20T00:00:00Z' };
@@ -372,8 +372,8 @@ try {
   const sendAgy = await waitFor(() => frames.slice(fAgy).find((f) => f.page === 'P' && f.kind === 'cmd' && f.cmd === 'send') ?? null, 5000);
   const sendAgyRes = sendAgy ? await waitResult(P, sendAgy.commandId, 15000) : null;
   const doneAgy = await waitFor(async () => ((await latestList(P))?.find((c) => c.id === conv.agy)?.running === false ? true : null), 15000);
-  step('Antigravity 的對話：標頭照代理種類（沒有「每步詢問」）、沒有卡片、從網頁送出', !!agyLoaded && headAgy?.provider === 'Antigravity' && headAgy.steer === false
-    && headAgy.permission === 'AcceptEdits' && JSON.stringify(headAgy.modes) === JSON.stringify(MODES.Antigravity)
+  step('Antigravity 的對話：標頭照代理種類（ACP 起也有「每步詢問」）、沒有卡片、從網頁送出', !!agyLoaded && headAgy?.provider === 'Antigravity' && headAgy.steer === false
+    && headAgy.permission === 'Ask' && JSON.stringify(headAgy.modes) === JSON.stringify(MODES.Antigravity)
     && kindsAgy.includes('Tool') && !kindsAgy.some((k) => ['Approval', 'Question', 'PlanApproval'].includes(k)) && sendAgyRes?.state === 'done' && !!doneAgy,
   `標頭 provider ${headAgy?.provider ?? '—'}、steer ${headAgy?.steer}、權限 ${headAgy?.permission ?? '—'}（選單 ${(headAgy?.modes ?? []).join('/')}）；項目 ${kindsAgy.join('、')}；送出 ${sendAgyRes?.state ?? '—'}、${doneAgy ? '跑完' : '15 秒內沒跑完'}`,
   { header: headAgy, kinds: kindsAgy, send: sendAgy });
@@ -618,27 +618,31 @@ try {
       + opened.map((o) => `${o.label} ${o.href ?? '沒有網址'}：${o.status ?? '—'}、${o.contentType ?? '—'}、CSP ${o.csp === MEDIA_CSP ? '相同' : o.csp ?? '—'}、nosniff ${o.nosniff}、執行 ${o.marks + o.dialogs} 次`).join('；'),
     { control: ctrl, opened, note: '電腦宣告的型別不在白名單時伺服器改成 octet-stream 加 attachment（MediaHeaderRules.SafeMediaContentType），真的電腦宣告不出 SVG／HTML 的 /m/：以內容是 SVG 的 .png 與 /f/ 的 .svg、.html 代替' });
 
-  // dirsOnly：資料夾選單「瀏覽資料夾…」→ 目前的工作資料夾 → picked → 選這個資料夾 → setFolder
+  // 資料夾選單「瀏覽資料夾…」（2026-12-14 起是瀏覽那台整台磁碟的對話框）：虛擬根 → 打路徑打開外層 → 點 picked → 選這個資料夾 → setFolder。
+  // 放在裝置的資料根目錄之外（app 自己的資料不給瀏覽）
+  const pickOuter = `${device.data}-pick`;
+  fs.mkdirSync(path.join(pickOuter, 'picked'), { recursive: true });
   await M.page.keyboard.press('Escape');
   const f12 = frames.length;
   await M.page.click(convSel(conv.cards) + ' .ch-folder');
   await M.page.waitForSelector('.menu', { timeout: 5000 });
   await M.page.locator('.menu .menu-item', { hasText: '瀏覽資料夾…' }).first().click();
-  const pickTop = await waitFor(async () => { const d = await drawerState(M, conv.cards); return d && d.picking && d.names.includes('目前的工作資料夾') ? d : null; }, 10000);
-  await clickEntry(M, conv.cards, '目前的工作資料夾');
-  const pickWs = await waitFor(async () => { const d = await drawerState(M, conv.cards); return d && d.names.includes('picked') ? d : null; }, 10000);
-  await clickEntry(M, conv.cards, 'picked');
-  const pickSub = await waitFor(async () => { const d = await drawerState(M, conv.cards); return d && /[\\/]picked$/.test(d.pickPath) && !d.pickDisabled ? d : null; }, 10000);
-  if (pickSub) await M.page.click(convSel(conv.cards) + ' [data-field="pickFolder"]');
+  const pickTop = await waitFor(async () => { const d = await pickState(M); return d && !d.busy && d.names.some((n) => /\([A-Z]:\)$/.test(n)) ? d : null; }, 10000);
+  if (pickTop) { await M.page.fill('.df-pick .df-path', pickOuter); await M.page.press('.df-pick .df-path', 'Enter'); }
+  const pickOut = await waitFor(async () => { const d = await pickState(M); return d && !d.busy && d.names.includes('picked') ? d : null; }, 10000);
+  if (pickOut) await M.page.locator('.df-pick .df-row', { hasText: 'picked' }).first().click();
+  const pickSub = await waitFor(async () => { const d = await pickState(M); return d && /[\\/]picked$/.test(d.path) && !d.disabled ? d : null; }, 10000);
+  if (pickSub) await M.page.click('.df-pick [data-field="pickFolder"]');
   const setF = await waitFor(() => frames.slice(f12).find((f) => f.page === 'M' && f.kind === 'cmd' && f.cmd === 'setFolder') ?? null, 5000);
   const setRes = setF ? await waitResult(M, setF.commandId, 15000) : null;
-  const dirLists = frames.slice(f12).filter((f) => f.page === 'M' && f.kind === 'cmd' && f.cmd === 'listFiles');
+  const browsesSent = frames.slice(f12).filter((f) => f.page === 'M' && f.kind === 'cmd' && f.cmd === 'deviceBrowse');
   const folderNow = await waitFor(() => M.page.evaluate((sel) => { const c = document.querySelector(sel + ' .ch-folder .chip-label'); return c && /picked/.test(c.textContent) ? c.textContent : null; }, convSel(conv.cards)), 10000);
-  step('dirsOnly 選資料夾後 setFolder', !!pickTop && !!pickWs && !!pickSub && dirLists.length >= 2 && dirLists.every((f) => f.dirsOnly === true) && dirLists[0].path === null
-    && !!setF && path.normalize(setF.path ?? '') === path.join(workspace, 'picked') && setRes?.state === 'done' && !!folderNow,
-  `抽屜挑選模式${pickTop ? `（最上層 ${pickTop.names.join('、')}）` : '沒有出現'}；listFiles ${dirLists.length} 次、都帶 dirsOnly ${dirLists.every((f) => f.dirsOnly === true)}、第一次 path ${dirLists[0] ? dirLists[0].path : '—'}；`
+  step('瀏覽那台的資料夾後 setFolder', !!pickTop && !!pickOut && !!pickSub && browsesSent.length === 3 && browsesSent.every((f) => !!f.deviceId) && browsesSent[0].path === null
+    && !!setF && path.normalize(setF.path ?? '').toLowerCase() === path.join(pickOuter, 'picked').toLowerCase() && setRes?.state === 'done' && !!folderNow,
+  `對話框${pickTop ? `（最上層 ${pickTop.names.join('、')}）` : '沒有出現'}；deviceBrowse ${browsesSent.length} 次；`
     + `setFolder ${setF ? setF.path : '沒送'}、結果 ${setRes ? setRes.state : '—'}；資料夾晶片「${folderNow ?? '—'}」`,
-  { top: pickTop, workspace: pickWs, sub: pickSub, lists: dirLists, setFolder: setF, result: setRes });
+  { top: pickTop, outer: pickOut, sub: pickSub, browses: browsesSent, setFolder: setF, result: setRes });
+  fs.rmSync(pickOuter, { recursive: true, force: true });
 
   // ───── 15. admin stop 後在同一個資料根重啟：重連、重新 open、結果不明、沒有換版橫幅、草稿重開 ─────
   await M.page.bringToFront();
@@ -1234,6 +1238,15 @@ const drawerState = (app, id) => app.page.evaluate((cid) => {
     pickPath: pp ? pp.textContent : '', pickDisabled: !!pick && pick.disabled,
   };
 }, id).catch(() => null);
+/** 選工作資料夾的對話框（devicefiles.pickDeviceFolder）：每列的名稱、目前的路徑、按鈕、讀取中 */
+const pickState = (app) => app.page.evaluate(() => {
+  const d = document.querySelector('.df-pick');
+  if (!d) return null;
+  return {
+    names: [...d.querySelectorAll('.df-row .df-name')].map((n) => n.textContent), path: d.querySelector('[data-field="pickPath"]').textContent,
+    disabled: d.querySelector('[data-field="pickFolder"]').disabled, busy: d.querySelector('.df-list').classList.contains('df-busy'),
+  };
+}).catch(() => null);
 const drawerNames = async (app, id) => { const d = await drawerState(app, id); return d && d.open ? d.names : null; };
 const clickEntry = (app, id, name) => app.page.evaluate(([sel, n]) => {
   const fe = [...document.querySelectorAll(sel + ' .drawer .dr-body .fe')].find((x) => x.querySelector('.fe-name').textContent === n);

@@ -34,6 +34,7 @@ import { SENDING_TIMEOUT_MS, ACCEPTED_LINGER_MS, matchSent, queuedSent, rejected
 import { pauseFramedVideos } from './framedvideo.js';
 import { ScrollAnchor } from './scrollanchor.js';
 import { isFlashing } from './attnflash.js';
+import { pickDeviceFolder } from './devicefiles.js';
 import { goalView, canRewind } from './claudeoptrules.js';
 import { goalSummary, GOAL_STATUS } from './codexrules.js';
 import { openCodexPanel } from './codexcontrols.js';
@@ -373,8 +374,8 @@ export class ConvView {
 
   /** 「瀏覽資料夾…」的閘門（liverules.folderPickerGate，D33）：{shown, enabled, reason} */
   folderPicker() {
-    const { mode, origin, device, header, peer } = this.liveInfo();
-    return folderPickerGate({ mode, origin, header, device, live: hubLive(), peer });
+    const { mode, origin, device, header, peer, remoteDraft } = this.liveInfo();
+    return folderPickerGate({ mode, origin, header, device, live: hubLive(), peer, remoteDraft });
   }
 
   /** 〔遠端〕其他電腦的對話（瀏覽器版、桌面的副本）的帳戶選單：只列那台已登入的帳戶（liverules.remoteAccountMenu）；這台的對話與草稿 remote 是 false */
@@ -2664,8 +2665,9 @@ export class ConvView {
     const dir = hd.workingDirectory || '';
     const recent = (hd.recentFolders || []).filter((p) => p && p.toLowerCase() !== dir.toLowerCase()).slice(0, 6);
     // 〔遠端〕瀏覽器版沒有檔案總管、資料夾對話框與附件資料夾（不在遠端指令型錄）：以「瀏覽資料夾…」挑那台的資料夾
-    // （listFiles dirsOnly，那台要是 Control，D33；新對話由伺服器轉給選的那台，2026-10-27），挑不到時手輸路徑（setFolder）
-    // 〔桌面遠端操作〕要在其他電腦開的新對話同瀏覽器版的草稿：手輸路徑或挑那台最近用過的（宿主從那台的副本取），第一次送出時那台檢查
+    // （openFolderPicker，那台要是 Control，D33），挑不到時手輸路徑（setFolder）
+    // 〔桌面遠端操作〕要在其他電腦開的新對話同瀏覽器版的草稿：瀏覽那台的資料夾（2026-12-14）、手輸路徑或挑那台最近用過的
+    // （宿主從那台的副本取），第一次送出時那台檢查
     const remoteDraft = this.isRemoteDraft();
     const remote = this.remoteLike() || remoteDraft;
     const devName = remoteDraft ? ((this.liveInfo().device || {}).name || '那台電腦') : '';
@@ -2698,10 +2700,24 @@ export class ConvView {
     openMenu(this.folderChip, items, { minWidth: 300, className: 'menu-folder' });
   }
 
-  /** 〔遠端〕「瀏覽資料夾…」（D33）：檔案抽屜的挑選模式（listFiles dirsOnly），選定後送 setFolder（那台檢查存不存在、在不在禁止清單） */
+  /**
+   * 〔遠端〕「瀏覽資料夾…」：開對話框瀏覽那台整台的磁碟（devicefiles.pickDeviceFolder，2026-12-14；以前在檔案抽屜裡只列得出那台最近用過的，
+   * 桌面要在其他電腦開的新對話則完全不能瀏覽），選定後送 setFolder（那台檢查存不存在、在不在禁止清單）。
+   * 瀏覽器版的新對話沒有指定電腦時（送出時伺服器才挑）不知道要瀏覽哪一台：照舊以檔案抽屜的挑選模式列最近資料夾（listFiles dirsOnly，D33）
+   */
   openFolderPicker() {
     const fp = this.folderPicker();
     if (!fp.enabled) { if (fp.reason) toast(fp.reason, 'error'); return; }
+    const hd = this.header;
+    if (hd.deviceId) {
+      pickDeviceFolder(hd.deviceId, {
+        current: hd.customFolder ? hd.workingDirectory : null,
+        recent: hd.recentFolders,
+        askRecent: this.isRemoteDraft() ? null : this.id,
+        onPick: (path) => { if (this.header && !this.folderBusy()) post({ cmd: 'setFolder', conversationId: this.id, path }); },
+      });
+      return;
+    }
     this.ensureDrawer();
     this.drawer.pick({
       onPick: (path) => { if (this.header && !this.folderBusy()) post({ cmd: 'setFolder', conversationId: this.id, path }); },

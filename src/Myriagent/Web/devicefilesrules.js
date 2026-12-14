@@ -98,6 +98,51 @@ export function canUploadHere(path) {
   return path.slice(2).split('\\').filter(Boolean).length >= 2;
 }
 
+// ───── 選那台的工作資料夾（2026-12-14，devicefiles.js 的 pickDeviceFolder） ─────
+
+/** 網路上的資料夾不能當其他電腦的對話的工作資料夾（那台的 RemoteFolderProbe、桌面草稿的 PeerDraftRules.Folder 都不收） */
+export const PICK_NETWORK_TEXT = '網路上的資料夾不能當工作資料夾，請選那台電腦磁碟裡的資料夾';
+
+/**
+ * 挑選時列出的項目：只有資料夾，依名稱排序；網路芳鄰的「網路」與對應的網路磁碟機（名稱是「Z: (\\NAS\資料)」）選了也不能用，不列。
+ * 虛擬根（root 是 true）照那台回的順序（磁碟、桌面、文件…），不重新排
+ */
+export function pickEntries(entries, root) {
+  const list = (Array.isArray(entries) ? entries : []).filter((e) => isObj(e) && e.kind === 'dir' && str(e.name) && str(e.path)
+    && !isNetworkPath(e.path) && !(root && /^[A-Za-z]: \(\\\\/.test(e.name)));
+  return root ? list : sortEntries(list);
+}
+
+/** 虛擬根最上面的「最近用過」：目前的工作資料夾（current）排第一，其他照順序，不分大小寫去重；最多 max 個。回 [{ path, current }] */
+export function pickRecent(current, recent, max = 8) {
+  const out = [];
+  const seen = new Set();
+  const add = (p, isCurrent) => {
+    const path = normalizePath(p);
+    if (!path || isNetworkPath(path) || seen.has(path.toLowerCase()) || out.length >= max) return;
+    seen.add(path.toLowerCase());
+    out.push({ path, current: isCurrent });
+  };
+  add(current, true);
+  for (const p of Array.isArray(recent) ? recent : []) add(p, false);
+  return out;
+}
+
+/**
+ * 「選這個資料夾」按下去選的是哪一個：路徑列的字就是目前打開的資料夾 → 直接選（check 是 false）；路徑列打了別的路徑 → 先請那台打開它，
+ * 打得開才選（check 是 true）。回 { enabled, path, check, text }；text 是按鈕左邊的說明
+ */
+export function pickTarget({ path, typed, loading, error } = {}) {
+  const want = normalizePath(typed);
+  const off = (text) => ({ enabled: false, path: null, check: false, text });
+  if (!want) return off('打開要用的資料夾，再按「選這個資料夾」');
+  if (isNetworkPath(want)) return off(PICK_NETWORK_TEXT);
+  const here = normalizePath(path);
+  const same = !!here && here.toLowerCase() === want.toLowerCase();
+  if (loading || (same && error)) return off(want);
+  return { enabled: true, path: same ? path : want, check: !same, text: want };
+}
+
 /** 磁碟根目錄（「X:\」） */
 export const isDriveRoot = (p) => typeof p === 'string' && /^[A-Za-z]:\\$/.test(p);
 

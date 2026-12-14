@@ -1104,6 +1104,15 @@ test('folderPickerGate_桌面可以操作的副本_執行中看擁有者那邊�
   assert.deepEqual(g({ running: false, replica: { running: false } }, 'down'), { shown: false, enabled: false, reason: null }, '不能操作的副本沒有這一項');
 });
 
+test('folderPickerGate_桌面要在其他電腦開的新對話_選好電腦就能瀏覽', () => {
+  const g = (over) => L.folderPickerGate(Object.assign({ mode: 'desktop', origin: 'draft', remoteDraft: true, header: { running: false }, device: dev(), peer: 'live' }, over));
+  assert.deepEqual(g({}), { shown: true, enabled: true, reason: null });
+  assert.deepEqual(g({ peer: 'down' }), { shown: true, enabled: false, reason: L.PEER_DOWN_TEXT });
+  assert.equal(g({ peer: 'off' }).enabled, false);
+  assert.deepEqual(g({ device: dev({ online: false }) }), { shown: true, enabled: false, reason: '電腦離線：OFFICE-PC 重新上線後才能瀏覽資料夾' });
+  assert.deepEqual(g({ device: dev({ level: 'View', name: 'HOME-PC' }) }), { shown: true, enabled: false, reason: '在 HOME-PC 的設定中允許遠端操作' });
+});
+
 test('listFailText_新對話被拒成invalid是那台版本太舊', () => {
   assert.equal(L.listFailText('invalid', true), L.FOLDER_LIST_OLD_TEXT);
   assert.equal(L.listFailText('policy', true), '讀不到這個資料夾');

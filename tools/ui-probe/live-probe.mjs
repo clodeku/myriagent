@@ -4841,50 +4841,98 @@ function serveListFiles(hub) {
   });
 }
 
+/** 選工作資料夾的對話框（devicefiles.pickDeviceFolder，2026-12-14）：標題、分組、每列的名稱、路徑列、按鈕 */
+const folderPick = (app) => app.page.evaluate(() => {
+  const d = document.querySelector('.df-pick');
+  if (!d) return null;
+  const btn = d.querySelector('[data-field="pickFolder"]');
+  return {
+    title: d.querySelector('.dlg-title').textContent, groups: [...d.querySelectorAll('.df-group')].map((n) => n.textContent),
+    names: [...d.querySelectorAll('.df-row .df-name')].map((n) => n.textContent), input: d.querySelector('.df-path').value,
+    path: d.querySelector('[data-field="pickPath"]').textContent, disabled: btn.disabled, busy: d.querySelector('.df-list').classList.contains('df-busy'),
+    status: (d.querySelector('.df-status:not([hidden])') || {}).textContent || null,
+  };
+});
+const untilPick = (app, pred, ms = 3000) => until(async () => { const d = await folderPick(app); return d && !d.busy && pred(d) ? d : null; }, ms);
+const clickPickRow = (app, name) => app.page.evaluate((n) => {
+  const r = [...document.querySelectorAll('.df-pick .df-row')].find((x) => x.querySelector('.df-name').textContent === n);
+  if (r) r.click();
+  return !!r;
+}, name);
+/** deviceBrowse 的回覆：磁碟與常用資料夾（含選了也不能用的網路）、往下是兩個資料夾與一個檔 */
+function browseReply(cmd) {
+  const base = { type: 'files', requestId: cmd.requestId, conversationId: null, root: null, truncated: false, error: null };
+  if (!cmd.path) {
+    return Object.assign(base, { path: null, parent: null,
+      entries: [dirEntry('系統 (C:)', 'C:\\'), dirEntry('資料 (D:)', 'D:\\'), dirEntry('桌面', 'C:\\Users\\lin\\Desktop'), dirEntry('Z: (\\\\NAS\\資料)', 'Z:\\'), dirEntry('網路', '\\\\')] });
+  }
+  const at = (n) => (cmd.path.endsWith('\\') ? cmd.path : cmd.path + '\\') + n;
+  return Object.assign(base, { path: cmd.path, parent: cmd.path.length <= 3 ? null : cmd.path.slice(0, Math.max(3, cmd.path.lastIndexOf('\\'))),
+    entries: [dirEntry('work', at('work')), { name: 'readme.txt', path: at('readme.txt'), kind: 'doc', size: 5, modified: NOW, hidden: false }, dirEntry('archive', at('archive'))] });
+}
+
 async function runDirsPicker() {
+  // 「瀏覽資料夾…」瀏覽那台整台的磁碟（2026-12-14 使用者要求；以前只列得出那台最近用過的）：deviceBrowse 帶電腦的 id，最近用過的另外問那台
   const app = await openWithLayout('dirs-picker', layoutOf([[[LF.CONV.idle], LF.CONV.idle], [[LF.CONV.view], LF.CONV.view]]));
   const { hub } = app;
   await waitLoaded(app, [LF.CONV.idle, LF.CONV.view]);
   serveListFiles(hub);
+  let refuse = false;
+  hub.onCmd('deviceBrowse', (cmd, arg) => ({ push: refuse ? [serverResult(arg.commandId, 'rejected', 'policy')] : [browseReply(cmd), serverResult(arg.commandId, 'done')] }));
   hub.onCmd('setFolder', (cmd, arg) => ({ push: [serverResult(arg.commandId, 'done')] }));
   const id = LF.CONV.idle;
-  await app.page.click(convSel(id) + ' .ch-folder');
-  await app.page.waitForSelector('.menu');
-  const menu = await menuState(app);
-  await clickMenu(app, '瀏覽資料夾…');
-  const top = await until(async () => { const d = await drawerState(app, id); return d && d.open && d.names.length === 3 ? d : null; }, 3000);
+  const openIt = async () => { await app.page.click(convSel(id) + ' .ch-folder'); await app.page.waitForSelector('.menu'); const m = await menuState(app); await clickMenu(app, '瀏覽資料夾…'); return m; };
+  const menu = await openIt();
+  const top = await untilPick(app, (d) => d.groups.length === 2 && d.names.length >= 5);
+  const b1 = hub.cmds('deviceBrowse').at(-1);
   const l1 = hub.cmds('listFiles').at(-1);
-  await clickEntry(app, id, 'C:\\repo\\alpha');
-  const sub = await until(async () => { const d = await drawerState(app, id); return d && d.pickPath === 'C:\\repo\\alpha' && d.names.length === 2 ? d : null; }, 3000);
-  const l2 = hub.cmds('listFiles').at(-1);
   await shot(app, 'hub-dirs-picker-1440');
+  await clickPickRow(app, '資料 (D:)');
+  const drive = await untilPick(app, (d) => d.path === 'D:\\');
+  await clickPickRow(app, 'work');
+  const sub = await untilPick(app, (d) => d.path === 'D:\\work');
+  await shot(app, 'hub-dirs-picker-sub-1440');
   const set0 = hub.cmds('setFolder').length;
-  await app.page.click(convSel(id) + ' [data-field="pickFolder"]');
+  await app.page.click('.df-pick [data-field="pickFolder"]');
   const set = await until(() => hub.cmds('setFolder')[set0] || null, 3000);
-  await sleep(250);
-  const closed = await drawerState(app, id);
-  const lists = hub.cmds('listFiles').length;
-  check('hubDirsOnlyPicker', menu.some((x) => x.label === '瀏覽資料夾…' && !x.disabled) && !!top && top.picking && top.title === '選擇工作資料夾' && top.pickDisabled
-    && JSON.stringify(top.names) === JSON.stringify(['目前的工作資料夾', 'C:\\repo\\alpha', 'D:\\work\\beta']) && top.crumbs[0] === '最近的資料夾'
-    && !!l1 && l1.cmd.dirsOnly === true && l1.cmd.path === null && l1.cmd.conversationId === id
-    && !!sub && !sub.pickDisabled && /（只列出前 2 筆）/.test(sub.foot) && sub.foot.startsWith('2 個資料夾') && JSON.stringify(sub.names) === JSON.stringify(['src', 'docs'])
-    && !!l2 && l2.cmd.dirsOnly === true && l2.cmd.path === 'C:\\repo\\alpha'
-    && !!set && set.cmd.path === 'C:\\repo\\alpha' && set.cmd.conversationId === id && !!closed && !closed.open && !closed.picking && lists === 2,
-  { menu: menu.map((x) => x.label), top, l1: l1 && l1.cmd, sub, l2: l2 && l2.cmd, set: set && set.cmd, closed, lists });
+  const closed = await until(async () => ((await folderPick(app)) ? null : true), 2000);
+  check('hubDirsOnlyPicker', menu.some((x) => x.label === '瀏覽資料夾…' && !x.disabled) && !!top && top.title === '選擇「OFFICE-PC」的工作資料夾' && top.disabled
+    && JSON.stringify(top.groups) === JSON.stringify(['最近用過', '磁碟與常用資料夾'])
+    && top.names.includes('C:\\repo\\alpha') && top.names.includes('系統 (C:)') && top.names.includes('桌面') && !top.names.some((n) => /網路|NAS/.test(n))
+    && b1.cmd.deviceId === LF.DEVICE.control && b1.cmd.path === null && !!l1 && l1.cmd.dirsOnly === true && l1.cmd.path === null && l1.cmd.conversationId === id
+    && !!drive && JSON.stringify(drive.names) === JSON.stringify(['archive', 'work']) && !drive.disabled && !!sub && !sub.disabled
+    && !!set && set.cmd.path === 'D:\\work' && set.cmd.conversationId === id && !!closed,
+  { menu: menu.map((x) => x.label), top, b1: b1 && b1.cmd, l1: l1 && l1.cmd, drive, sub, set: set && set.cmd, closed });
+  // 路徑列直接打路徑再按「選這個資料夾」：那台打得開才選；被拒時留在對話框說明，最近用過的照列
+  await openIt();
+  await untilPick(app, (d) => d.groups.length === 2);
+  refuse = true;
+  await app.page.fill('.df-pick .df-path', 'E:\\secret');
+  const set1 = hub.cmds('setFolder').length;
+  await app.page.click('.df-pick [data-field="pickFolder"]');
+  const refused = await untilPick(app, (d) => !!d.status && /不允許這個路徑/.test(d.status));
+  refuse = false;
+  await app.page.fill('.df-pick .df-path', 'E:/data/');
+  await app.page.click('.df-pick [data-field="pickFolder"]');
+  const typed = await until(() => hub.cmds('setFolder')[set1] || null, 3000);
+  check('hubDirsPickerTyped', !!refused && refused.names.includes('C:\\repo\\alpha') && !!typed && typed.cmd.path === 'E:\\data' && hub.cmds('setFolder').length === set1 + 1,
+    { refused, typed: typed && typed.cmd });
+  const lists = hub.cmds('deviceBrowse').length;
   // HOME-PC 是 View：「瀏覽資料夾…」停用並說明
   await app.page.click(convSel(LF.CONV.view) + ' .ch-folder');
   await app.page.waitForSelector('.menu');
   const vmenu = await app.page.evaluate(() => [...document.querySelectorAll('.menu > .menu-item')].map((n) => ({ label: n.querySelector('.mi-label').textContent, desc: (n.querySelector('.mi-desc') || {}).textContent || null, disabled: n.disabled })));
   await closeMenu(app);
   const item = vmenu.find((x) => x.label === '瀏覽資料夾…');
-  check('hubDirsOnlyNeedsControl', !!item && item.disabled && item.desc === '在 HOME-PC 的設定中允許遠端操作' && hub.cmds('listFiles').length === lists, { item, lists: hub.cmds('listFiles').length - lists });
+  check('hubDirsOnlyNeedsControl', !!item && item.disabled && item.desc === '在 HOME-PC 的設定中允許遠端操作' && hub.cmds('deviceBrowse').length === lists, { item, lists: hub.cmds('deviceBrowse').length - lists });
   await HP.closePage(app);
 }
 
 /** 新對話（伺服器草稿）的「瀏覽資料夾…」（2026-10-27）：同樣送 listFiles dirsOnly（伺服器轉給選的那台），root 是 null（沒有「目前的工作資料夾」）；那台太舊（invalid）時說明 */
 async function runDraftDirsPicker() {
   const id = LF.DRAFT;
-  const app = await openWithLayout('draft-dirs-picker', layoutOf([[[id], id]]));
+  // 沒有指定電腦的草稿（送出時伺服器才挑）：不知道瀏覽哪一台，照舊以檔案抽屜列最近資料夾；指定了電腦的同 runDirsPicker 的對話框
+  const app = await openWithLayout('draft-dirs-picker', layoutOf([[[id], id]]), { serve: { draft: () => ({ deviceId: null }) } });
   const { hub } = app;
   await waitLoaded(app, [id]);
   let reject = false;
@@ -5522,15 +5570,14 @@ async function screensAt(vp, results) {
   const uerr = await untilChips(app, LF.CONV.idle, (s) => s.chips.some((c) => c.state === 'error'), 4000);
   await snap('upload-error', !!uerr && uerr.chips.find((c) => c.state === 'error').sub === '伺服器存檔案的磁碟空間不足，請稍後再試', uerr);
   serveListFiles(hub);
+  hub.onCmd('deviceBrowse', (cmd, arg) => ({ push: [browseReply(cmd), serverResult(arg.commandId, 'done')] }));
   await page.click(convSel(LF.CONV.idle) + ' .ch-folder');
   await page.waitForSelector('.menu');
   await clickMenu(app, '瀏覽資料夾…');
-  await until(async () => { const d = await drawerState(app, LF.CONV.idle); return d && d.open && d.names.length === 3 ? d : null; }, 3000);
-  await clickEntry(app, LF.CONV.idle, 'C:\\repo\\alpha');
-  const dp = await until(async () => { const d = await drawerState(app, LF.CONV.idle); return d && d.pickPath === 'C:\\repo\\alpha' && d.names.length === 2 ? d : null; }, 3000);
-  await snap('dirs-picker', !!dp && dp.picking && dp.bar && !dp.pickDisabled, dp);
-  await page.click(convSel(LF.CONV.idle) + ' [data-field="pickCancel"]');
-  await until(async () => { const d = await drawerState(app, LF.CONV.idle); return d && !d.open ? d : null; }, 2000);
+  const dp = await untilPick(app, (d) => d.groups.length === 2);
+  await snap('dirs-picker', !!dp && dp.names.includes('系統 (C:)'), dp);
+  await page.click('.df-pick [data-field="pickCancel"]');
+  await until(async () => ((await anyDialog(app)) === 0 ? true : null), 2000);
 
   // build 橫幅（有沒送出的字，不自動重新載入）
   await typeInto(app, LF.CONV.idle, '還沒送出的字');
@@ -6344,7 +6391,7 @@ async function runPeerDraftPaste() {
 async function runPeerDraftFolder() {
   // 桌面遠端操作（2026-10-27 使用者要求：選好電腦就能選工作區，不必先送一次）：草稿選了其他電腦（header.deviceId）時資料夾晶片照常可按，
   // 選單同瀏覽器版的草稿——手輸那台的路徑、挑那台最近用過的（宿主從那台的副本取 recentFolders）、恢復預設工作區；這台的資料夾對話框、
-  // 檔案總管、附件資料夾、瀏覽資料夾（那台還沒有這個對話）都不列。選了送 setFolder（草稿不帶 commandId：宿主記在草稿上，第一次送出才帶給那台）；
+  // 檔案總管、附件資料夾都不列。「瀏覽資料夾…」瀏覽那台整台的磁碟（2026-12-14 使用者要求：選好電腦就能挑那台的資料夾）。選了送 setFolder（草稿不帶 commandId：宿主記在草稿上，第一次送出才帶給那台）；
   // 建立中（peerCreating）停用
   const host0 = LF.desktopList(NOW).find((c) => !c.deviceId);
   const sync = Object.assign(LF.syncWith(NOW, { remoteSupported: true }), { peer: true });
@@ -6387,9 +6434,34 @@ async function runPeerDraftFolder() {
     && !!item(menu, '輸入資料夾路徑…') && !item(menu, '輸入資料夾路徑…').disabled
     && menu.heads.includes('最近使用（' + devName + '）') && !!item(menu, 'proj') && !!item(menu, 'site')
     && !!item(menu, '恢復預設工作區') && item(menu, '恢復預設工作區').disabled
-    && ['瀏覽資料夾…', '瀏覽檔案', '在檔案總管開啟', '在 app 內瀏覽檔案', '更換資料夾…', '開啟附件資料夾'].every((l) => !item(menu, l))
+    && !!item(menu, '瀏覽資料夾…') && !item(menu, '瀏覽資料夾…').disabled
+    && ['瀏覽檔案', '在檔案總管開啟', '在 app 內瀏覽檔案', '更換資料夾…', '開啟附件資料夾'].every((l) => !item(menu, l))
     && !!picked && picked.conversationId === id && picked.path === 'D:\\work\\proj' && picked.commandId === undefined,
   { idle, menu, picked });
+
+  // 瀏覽那台的資料夾：deviceBrowse 帶選的電腦，最近用過的是標頭帶的（不另外問）；選了送 setFolder
+  const n2 = app.host.posted.length;
+  await folderMenu();
+  await clickMenu(app, '瀏覽資料夾…');
+  const ask = await until(() => app.host.posted.slice(n2).find((m) => m.cmd === 'deviceBrowse') || null, 2000);
+  if (ask) await app.host.send(browseReply(ask));
+  const top = await untilPick(app, (d) => d.groups.length === 2);
+  await shot(app, 'desktop-peer-draft-folder-browse');
+  await clickPickRow(app, '系統 (C:)');
+  const ask2 = await until(() => app.host.posted.slice(n2).find((m) => m.cmd === 'deviceBrowse' && m.path === 'C:\\') || null, 2000);
+  if (ask2) await app.host.send(browseReply(ask2));
+  await untilPick(app, (d) => d.path === 'C:\\');
+  await clickPickRow(app, 'work');
+  const ask3 = await until(() => app.host.posted.slice(n2).find((m) => m.cmd === 'deviceBrowse' && m.path === 'C:\\work') || null, 2000);
+  if (ask3) await app.host.send(browseReply(ask3));
+  const at = await untilPick(app, (d) => d.path === 'C:\\work' && !d.disabled);
+  await page.click('.df-pick [data-field="pickFolder"]');
+  const browsed = await until(() => app.host.posted.slice(n2).find((m) => m.cmd === 'setFolder') || null, 2000);
+  const gone = await until(async () => ((await folderPick(app)) ? null : true), 2000); // 關閉的淡出
+  check('desktopPeerDraftFolderBrowse', !!ask && ask.deviceId === LF.DEVICE.offline && ask.path === null && !!top && top.title === '選擇「' + devName + '」的工作資料夾'
+    && top.names.slice(0, 2).join('|') === recent.join('|') && top.names.includes('桌面') && !!at && !!browsed && browsed.conversationId === id && browsed.path === 'C:\\work'
+    && !app.host.posted.slice(n2).some((m) => m.cmd === 'listFiles') && !!gone,
+  { ask, top, at, browsed });
 
   // 宿主記下來（header 的 customFolder／workingDirectory）：晶片換成資料夾名稱，選單可以恢復預設；手輸路徑的對話框說明送出時那台才檢查
   await app.host.send({ type: 'header', conversationId: id, header: Object.assign(msg.header, draftHeader({ customFolder: true, workingDirectory: 'D:\\work\\proj' })) });
@@ -6734,8 +6806,8 @@ async function runReviewFileSearch() {
 
 async function runReviewPickerCrumbs() {
   // 資料夾挑選器的路徑列：最近資料夾與工作資料夾以外的上層（C:\、C:\repo）不給點（電腦一定拒絕），範圍內的照樣可以點（P4）
-  const id = LF.CONV.idle;
-  const app = await openWithLayout('review-picker-crumbs', layoutOf([[[id], id]]));
+  const id = LF.DRAFT; // 抽屜的挑選模式只剩沒有指定電腦的草稿在用
+  const app = await openWithLayout('review-picker-crumbs', layoutOf([[[id], id]]), { serve: { draft: () => ({ deviceId: null }) } });
   const { hub, page } = app;
   await waitLoaded(app, [id]);
   serveListFiles(hub);
@@ -6872,7 +6944,7 @@ const SCENARIOS = [
   { checks: ['hubUploadChipsRestoredAfterReload', 'hubUploadChipsClearedOnClose'], run: runUploadRestore },
   { checks: ['hubUploadBlocksBuildReload'], run: runUploadBlocksReload },
   { checks: ['hubDraftAttach'], run: runDraftAttach },
-  { checks: ['hubDirsOnlyPicker', 'hubDirsOnlyNeedsControl'], run: runDirsPicker },
+  { checks: ['hubDirsOnlyPicker', 'hubDirsPickerTyped', 'hubDirsOnlyNeedsControl'], run: runDirsPicker },
   { checks: ['hubDraftDirsPicker', 'hubDraftDirsPickerOldDevice'], run: runDraftDirsPicker },
   { checks: ['hubFileFetchDialog', 'hubFileRefErrorFixedText', 'hubFileRefAbsoluteRejected', 'hubOfficeFileDownloads'], run: runFileFetch },
   { checks: ['hubFileOutsideTransfer', 'hubMobileFileOutsideShare'], run: runFileOutside },
@@ -6900,7 +6972,7 @@ const SCENARIOS = [
   { checks: ['desktopPeerReplicaFolderShown', 'desktopPeerReplicaFolderOwnerRunning'], run: runPeerReplicaFolder },
   { checks: ['desktopPeerReplicaPasteImage', 'desktopPeerReplicaRemoveAttached'], run: runPeerReplicaPaste },
   { checks: ['desktopPeerDraftPasteAndRemove'], run: runPeerDraftPaste },
-  { checks: ['desktopPeerDraftFolderMenu', 'desktopPeerDraftFolderChosen', 'desktopPeerDraftFolderCreating'], run: runPeerDraftFolder },
+  { checks: ['desktopPeerDraftFolderMenu', 'desktopPeerDraftFolderBrowse', 'desktopPeerDraftFolderChosen', 'desktopPeerDraftFolderCreating'], run: runPeerDraftFolder },
   { checks: ['desktopPeerReplicaModelMenu', 'desktopPeerReplicaModelRevert'], run: runPeerReplicaModel },
   { checks: ['desktopPeerReplicaModelWhileRunning'], run: runPeerReplicaModelWhileRunning },
   { checks: ['desktopPeerReplicaAccountMenu', 'desktopPeerReplicaAccountWhileRunning'], run: runPeerReplicaAccount },
