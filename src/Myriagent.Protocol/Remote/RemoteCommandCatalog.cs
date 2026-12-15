@@ -155,7 +155,7 @@ internal static class RemoteCommandCatalog
     /// </summary>
     public static IReadOnlySet<string> ServerOnlyCommands { get; } = Set(
         "ready", "layout", "open", "close", "visible", "loadOlder", "setting", "accountUpdate", "accountReorder", "deviceRename",
-        "newConversation", "copyItem", "monitor", "clientError", "searchConversations", "composerDraft",
+        "newConversation", "copyItem", "monitor", "clientError", "searchConversations", "composerDraft", "conversationRead",
         // 臨時對話（2026-11-11）：瀏覽器版開的是伺服器草稿（第一次送出時以 conversationCreate 帶 ephemeral 交給電腦）
         "quickChat",
         // 遠端桌面的影格確認、輸入、結束（14.16）：伺服器只轉給這條連線開的工作階段的那台

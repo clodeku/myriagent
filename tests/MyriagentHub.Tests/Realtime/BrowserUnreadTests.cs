@@ -310,6 +310,64 @@ public sealed class BrowserUnreadTests
         UnreadRows(h.Host).Should().BeEmpty();
     }
 
+    private static readonly string[] ReadsType = [BrowserGateway.ConversationReadsType];
+
+    [Fact]
+    public async Task 在電腦上看過_清未讀_通知每個瀏覽器_看過之後才完成的留著()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync();
+        await h.CreateAsync(device, C1, "一");
+        await h.CreateAsync(device, C2, "二");
+        var (a, _) = await h.ReadyAsync("b1");
+        var (b, _) = await h.ReadyAsync("b2");
+        await h.PublishAsync(device, (K.Attention, Attention("completed"), C1), (K.Attention, Attention("completed"), C2));
+        await h.RoundAsync();
+        h.Unread.Ids().Should().Equal(C1, C2);
+        await a.TakeAsync(0);
+        await b.TakeAsync(0);
+
+        // 那台一分鐘前看過（斷線後補送）：那時還沒完成，未讀留著
+        h.Reads.Publish(C1, 60_000, "d:x");
+        await h.RoundAsync();
+        h.Unread.Ids().Should().Equal(new[] { C1, C2 }, "看過之後才完成的不算看過");
+
+        // 在 b1 看過 C1：未讀清掉；b2 收到 conversationReads，b1 自己不收
+        await a.TakeAsync(0);
+        await b.TakeAsync(0);
+        h.Reads.Publish(C1, 0, BrowserGateway.BrowserOrigin("b1"));
+        await h.RoundAsync();
+        h.Unread.Ids().Should().Equal(C2);
+        var toB = await b.TakeAsync(0);
+        Unread(LastList(toB), C1).Should().BeFalse();
+        var read = toB.Single(m => ReadsType.Contains(m.Value<string>("type")));
+        ((JArray)read["reads"]!).Single().ToString(Newtonsoft.Json.Formatting.None).Should().Be("{\"conversationId\":\"" + C1 + "\",\"ageMs\":0}");
+        (await a.TakeAsync(0)).Should().NotContain(m => ReadsType.Contains(m.Value<string>("type")), "送來的那條不送回去");
+
+        // 之後才連上的（手機回到前景）：init 後面跟著最近看過的
+        var (late, _) = await h.ReadyAsync("b3");
+        var after = await late.TakeAsync(0);
+        after.Single(m => ReadsType.Contains(m.Value<string>("type")))["reads"]!.Select(r => r.Value<string>("conversationId")).Should().Equal(C1);
+
+        await FlushAsync(h.Host);
+        UnreadRows(h.Host).Keys.Should().Equal(C2);
+    }
+
+    [Fact]
+    public async Task 沒有瀏覽器連線時在電腦上看過_照樣清未讀()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync();
+        await h.CreateAsync(device, C1);
+        await h.PublishAsync(device, (K.Attention, Attention("completed"), C1));
+        await h.RunAsync();
+        h.Unread.Contains(C1).Should().BeTrue();
+
+        h.Reads.Publish(C1, 1_500, "d:x");
+        await h.RunAsync();
+        h.Unread.Contains(C1).Should().BeFalse("差幾秒以內的算看過了");
+    }
+
     [Fact]
     public async Task 重啟後未讀還在()
     {

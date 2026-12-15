@@ -898,6 +898,8 @@ internal sealed partial class AgentHub
     {
         if (disposed)
             return;
+        if (!speaking && conversations.TryGetValue(conversationId, out var c))
+            c.AttentionAt = Environment.TickCount64; // 別處看過的要在這之後才算（AgentHub.ConversationReads.cs）
         var message = new JObject { ["type"] = "flash", ["conversationId"] = conversationId };
         if (speaking)
             message["speaking"] = true;

@@ -75,7 +75,20 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         public bool Running;
         public string StatusText = string.Empty;
         public DateTime LastActivity = DateTime.Now;
-        public bool Unread;
+        /// <summary>完成、提問時沒顯示在前景視窗的畫面上，之後還沒看到；標上的時候記下 <see cref="AttentionAt"/></summary>
+        public bool Unread
+        {
+            get;
+            set
+            {
+                field = value;
+                if (value)
+                    AttentionAt = Environment.TickCount64;
+            }
+        }
+
+        /// <summary>最後一次標未讀或開始閃的時間（<see cref="Environment.TickCount64"/>）：別處「看過」要在它之後才算看過了（AgentHub.ConversationReads.cs）</summary>
+        public long? AttentionAt;
         public int ImportingCount;
         public string? ImportingText;
         public readonly List<AgentAttachment> PendingAttachments = new();
@@ -697,6 +710,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 case "composerDraft":
                     // 輸入框打到一半的字（AgentHub.ComposerDrafts.cs）：轉給這台的其他視窗、可以同步的再送上伺服器
                     ComposerDraftCommand(view, Str("conversationId"), command["text"] is JValue { Type: JTokenType.String, Value: string draftText } ? draftText : null);
+                    break;
+                case "conversationRead":
+                    // 使用者在這台看過這個對話（AgentHub.ConversationReads.cs）：其他電腦與瀏覽器版停下閃爍
+                    ConversationReadCommand(Str("conversationId"));
                     break;
                 case "draftSnapshot":
                     OnDraftSnapshot(view, Str("requestId"), command["drafts"] as JArray);

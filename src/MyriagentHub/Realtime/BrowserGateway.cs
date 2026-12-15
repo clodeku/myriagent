@@ -40,7 +40,8 @@ internal sealed partial class BrowserGateway(
     DeviceStatsBoard? stats = null,
     IHostEnvironment? environment = null,
     MyriagentHub.Auth.CollaboratorDirectory? collaborators = null,
-    ComposerDraftStore? composerDrafts = null) : BackgroundService
+    ComposerDraftStore? composerDrafts = null,
+    ConversationReadMarks? conversationReads = null) : BackgroundService
 {
     public const string SlowClientReason = "slow_client";
 
@@ -290,6 +291,8 @@ internal sealed partial class BrowserGateway(
             resync |= EnqueueControl(connection, nowMs);
             // 輸入框的草稿（draft1）：整份的跟在 init 後面
             resync |= EnqueueComposerDrafts(connection, nowMs);
+            // 最近在別處看過的（read1）：斷線期間漏掉的
+            resync |= EnqueueConversationReads(connection, nowMs);
             return resync;
         }
         if (!connection.InitSent || connection.IsCollaborator)
@@ -448,7 +451,8 @@ internal sealed class BrowserGatewayWiring(
     DeviceStatsBoard? stats = null,
     TokenTallies? tokens = null,
     DeviceScheduleStore? schedules = null,
-    ComposerDraftStore? composerDrafts = null) : IHostedService
+    ComposerDraftStore? composerDrafts = null,
+    ConversationReadMarks? conversationReads = null) : IHostedService
 {
     private CancellationTokenRegistration stopping;
 
@@ -469,6 +473,8 @@ internal sealed class BrowserGatewayWiring(
             schedules.Changed += OnSchedulesChanged;
         if (composerDrafts is not null)
             composerDrafts.Changed += gateway.OnComposerDraftChanged;
+        if (conversationReads is not null)
+            conversationReads.Changed += gateway.OnConversationRead;
         stopping = lifetime.ApplicationStopping.Register(OnStopping);
         return Task.CompletedTask;
     }
@@ -490,6 +496,8 @@ internal sealed class BrowserGatewayWiring(
             schedules.Changed -= OnSchedulesChanged;
         if (composerDrafts is not null)
             composerDrafts.Changed -= gateway.OnComposerDraftChanged;
+        if (conversationReads is not null)
+            conversationReads.Changed -= gateway.OnConversationRead;
         stopping.Dispose();
         return Task.CompletedTask;
     }

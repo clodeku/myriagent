@@ -162,6 +162,7 @@ internal sealed partial class SyncEngine
         ContributeTokensFeatures(features);
         ContributeSchedulesFeatures(features);
         ContributeDraftFeatures(features);
+        ContributeReadFeatures(features);
         ContributeLogFeatures(features);
         Probe(nameof(ContributeLogFeatures), features);
         ContributeHandoffFeatures(features);
@@ -400,6 +401,10 @@ internal sealed partial class SyncEngine
                 OnComposerDraftUpdate(conn, drafts);
                 Probe(nameof(OnComposerDraftUpdate), drafts);
                 break;
+            case ConversationReadUpdate reads:
+                OnConversationReadUpdate(conn, reads);
+                Probe(nameof(OnConversationReadUpdate), reads);
+                break;
             case CollaboratorsState collaborators:
                 OnCollabUpdate(conn, collaborators);
                 Probe(nameof(OnCollabUpdate), collaborators);
@@ -447,6 +452,7 @@ internal sealed partial class SyncEngine
         TokensUpdate => DeviceHubMethods.TokensUpdate,
         SchedulesUpdate => DeviceHubMethods.SchedulesUpdate,
         ComposerDraftUpdate => DeviceHubMethods.ComposerDraftUpdate,
+        ConversationReadUpdate => DeviceHubMethods.ConversationReadUpdate,
         CollaboratorsState => DeviceHubMethods.CollabUpdate,
         LiveResync => DeviceHubMethods.LiveResync,
         HandoffRequest => DeviceHubMethods.HandoffRequest,

@@ -85,6 +85,7 @@ internal sealed class DeviceHubClient : IAsyncDisposable
             (DeviceHubMethods.StatsUpdate, typeof(StatsUpdate)),
             (DeviceHubMethods.TokensUpdate, typeof(TokensUpdate)),
             (DeviceHubMethods.SchedulesUpdate, typeof(SchedulesUpdate)),
+            (DeviceHubMethods.ConversationReadUpdate, typeof(ConversationReadUpdate)),
             (DeviceHubMethods.ExecReply, typeof(ExecChunk)),
             (DeviceHubMethods.ExecAbort, typeof(ExecAbort)),
             (DeviceHubMethods.CollabUpdate, typeof(CollaboratorsState)),

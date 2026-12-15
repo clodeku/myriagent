@@ -2999,6 +2999,36 @@ async function runSpeak() {
   await HP.closePage(a);
 }
 
+async function runConversationRead() {
+  // 已讀（readmark.js，2026-12-15）：在別處看過的（conversationReads）停下閃爍，看過之後才開始閃的照閃；在這裡點了對話送一次 conversationRead，
+  // 同一個狀態再點不重送、又開始閃之後才再送
+  const id = LF.CONV.idle;
+  const a = await openWithLayout('conversation-read', layoutOf([[[id], id]]));
+  await waitLoaded(a, [id]);
+  const flashOn = () => a.page.evaluate((x) => !!document.querySelector('.conv[data-conv="' + x + '"] > .ch.attn-flash'), id);
+  const reads = () => a.hub.cmds('conversationRead').filter((c) => c.cmd.conversationId === id).length;
+  const click = () => a.page.click('.conv[data-conv="' + id + '"] .ch-top', { position: { x: 4, y: 4 } });
+  a.hub.push({ type: 'speak', conversationId: id, id: 301, text: '「整理報表」已完成' });
+  const flashed = !!(await until(flashOn, 2000));
+  a.hub.push({ type: 'conversationReads', reads: [{ conversationId: id, ageMs: 600000 }] });
+  await sleep(300);
+  const staleKept = await flashOn();
+  a.hub.push({ type: 'conversationReads', reads: [{ conversationId: id, ageMs: 0 }, { conversationId: 5 }] });
+  const stopped = !!(await until(async () => !(await flashOn()), 2000));
+  const before = reads();
+  await click();
+  const first = !!(await until(() => reads() === before + 1, 2000));
+  await click();
+  await sleep(300);
+  const once = reads() - before;
+  a.hub.push({ type: 'speak', conversationId: id, id: 302, text: '「整理報表」已完成' });
+  await until(flashOn, 2000);
+  await click();
+  const again = !!(await until(() => reads() === before + 2, 2000)) && !(await flashOn());
+  check('hubConversationRead', flashed && staleKept && stopped && first && once === 1 && again, { flashed, staleKept, stopped, before, first, once, again });
+  await HP.closePage(a);
+}
+
 async function runVoiceMessage() {
   // 瀏覽器版的語音訊息（voicemsg.js）：麥克風鈕開始錄音（紅色、計時、取消鈕），再按一下停止：錄音以 E4 上傳（檔名「語音訊息_….weba」），
   // 再送 voiceMessage {conversationId, uploads:[那一筆]} 給對話所在的電腦（那台辨識、交給代理）；結果回來前按鈕是送出中（停用），done 之後恢復，
@@ -6915,6 +6945,7 @@ const SCENARIOS = [
   { checks: ['hubNotifyHiddenSystem', 'hubNotifyVisibleToast', 'hubNotifyOffNone', 'hubNotifyPermissionButton'], run: runNotify },
   { checks: ['hubTabBadge'], run: runTabBadge },
   { checks: ['hubSpeak'], run: runSpeak },
+  { checks: ['hubConversationRead'], run: runConversationRead },
   { checks: ['hubVoiceMessage'], run: runVoiceMessage },
   { checks: ['hubVoiceDictation', 'hubVoiceDictationPreview'], run: runVoiceDictation },
   { checks: ['hubVoiceDictationRetap', 'hubVoiceDictationSpeech', 'hubVoiceDictationSilent'], run: runVoiceDictationRestart },

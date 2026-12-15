@@ -371,6 +371,9 @@ internal sealed partial class SyncEngine
         // 輸入框的草稿（SyncEngine.ComposerDrafts.cs）
         if (IsCurrent(conn))
             StartDrafts(conn);
+        // 已讀（SyncEngine.ConversationReads.cs）
+        if (IsCurrent(conn))
+            StartReads(conn);
     }
 
     private bool TrySaveToken(string token)
@@ -462,6 +465,7 @@ internal sealed partial class SyncEngine
         StopTokens(conn);
         StopSchedules(conn);
         StopDrafts(conn);
+        StopReads(conn);
     }
 
     private void EnterBackoff(SyncFailure? failure)

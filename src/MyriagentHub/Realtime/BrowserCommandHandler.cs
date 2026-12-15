@@ -35,7 +35,8 @@ internal sealed class BrowserCommandHandler(
     CollaboratorDirectory? collaborators = null,
     CollaboratorCommandService? collaboratorCommands = null,
     DeskRelays? desk = null,
-    MyriagentHub.Sync.ComposerDraftStore? composerDrafts = null)
+    MyriagentHub.Sync.ComposerDraftStore? composerDrafts = null,
+    MyriagentHub.Sync.ConversationReadMarks? conversationReads = null)
 {
     private readonly LogThrottle clientErrorThrottle = new(TimeSpan.FromMinutes(10), TimeProvider.System);
 
@@ -63,6 +64,7 @@ internal sealed class BrowserCommandHandler(
                 ReadyCommand ready => Ready(connection, ready),
                 MonitorCommand monitor => Monitor(connection, monitor),
                 ComposerDraftCommand draft => ComposerDraft(connection, draft),
+                ConversationReadCommand read => ConversationRead(connection, read),
                 DeskCommand deskCommand => await DeskAsync(connection, deskCommand, cancellationToken),
                 ClientErrorCommand clientError => ClientError(connection, clientError),
                 PassiveCommand => null,
@@ -219,6 +221,17 @@ internal sealed class BrowserCommandHandler(
         if (connection.IsCollaborator || !gateway.CanSeeConversation(connection, draft.ConversationId))
             return BrowserErrorCodes.Invalid;
         composerDrafts.Publish(draft.ConversationId, draft.Text, Myriagent.Sync.ComposerDraftRules.BrowserFrom, BrowserGateway.BrowserOrigin(connection.ConnectionId));
+        return null;
+    }
+
+    /// <summary>使用者在這個瀏覽器看過一個對話（read1，14.23）：其他瀏覽器與電腦停下閃爍、清掉未讀。只有擁有者；不寫資料庫、不稽核</summary>
+    private string? ConversationRead(BrowserConnection connection, ConversationReadCommand read)
+    {
+        if (conversationReads is null)
+            return BrowserErrorCodes.NotAvailable;
+        if (connection.IsCollaborator || !gateway.CanSeeConversation(connection, read.ConversationId))
+            return BrowserErrorCodes.Invalid;
+        conversationReads.Publish(read.ConversationId, 0, BrowserGateway.BrowserOrigin(connection.ConnectionId));
         return null;
     }
 

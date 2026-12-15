@@ -81,7 +81,9 @@ internal sealed partial class BrowserGateway
         drained.Clear();
         var any = store.Feed.TryDrain(drained, out var overflowed);
         // 沒有連線＝沒人看見：要標未讀的照標（步 12A），看見的連線沒有可清的
-        ApplyUnread(drained, [], time.GetUtcNow().ToUnixTimeMilliseconds());
+        var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+        ApplyUnread(drained, [], nowMs);
+        ApplyReads(nowMs);
         Interlocked.Exchange(ref viewersChanged, 0);
         while (conversationDevices.TryDequeue(out _))
             any = true;
@@ -141,6 +143,8 @@ internal sealed partial class BrowserGateway
 
         // 開始被看見的未讀（步 12A）：不受 50 ms 節奏限制，清單在同一輪重組
         ClearSeenUnread(all);
+        // 別處（電腦或其他瀏覽器）看過的（read1）：同樣不受節奏限制
+        ApplyReads(nowMs);
         if (DeliverConversationLists(all, nowMs, ref resync) is { } boundary)
             wait = Earlier(wait, TimeSpan.FromMilliseconds(Math.Max(0, boundary - nowMs)));
         return wait;

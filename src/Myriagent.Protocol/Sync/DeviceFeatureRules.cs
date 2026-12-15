@@ -152,8 +152,14 @@ internal static class DeviceFeatureRules
     /// </summary>
     public const string DeskE2e1 = "deske2e1";
 
+    /// <summary>
+    /// 已讀（docs/sync-protocol.md 14.23；2026-12-15）：協商出它的連線可以呼叫 <c>ConversationReadPublish</c>（使用者在這台看過一個對話）、
+    /// 收 <c>ConversationReadUpdate</c>（其他電腦與瀏覽器版看過的）
+    /// </summary>
+    public const string Read1 = "read1";
+
     /// <summary>這版認得的功能（不認得的名稱照收、不啟用：交集裡不會有它）</summary>
-    public static IReadOnlyList<string> Known { get; } = [Conv1, Live1, Live2, Cmd1, Media1, Update1, Peer1, Prov1, Stat1, Tok1, Tok2, Log1, Hand1, Exec1, Sched1, Collab1, Xfer1, Xfer2, Desk1, Draft1, Quick1, Att1, Timed1, DeskE2e1, Ctl1, Lay1];
+    public static IReadOnlyList<string> Known { get; } = [Conv1, Live1, Live2, Cmd1, Media1, Update1, Peer1, Prov1, Stat1, Tok1, Tok2, Log1, Hand1, Exec1, Sched1, Collab1, Xfer1, Xfer2, Desk1, Draft1, Quick1, Att1, Timed1, DeskE2e1, Ctl1, Lay1, Read1];
 
     public const int MaxFeatures = 32;
 
@@ -239,6 +245,7 @@ internal static class DeviceFeatureRules
         DeviceHubMethods.CollabCmd or DeviceHubMethods.CollabUpdate => Collab1,
         DeviceHubMethods.DeskUp or DeviceHubMethods.DeskDown => Desk1,
         DeviceHubMethods.ComposerDraftPublish or DeviceHubMethods.ComposerDraftUpdate => Draft1,
+        DeviceHubMethods.ConversationReadPublish or DeviceHubMethods.ConversationReadUpdate => Read1,
         _ => throw new ArgumentOutOfRangeException(nameof(method), method, "不認得的裝置 hub 方法"),
     };
 }

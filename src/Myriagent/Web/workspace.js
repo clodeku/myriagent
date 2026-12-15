@@ -9,6 +9,7 @@ import { moveInputHistory } from './composer.js';
 import { keepOnRestore, awaitsList, isDraftId, draftCarryOver, layoutDeviceFields, backgroundWaiting, openOrder } from './liverules.js';
 import * as live from './liveview.js';
 import { isFlashing, stopFlash } from './attnflash.js';
+import { markRead } from './readmark.js';
 import { tabDragHold, dropIndexAt, insertMarkX, EXTERNAL_DRAG_MS, sideTabsOn, clampSideWidth, SIDE_TABS_MIN, SIDE_TABS_MAX } from './tabdragrules.js';
 import { shareBadge } from './collabrules.js';
 import { zoomPlan } from './panezoomrules.js';
@@ -1162,6 +1163,7 @@ function recreateDraft(id) {
 
 export function focusConversation(id) {
   stopFlash(id); // 點了系統通知切過來：算點過了
+  markRead(id);
   if (state.mode === 'popout') return;
   const p = paneOf(id);
   emit('want-view', 'chat');

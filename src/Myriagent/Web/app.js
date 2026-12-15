@@ -65,6 +65,7 @@ import * as remoteDesk from './remotedesk.js';
 import { installErrorReporting } from './errorreport.js';
 import { reportUnfinishedView } from './viewer.js';
 import { startFlash, isFlashing, forgetFlash } from './attnflash.js';
+import { initReadMark, onConversationReads } from './readmark.js';
 import { onExternalConversations } from './importconv.js';
 import { updateTabBadge } from './favbadge.js';
 import { applyCollaborators, onCollabResult, applyViewerChrome, isCollaborator } from './collab.js';
@@ -646,6 +647,7 @@ function handle(m) {
     case 'tabDrag': ws.setExternalDrag(id); break; // 〔多視窗〕別的視窗正在拖分頁（null＝拖完了）
     // 〔桌面〕要你回來看的對話：一直閃到使用者點它（attnflash.js）；speaking＝語音通知開始念它，還在閃就讓標頭另外閃三下
     case 'flash': if (!m.speaking) startFlash(id); else if (isFlashing(id)) ws.flashConversation(id); break;
+    case 'conversationReads': onConversationReads(m); break; // 在其他電腦或別的瀏覽器看過的對話：停下閃爍（readmark.js）
     case 'showView': if (state.mode !== 'popout') setView(m.view); break; // 系統匣選單「帳戶儀表板」
     case 'files': { if (devfiles.onFiles(m)) break; const cv = ws.getConv(id); if (cv && cv.drawer) cv.drawer.apply(m); break; } // 電腦狀態面板的檔案傳輸（deviceBrowse）：conversationId 是 null
     case 'fileSearch': { const cv = ws.getConv(id); if (cv) cv.composer.applyFileSearch(m); break; }
@@ -1004,4 +1006,5 @@ if (!hasBridge) {
   workspaceEl.append(h('div', { class: 'no-host' }, icon('info'), h('span', { text: '這個頁面要在 Clode Myriagent 裡開啟。' })));
 }
 applyHubAvailability();
+initReadMark(() => ws.activeConversationId());
 post(state.mode === 'popout' ? { cmd: 'ready', mode: 'popout', conversationId: state.popoutId } : { cmd: 'ready', mode: 'main' });

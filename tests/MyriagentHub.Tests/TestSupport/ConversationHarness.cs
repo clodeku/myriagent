@@ -54,9 +54,11 @@ internal sealed class ConversationHarness : IAsyncDisposable
         Bases = new LiveDeltaBases(Time);
         Intake = new LiveRelayIntake(services.GetRequiredService<ConversationDirectoryCache>(), services.GetRequiredService<DeviceDirectory>(), Overlay, Counters,
             Options, Time, Bases, DeviceSender, Registry);
+        // 已讀（read1）：測試自己的實例與時鐘
+        Reads = new ConversationReadMarks(Time);
         // 伺服器草稿（步 13）：測試自己的連線登記與時鐘；閘道在新對話出現時換掉草稿（WP4.6 步 7）
         Drafts = new BrowserDrafts(Connections, Options, Time);
-        Gateway = new BrowserGateway(Source, Connections, Options, Time, NullLogger<BrowserGateway>.Instance, Views, Overlay, Drafts);
+        Gateway = new BrowserGateway(Source, Connections, Options, Time, NullLogger<BrowserGateway>.Instance, Views, Overlay, Drafts, conversationReads: Reads);
         Directory = services.GetRequiredService<ConversationDirectoryCache>();
         // 觀看與快照請求（步 12）：測試自己的實例（記錄的送出端、測試的時鐘），不跑背景迴圈，由測試以 FlushAsync／TickAsync 驅動
         Watch = new ConversationWatch(Connections, Directory, Registry, Feed, DeviceSender, Options, Time, NullLogger<ConversationWatch>.Instance);
@@ -67,10 +69,12 @@ internal sealed class ConversationHarness : IAsyncDisposable
         Commands = new BrowserConversationCommands(Gateway, services.GetRequiredService<IConversationDirectory>(), services.GetRequiredService<ConversationReader>(),
             services.GetRequiredService<IBlobStore>(), Snapshots, Drafts, Search);
         wiring = new BrowserGatewayWiring(services.GetRequiredService<SyncNotifier>(), Registry, Gateway, Connections,
-            services.GetRequiredService<IHostApplicationLifetime>(), NullLogger<BrowserGatewayWiring>.Instance, Feed, Overlay);
+            services.GetRequiredService<IHostApplicationLifetime>(), NullLogger<BrowserGatewayWiring>.Instance, Feed, Overlay, conversationReads: Reads);
     }
 
     public HubTestHost Host { get; }
+
+    public ConversationReadMarks Reads { get; }
 
     public IOptions<HubOptions> Options { get; }
 

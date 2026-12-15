@@ -79,6 +79,11 @@ internal interface ISyncBridge
     {
     }
 
+    /// <summary>使用者在這台看過一個對話（線上 id）：同步引擎據此告訴伺服器，其他電腦與瀏覽器版停下未讀的閃爍（read1，sync-protocol 14.23）</summary>
+    void OnConversationRead(string conversationId)
+    {
+    }
+
     /// <summary>
     /// 替擁有者送協作人的管理指令（多人協作，collab1，sync-protocol 14.14）：經目前的連線交給伺服器。未配對、沒有連線、伺服器太舊（或測試替身）回 unavailable
     /// </summary>

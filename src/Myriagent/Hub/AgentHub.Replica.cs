@@ -47,13 +47,14 @@ internal sealed partial class AgentHub
     /// （2026-10-25 以前擋著：其他電腦的對話拖到別的視窗放開後沒搬過去）。
     /// 輸入框的草稿（composerDraft）也不碰對話本身：只轉給這台的其他視窗，那台同步了內容的再送上伺服器（AgentHub.ComposerDrafts.cs
     /// 的 CanSyncComposerDraft；2026-11-12 以前擋著：在這台對其他電腦的對話打到一半的字，別台與瀏覽器版都看不到，記錄每次打字多一行）。
+    /// 已讀（conversationRead）告訴擁有者電腦不必再閃（AgentHub.ConversationReads.cs）。
     /// 「最近的指令」的歷史指令（promptHistory）只讀這台已經有的副本項目（同日以前擋著：網頁等不到回覆，空等 1.5 秒才用已載入的項目開清單）
     /// </summary>
     internal static IReadOnlySet<string> ReplicaCommands { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         "open", "close", "loadOlder", "copyItem", "popout",
         "tabDrag", "tabDragEnd", "tabMoveIn", "moveToNewWindow",
-        "composerDraft", "promptHistory",
+        "composerDraft", "promptHistory", "conversationRead",
     };
 
     private bool showReplicas;

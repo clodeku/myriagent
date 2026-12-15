@@ -209,6 +209,9 @@ internal static class MessageGuard
         "monitor" => ParseMonitor(cmd),
         "desk" => ParseDesk(cmd),
         "composerDraft" => ParseComposerDraft(cmd),
+        "conversationRead" => cmd["conversationId"] is JValue { Type: JTokenType.String, Value: string read } && ConversationIds.IsWireId(read)
+            ? (new ConversationReadCommand(read), null)
+            : (null, BrowserErrorCodes.Invalid),
         "clientError" => ClientErrorRules.TryParse(cmd) is { } report ? (new ClientErrorCommand(report), null) : (null, BrowserErrorCodes.Invalid),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "伺服器處理的指令沒有對應的解析"),
     };
@@ -362,6 +365,9 @@ internal sealed record DeskCommand(Myriagent.Sync.DeskPacket Packet) : BrowserCo
 
 /// <summary>輸入框打到一半的字（draft1）</summary>
 internal sealed record ComposerDraftCommand(string ConversationId, string Text) : BrowserCommand("composerDraft");
+
+/// <summary>使用者在這個瀏覽器看過一個對話（read1）</summary>
+internal sealed record ConversationReadCommand(string ConversationId) : BrowserCommand("conversationRead");
 
 /// <summary>這條連線要不要收各電腦的即時狀態（stat1）</summary>
 internal sealed record MonitorCommand(bool On) : BrowserCommand("monitor");
