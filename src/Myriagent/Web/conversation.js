@@ -9,7 +9,7 @@ import {
   originOf, deviceOf, deviceLine, deviceShortLine, statusLine, composerGate, cardGate, deleteConfirmText, deleteProgramsCheckbox, policyChoices, needsLocalOnlyConfirm, LOCAL_ONLY_CONFIRM_TEXT, loadChunks, LAZY_BATCH, loadRetryDelay, LOAD_RETRY_MS, loadWatchStep,
   attachGate, folderPickerGate, ownerRunning, mediaPolicyNote, peerOf, controllable, peerDraftDevices, peerDraftAccount, clearBoundary,
   latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
-  remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan,
+  remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan, trimCut, trimGhosts, liteItem, TRIM_SHOWN_AT, TRIM_HIDDEN_AT,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
 import { deviceChoices, requestCopy, fetchFile, takeReloadDraft } from './liveview.js';
@@ -130,6 +130,14 @@ export class ConvView {
     this.preloading = new Set();
     this.hasMore = false;
     this.loadingOlder = false;
+    // 長時間開著的對話移出網頁的最前面那些（liverules 的 trimCut／trimGhosts，2026-12-17）：ghosts＝規則還要看的輕量紀錄（依順序）、
+    // ghostIds＝它們的 id；trimmedUsers＝移出的使用者訊息（「第幾輪」要算進去；往前載入補回來時拿掉）；trimmedIds＝最近移出的 id
+    // （宿主對它們送的增量修補不必重新開啟對話，app.js 的 onItemPatch）
+    this.ghosts = [];
+    this.ghostIds = new Set();
+    this.trimmedUsers = new Set();
+    this.trimmedIds = new Set();
+    this.baseHasMore = false;
     // /clear 的分界（liverules.clearBoundary；order 的索引，-1＝沒有藏）與這個分頁按過「顯示清除前的對話」（applyClear）
     this.clearAt = -1;
     this.showCleared = false;
@@ -780,6 +788,7 @@ export class ConvView {
     this.parked = false;
     // 隱藏（display: none）不會讓影片停下來：切到別的分頁或儀表板時暫停回覆裡正在播的影片，免得在看不到的地方繼續出聲
     pauseFramedVideos(this.root);
+    this.trimOld(); // 看不到的分頁門檻低一點（TRIM_HIDDEN_AT）
   }
 
   destroy() {
@@ -852,7 +861,7 @@ export class ConvView {
     const state = tone === 'err' ? 'err' : !tone ? 'stop' : bg ? 'bg' : 'ok';
     const parts = turnSummary({
       state, startedAt, endedAt: Date.now(),
-      items: turnItems(this.order, (id) => this.items.get(id), startedAt),
+      items: this.turnItemsFor(startedAt),
       tokens: parseTurnTokens(this.header && this.header.lastTurn),
     });
     if (!parts) return;
@@ -870,6 +879,12 @@ export class ConvView {
     if (turnBurst(state, startedAt, Date.now())) requestAnimationFrame(() => { if (!el.hidden) burstFrom(el.firstElementChild); });
     clearTimeout(this.turnSumTimer);
     this.turnSumTimer = setTimeout(() => { el.hidden = true; }, TURN_SUM_MS);
+  }
+
+  /** 這一輪的項目（fxrules.turnItems）：移出網頁的輕量紀錄也算（trimOld） */
+  turnItemsFor(startedAt) {
+    const list = this.ruleItems();
+    return turnItems(list.map((_, i) => i), (i) => list[i], startedAt);
   }
 
   hideTurnSummary() {
@@ -919,6 +934,7 @@ export class ConvView {
     this.preloading.clear();
     this.stopPeek();
     this.items.clear();
+    this.clearTrimmed();
     this.turnRuleSig = null;
     this.nodes.clear();
     this.cardGateKey = null; // 卡片重建了：setHeader 一定重套一次閘門
@@ -1365,6 +1381,7 @@ export class ConvView {
     this.order = ids.concat(this.order);
     this.pending += ids.length;
     this.hasMore = !!msg.hasMore;
+    this.unghost(ids);
     // 分界的索引跟著往後移、可能多了清除提示；每一輪的分隔線也可能變（原本最前面那一則有了前一段）：高度的變化由預留空間吸收
     this.withPad(() => { this.applyClear(); this.paintTurnRules(); });
     this.renderPrompt();
@@ -1408,6 +1425,8 @@ export class ConvView {
     if (peekId && (!fresh.length || entranceAllowed(fresh.length))) this.playPeek(peekId);
     if (fresh.length && !this.stick) this.noteUnseen(fresh.length);
     if (this.clearDirty) { this.clearDirty = false; this.applyClear(); }
+    // 跟著最底、項目超過門檻：最前面的移出網頁（trimOld；有新項目時才看）
+    if (added) this.trimOld();
     if (b.composer) { this.composer.setComposer(b.composer); this.settleQueued(b.composer); }
     this.afterChange(planTouched || !!b.header);
     // 貼底不在這裡做：以前這裡改完 DOM 馬上讀 scrollHeight，每一批都逼瀏覽器同步排一次版，
@@ -1574,7 +1593,11 @@ export class ConvView {
     // 比建立順序 seq，不比 time：time 是建立當下的系統時間，時鐘往回調後新項目會比第一筆還「早」而被全部丟掉
     if (this.hasMore && this.order.length && typeof item.seq === 'number') {
       const first = this.items.get(this.order[0]);
-      if (first && typeof first.seq === 'number' && item.seq < first.seq) { this.items.delete(item.id); return false; }
+      if (first && typeof first.seq === 'number' && item.seq < first.seq) {
+        this.items.delete(item.id);
+        this.refreshGhost(item); // 移出網頁的那些：規則看的輕量紀錄跟著換
+        return false;
+      }
     }
     const node = createItem(item, this.ctx);
     this.nodes.set(item.id, node);
@@ -1599,12 +1622,120 @@ export class ConvView {
     const node = this.nodes.get(id);
     if (node) node.remove();
     this.nodes.delete(id);
+    this.unghost([id]);
     if (clearBoundary([this.items.get(id)]) === 0) this.clearDirty = true;
     if (this.items.delete(id)) {
       const at = this.order.indexOf(id);
       if (at >= 0 && at < this.pending) this.pending--;
       this.order = this.order.filter((x) => x !== id);
     }
+  }
+
+  // ───── 長時間開著的對話只在網頁留最近一段（liverules 的 trimCut／trimGhosts，2026-12-17） ─────
+
+  /**
+   * 跟著最底、項目超過門檻（看得到的 TRIM_SHOWN_AT、看不到的 TRIM_HIDDEN_AT）時，最前面的移出網頁：節點與資料都拿掉、hasMore 改成真，
+   * 往上捲時照舊由「載入較早的訊息」向宿主補回來。規則還要看的留成輕量紀錄（ghosts），結算單、分隔線、最近的指令、歷史指令、
+   * 「第幾輪」畫出來的和沒拿掉時一樣。往上捲著在看（沒跟著最底）、正在載入或往前找、分批建節點與觸控裝置的預留空間（項目的順序與
+   * DOM 的對應另有規則）、選取了對話裡的字、燈箱或播放器開著時不拿；焦點所在的那一項與它之後的不拿
+   */
+  trimOld() {
+    const n = this.order.length;
+    const shown = this.visible || this.parked;
+    if (n <= (shown ? TRIM_SHOWN_AT : TRIM_HIDDEN_AT)) return;
+    if (!this.stick || !this.loaded || this.runway || this.pending || this.chunks || this.lazyNodes || this.loadingOlder || this.promptSeek || this.farHeld) return;
+    if (document.querySelector('.lb, .vp')) return; // 燈箱、播放器關掉時要回到原本那一則
+    let protectedFrom = Infinity;
+    const act = document.activeElement;
+    if (act && act !== document.body && this.itemsEl.contains(act)) {
+      const holder = act.closest('.it');
+      const at = holder && holder.dataset.id ? this.order.indexOf(holder.dataset.id) : -1;
+      protectedFrom = at >= 0 ? at : 0;
+    }
+    const items = this.order.map((id) => this.items.get(id));
+    const cut = trimCut(items, { shown, protectedFrom });
+    if (!cut) return;
+    // 節點一次拿掉（項目區的子元素依 order 排）：對不上時一個一個拿
+    const last = this.nodes.get(this.order[cut - 1]);
+    const first = this.itemsEl.firstChild;
+    if (last && first && last.parentNode === this.itemsEl && this.nodes.get(this.order[0]) === first) {
+      const range = document.createRange();
+      range.setStartBefore(first);
+      range.setEndAfter(last);
+      range.deleteContents();
+    } else {
+      for (let i = 0; i < cut; i++) { const node = this.nodes.get(this.order[i]); if (node) node.remove(); }
+    }
+    const gone = [];
+    for (let i = 0; i < cut; i++) {
+      const it = items[i];
+      const id = this.order[i];
+      this.nodes.delete(id);
+      this.items.delete(id);
+      this.preloaded.delete(id);
+      this.trimmedIds.add(id);
+      if (it && it.kind === 'User') this.trimmedUsers.add(id);
+      const lite = liteItem(it);
+      if (lite) gone.push(lite);
+    }
+    // 最近移出的 id 最多留 5,000 個（增量修補只會對最近的項目來）
+    for (const id of this.trimmedIds) { if (this.trimmedIds.size <= 5000) break; this.trimmedIds.delete(id); }
+    this.order = this.order.slice(cut);
+    // 第一次移出時的 hasMore：輕量紀錄留了全部（沒有使用者訊息）時，最近的指令照沒移出時的判斷（liverules.latestPrompt 的 hasMore）
+    if (!this.ghosts.length) this.baseHasMore = this.hasMore;
+    this.ghosts = trimGhosts(this.ghosts, gone, this.turnStartedAt);
+    this.ghostIds = new Set(this.ghosts.map((g) => g.id));
+    this.hasMore = true;
+    this.turnRuleSig = null;
+    this.applyClear(); // 分界的索引跟著移（清除提示也可能被移出）；上方的按鈕、小地圖
+    this.paintTurnRules();
+    this.renderPrompt();
+    this.anchor.resync();
+    // 貼底與離畫面遠的項目不在這裡讀版面：項目區變矮，ResizeObserver 會貼底、重算（瀏覽器的捲動錨定讓看著的內容不動）
+  }
+
+  /** 規則看的項目：移出網頁的輕量紀錄接上已載入的（依順序） */
+  ruleItems() {
+    const loaded = this.order.map((id) => this.items.get(id));
+    return this.ghosts.length ? this.ghosts.concat(loaded) : loaded;
+  }
+
+  /** 這個 id 是最近移出網頁的（app.js：宿主對它送的增量修補不必重新開啟對話） */
+  wasTrimmed(id) {
+    return this.trimmedIds.has(id);
+  }
+
+  /** 移出的項目補回來了（往前載入）或被宿主移除：輕量紀錄與計數拿掉它們 */
+  unghost(ids) {
+    let hit = false;
+    for (const id of ids) {
+      this.trimmedIds.delete(id);
+      this.trimmedUsers.delete(id);
+      if (this.ghostIds.delete(id)) hit = true;
+    }
+    if (hit) { this.ghosts = this.ghosts.filter((g) => this.ghostIds.has(g.id)); this.turnRuleSig = null; }
+  }
+
+  /** 移出網頁的項目收到增量修補（app.js 的 onItemPatch）：set 是修補欄位以外的整份欄位，蓋在輕量紀錄上再換 */
+  refreshGhostFrom(id, set) {
+    if (!this.ghostIds.has(id) || !set || typeof set !== 'object' || set.id !== id) return;
+    const g = this.ghosts.find((x) => x.id === id);
+    if (g) this.refreshGhost(Object.assign({}, g, set));
+  }
+
+  /** 移出網頁的項目被宿主更新（狀態、改了幾行）：輕量紀錄跟著換 */
+  refreshGhost(item) {
+    if (!this.ghostIds.has(item.id)) return;
+    const i = this.ghosts.findIndex((g) => g.id === item.id);
+    const lite = liteItem(item);
+    if (i >= 0 && lite) { this.ghosts[i] = lite; this.turnRuleSig = null; }
+  }
+
+  clearTrimmed() {
+    this.ghosts = [];
+    this.ghostIds.clear();
+    this.trimmedUsers.clear();
+    this.trimmedIds.clear();
   }
 
   /**
@@ -1635,6 +1766,7 @@ export class ConvView {
     this.order = ids.concat(this.order);
     this.itemsEl.prepend(frag);
     this.hasMore = !!msg.hasMore;
+    this.unghost(ids);
     // 較早的這一頁可能有清除提示（清除之後的訊息超過一頁時）：照它重新藏，也會重畫上方的按鈕
     this.applyClear();
     // 每一輪的分隔線在還原捲動位置、錨定重記之前畫（原本最上面那一則這時才有前一段）：晚一格畫，錨定只看到上方項目變高、會多補一次
@@ -1941,15 +2073,16 @@ export class ConvView {
     const order = this.order;
     const running = this.root.classList.contains('running') || this.root.classList.contains('bg-wait');
     const startedAt = this.header?.startedAt;
-    const sig = [order.length, this.nodes.size, this.pending, order[0], order.at(-1), running, startedAt].join('|');
+    const sig = [order.length, this.nodes.size, this.pending, order[0], order.at(-1), running, startedAt, this.ghosts.length].join('|');
     if (sig === this.turnRuleSig) return;
     this.turnRuleSig = sig;
-    const items = order.map((id) => this.items.get(id));
+    // 移出網頁的輕量紀錄接在前面（trimOld）：第一則已載入的使用者訊息前面那一段、收合的那一輪的開頭被移出時照樣算
+    const items = this.ruleItems();
     const groups = completedActivities(items, running, startedAt);
     const hidden = new Set();
     const rules = new Map(turnRules(items).map((r) => [r.id, r.parts]));
     for (const [prompt, ids] of groups) {
-      if (this.foldedTurns.has(prompt) && this.nodes.has(prompt)) for (const id of ids) hidden.add(id);
+      if (this.foldedTurns.has(prompt) && (this.nodes.has(prompt) || this.ghostIds.has(prompt))) for (const id of ids) hidden.add(id);
     }
     for (const id of order) {
       const node = this.nodes.get(id);
@@ -2149,7 +2282,7 @@ export class ConvView {
       node = null;
     }
     const idx = node ? this.order.indexOf(node.dataset.id) : -1;
-    const pos = idx >= 0 ? turnPosition(this.order.map((id) => (this.items.get(id) || {}).kind), idx) : null;
+    const pos = idx >= 0 ? turnPosition(this.order.map((id) => (this.items.get(id) || {}).kind), idx, this.trimmedUsers.size) : null;
     if (!pos) { this.posEl.hidden = true; return; }
     this.posEl.textContent = '第 ' + pos.n + '／' + pos.total + ' 輪';
     this.posEl.style.top = (sc.offsetTop + 10) + 'px';
@@ -2298,7 +2431,7 @@ export class ConvView {
   /** 照已載入的項目與標頭重畫（liverules.latestPrompt）；內容沒變就不動（展開、捲動、選取的文字都保留） */
   renderPrompt() {
     const hd = this.header;
-    const p = this.loaded && hd && !hd.isDraft ? latestPrompt(this.order.map((id) => this.items.get(id)), hd, this.hasMore) : null;
+    const p = this.loaded && hd && !hd.isDraft ? latestPrompt(this.ruleItems(), hd, this.ghosts.length ? this.baseHasMore : this.hasMore) : null;
     const key = JSON.stringify([p, !!this.promptSeek]);
     if (key === this.promptKey) return;
     this.promptKey = key;
@@ -2369,7 +2502,7 @@ export class ConvView {
 
   showPromptHistory(reply) {
     if (!this.prompt || this.promptEl.hidden || !this.lpHist.isConnected) return;
-    const list = promptHistory(reply, this.order.map((id) => this.items.get(id)));
+    const list = promptHistory(reply, this.ruleItems());
     const now = Date.now();
     const items = [{ type: 'header', label: list.length ? '歷史指令（最近 ' + list.length + ' 筆，點一筆帶進輸入框，↑ 捲到那則訊息）' : '歷史指令' }];
     if (!list.length) items.push({ label: '還沒有送過指令', disabled: true });

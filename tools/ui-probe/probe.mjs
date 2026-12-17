@@ -328,6 +328,14 @@ class FakeHost {
         if (c) { delete this.data[id]; this.send({ type: 'conversationClosed', conversationId: id }); }
         break;
       case 'loadOlder':
+        if (c && c.pagedOlder && typeof m.beforeId === 'string') {
+          // 照 beforeId 給它前面的一頁（同宿主的 PageSize 80）：長時間開著的對話移出網頁的項目往上捲時補回來（fx-probe 的 fxTrimOld）
+          const k = c.items.findIndex((x) => x.id === m.beforeId);
+          const from = Math.max(0, k - 80);
+          const older = k > 0 ? c.items.slice(from, k) : [];
+          setTimeout(() => this.send({ type: 'olderItems', conversationId: id, beforeId: m.beforeId, items: older, hasMore: from > 0 }), 120);
+          break;
+        }
         if (c) {
           const older = c.older || [];
           c.items = older.concat(c.items);

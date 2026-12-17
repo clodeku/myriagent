@@ -91,6 +91,8 @@ const rulersClear = (g) => !!g && g.items > 0 && g.beforeContent !== 'none' && g
 
 export async function runFx(ctx, vp) {
   const { openApp, closeApp, check, until, settle, outFile, contrastOf } = ctx;
+  // 開發時只跑長時間開著的對話移出舊項目的那一段：MYRIAGENT_FX_TRIM_ONLY=1 node probe.mjs --fx
+  if (process.env.MYRIAGENT_FX_TRIM_ONLY) { await runTrimOld(ctx, vp); return; }
   const open = async (name, o = {}) => {
     const app = await openApp(name, Object.assign({ vp, layout: onePane(C) }, o));
     await app.page.waitForSelector(`${SEL}:not(.loading) .items`, { state: 'attached', timeout: 8000 });
@@ -3560,4 +3562,120 @@ export async function runFx(ctx, vp) {
   await light.page.hover('.toasts > .toast:last-child');
   await light.page.locator('.toasts > .toast:last-child').screenshot({ path: outFile('fx-toast-light.png') });
   await closeApp(light);
+  await runTrimOld(ctx, vp);
+}
+
+/**
+ * 長時間開著的對話只在網頁留最近一段（2026-12-17，conversation.js 的 trimOld、liverules 的 trimCut／trimGhosts）：
+ * 跟著最底的對話串流到超過 TRIM_SHOWN_AT 項時，最前面的移出網頁、畫面停在最底；留下的使用者訊息上緣的分隔線、收合起來的那一輪
+ * （開頭的使用者訊息被移出）、「第幾輪」和沒移出時一樣；往上捲照舊向宿主補回來；切到別的分頁時照 TRIM_HIDDEN_AT 再拿；
+ * 宿主對移出的項目送的修補與更新不會重新開啟對話、也不會被接到最後面
+ */
+async function runTrimOld(ctx, vp) {
+  const { openApp, closeApp, check, until } = ctx;
+  const T = 'c3';
+  const S = `.conv[data-conv="${T}"]`;
+  const t0 = Date.now() - 6 * 3600e3;
+  // 每 10 項一輪：使用者訊息、思考、7 個工具（有的改了檔案）、回覆；第 250 項前隔了 2 小時
+  const mk = (i) => {
+    const time = t0 + i * 30e3 + (i >= 250 ? 2 * 3600e3 : 0);
+    const base = { id: 'tr' + i, seq: 1000 + i, status: 'Done', time };
+    const r = i % 10;
+    if (r === 0) return Object.assign(base, { kind: 'User', html: '<p>第 ' + i / 10 + ' 輪的指令</p>' });
+    if (r === 1) return Object.assign(base, { kind: 'Thinking', text: '想一下', html: '<p>想一下</p>' });
+    if (r === 9) return Object.assign(base, { kind: 'Assistant', html: '<p>第 ' + (i - 9) / 10 + ' 輪做好了。</p>' });
+    return Object.assign(base, { kind: 'Tool', toolKind: 'edit', toolName: '修改檔案', title: 'src/t' + (i % 4) + '.cs', filePath: 'src/t' + (i % 4) + '.cs',
+      diffStats: r % 3 === 0 ? { add: r, del: 1 } : undefined });
+  };
+  const app = await openApp('fx-trim', {
+    vp, layout: { panes: [{ id: 'p1', tabs: [T, 'c4'], active: T }], focusedPane: 'p1', sidebarCollapsed: false, view: 'chat' },
+    hostSetup: (host) => {
+      const c = host.conv(T);
+      c.items = Array.from({ length: 40 }, (_, i) => mk(i));
+      c.hasMore = false;
+      c.pagedOlder = true;
+      c.header.running = false;
+    },
+  });
+  const { page, host } = app;
+  await page.waitForSelector(`${S}:not(.loading) .items`, { state: 'attached', timeout: 8000 });
+  const frames = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const state = () => page.evaluate((s) => {
+    const sc = document.querySelector(s + ' .scroller');
+    const its = [...document.querySelectorAll(s + ' .items > .it')];
+    const older = document.querySelector(s + ' .older');
+    const rules = {};
+    for (const u of document.querySelectorAll(s + ' .items > .it-user')) rules[u.dataset.id] = (u.querySelector(':scope > .turn-rule') || {}).textContent || '';
+    return { n: its.length, first: its[0] && its[0].dataset.id, last: its.at(-1) && its.at(-1).dataset.id, dist: Math.round(sc.scrollHeight - sc.clientHeight - sc.scrollTop),
+      older: !!older && !older.hidden ? older.textContent.trim() : null, rules,
+      folded: its.filter((e) => e.classList.contains('turn-folded')).map((e) => e.dataset.id) };
+  }, S);
+  const push = async (from, to) => {
+    const list = [];
+    for (let i = from; i < to; i++) { const it = mk(i); host.conv(T).items.push(it); list.push({ type: 'item', conversationId: T, item: it }); }
+    await page.evaluate((l) => { for (const m of l) window.__host(m); }, list);
+    await frames();
+  };
+  for (let i = 40; i < 400; i += 20) await push(i, i + 20);
+  await page.waitForTimeout(200);
+  const full = await state();
+  // 收合第 18 輪（tr180）：串流到 425 項時從 tr185 切開，開頭的使用者訊息與前幾個工具移出了，留下的工具照樣收著；
+  // tr190 上緣的分隔線（摘要 tr180～tr189 那一段）照樣算整段
+  await page.evaluate((s) => document.querySelector(s + ' .it[data-id="tr180"] .turn-fold').click(), S); // 離畫面遠（.it-far）：以程式按
+  await frames();
+  const foldedBefore = (await state()).folded;
+  await push(400, 425);
+  await page.waitForTimeout(200);
+  const trimmed = await state();
+  const sameRules = Object.keys(trimmed.rules).every((id) => !(id in full.rules) || full.rules[id] === trimmed.rules[id]);
+  // 「第幾輪」：捲到正中間停下，讀數的總數照樣是 43 輪（tr0～tr420）
+  const pos = await page.evaluate((s) => new Promise((resolve) => {
+    const sc = document.querySelector(s + ' .scroller');
+    const el = document.querySelector(s + ' .conv-pos');
+    sc.dispatchEvent(new WheelEvent('wheel', { deltaY: -200 }));
+    sc.scrollTop = (sc.scrollHeight - sc.clientHeight) / 2;
+    let tries = 0;
+    const wait = () => { if ((el && !el.hidden && el.textContent) || ++tries > 60) resolve(el ? el.textContent : null); else setTimeout(wait, 30); };
+    setTimeout(wait, 60);
+  }), S);
+  // 宿主對移出的項目送的修補（不重新開啟對話）與整筆更新（不接到最後面）
+  const opens = () => host.received.filter((m) => m.cmd === 'open' && m.conversationId === T).length;
+  const opens0 = opens();
+  await page.evaluate((t) => {
+    window.__host({ type: 'itemPatch', conversationId: t, id: 'tr5', rv: 9, base: 8, text: { at: 0, add: 'x' } });
+    window.__host({ type: 'item', conversationId: t, item: { id: 'tr6', seq: 1006, kind: 'Tool', status: 'Done', time: Date.now(), toolName: '修改檔案', title: 'x', diffStats: { add: 1, del: 0 } } });
+  }, T);
+  await page.waitForTimeout(400);
+  const afterPatch = await state();
+  const reopened = opens() !== opens0;
+  // 往上捲到頂：照 beforeId 向宿主補回較早的一頁
+  await page.evaluate((s) => { document.querySelector(s + ' .scroller').scrollTop = 0; }, S);
+  const loaded = await until(() => page.evaluate((s) => document.querySelector(s + ' .it[data-id="tr105"]') ? true : null, S), 4000);
+  await page.waitForTimeout(200);
+  const back = await state();
+  const olderReq = host.received.filter((m) => m.cmd === 'loadOlder' && m.conversationId === T).map((m) => m.beforeId);
+  // 回到最底、切到別的分頁：看不到的照 TRIM_HIDDEN_AT 再拿；切回來停在最底
+  await page.click(`${S} .jump`);
+  await page.waitForTimeout(200);
+  await page.click('.tab[data-key="c4"]');
+  await page.waitForTimeout(200);
+  const hiddenN = await page.evaluate((s) => document.querySelectorAll(s + ' .items > .it').length, S);
+  await page.click(`.tab[data-key="${T}"]`);
+  await page.waitForTimeout(300);
+  const shownAgain = await state();
+  const conds = {
+    before: full.n === 400 && full.older === null && foldedBefore.includes('tr181') && foldedBefore.includes('tr188'),
+    trimmed: trimmed.n === 240 && trimmed.first === 'tr185' && trimmed.last === 'tr424' && trimmed.dist < 2 && trimmed.older === '載入較早的訊息',
+    rules: sameRules && !!trimmed.rules.tr190 && trimmed.rules.tr190 === full.rules.tr190,
+    folded: ['tr185', 'tr186', 'tr188'].every((id) => trimmed.folded.includes(id)) && !trimmed.folded.includes('tr189') && !trimmed.folded.includes('tr191'),
+    pos: !!pos && / ／43 輪$/.test(' ' + pos.replace(/^第 \d+/, '')),
+    patch: !reopened && afterPatch.last === 'tr424' && afterPatch.n === 240,
+    older: !!loaded && olderReq[0] === 'tr185' && back.first === 'tr105' && back.n === 320 && back.rules.tr180 === full.rules.tr180
+      && ['tr181', 'tr185', 'tr188'].every((id) => back.folded.includes(id)),
+    hidden: hiddenN === 160 && shownAgain.n === 160 && shownAgain.last === 'tr424' && shownAgain.dist < 2,
+  };
+  check('fxTrimOld', Object.values(conds).every(Boolean),
+  { failed: Object.keys(conds).filter((k) => !conds[k]), full: { n: full.n, older: full.older }, foldedBefore: foldedBefore.slice(0, 12), trimmed: { n: trimmed.n, first: trimmed.first, last: trimmed.last, dist: trimmed.dist, older: trimmed.older, folded: trimmed.folded.slice(0, 12), r190: [full.rules.tr190, trimmed.rules.tr190] },
+    sameRules, pos, reopened, afterPatch: { n: afterPatch.n, last: afterPatch.last }, olderReq, back: { n: back.n, first: back.first, folded: back.folded.slice(0, 12), r180: [full.rules.tr180, back.rules.tr180] }, hiddenN, shownAgain: { n: shownAgain.n, last: shownAgain.last, dist: shownAgain.dist } });
+  await closeApp(app);
 }

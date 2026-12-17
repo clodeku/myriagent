@@ -606,11 +606,13 @@ export function recentlyModified(modified, now) {
 
 /**
  * 捲動位置（第幾輪）：kinds 是對話項目的種類（依順序），topIndex 是畫面最上面那一則的索引；
- * 回 { n（它往前最近的使用者訊息是第幾則）, total（使用者訊息共幾則） }，少於兩則使用者訊息回 null
+ * 回 { n（它往前最近的使用者訊息是第幾則）, total（使用者訊息共幾則） }，少於兩則使用者訊息回 null。
+ * before 是 kinds 之前還有幾則使用者訊息（長時間開著的對話移出網頁的那些，liverules 的 trimGhosts）
  */
-export function turnPosition(kinds, topIndex) {
+export function turnPosition(kinds, topIndex, before = 0) {
   if (!Array.isArray(kinds)) return null;
-  let total = 0, n = 0;
+  const pre = Number.isFinite(before) && before > 0 ? before : 0;
+  let total = pre, n = pre;
   kinds.forEach((k, i) => { if (k === 'User') { total++; if (i <= topIndex) n = total; } });
   if (total < 2) return null;
   return { n: Math.max(1, n), total };

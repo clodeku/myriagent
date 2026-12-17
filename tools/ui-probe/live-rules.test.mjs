@@ -2197,3 +2197,158 @@ test('farItemsWanted_桌面版_不是照實際高度排版_項目夠多才標', 
   assert.equal(L.farItemsWanted({ ...base, runway: true }), false); // 觸控裝置：項目照實際高度排版
   assert.equal(L.farItemsWanted({ ...base, count: L.FAR_ITEMS_MIN - 1 }), false);
 });
+
+// ───── 長時間開著的對話只在網頁留最近一段（2026-12-17）─────
+
+const FXR = await importWeb('fxrules.js');
+
+/** 隨機的一段對話：使用者訊息、工具（有的改了檔案）、思考、回覆、清除提示、失敗；seed 固定 */
+function randomConversation(seed, n) {
+  let x = seed >>> 0;
+  const rnd = () => { x = (x * 1664525 + 1013904223) >>> 0; return x / 2 ** 32; };
+  const out = [];
+  let t = NOW - n * 60_000;
+  for (let i = 0; i < n; i++) {
+    t += Math.floor(rnd() * (rnd() < 0.05 ? 3 * 3_600_000 : 90_000));
+    const r = rnd();
+    const id = 'i' + i;
+    if (r < 0.08) out.push({ id, seq: i, kind: 'User', time: t, status: 'Done', html: '<p>指令 ' + (i % 17) + '</p>', attachments: rnd() < 0.2 ? [{ name: 'a.png' }] : undefined });
+    else if (r < 0.10) out.push({ id, seq: i, kind: 'Notice', time: t, status: 'Done', noticeKind: rnd() < 0.5 ? 'clear' : 'info' });
+    else if (r < 0.12) out.push({ id, seq: i, kind: 'Error', time: t, status: 'Failed' });
+    else if (r < 0.60) out.push({ id, seq: i, kind: 'Tool', time: t, status: 'Done', filePath: rnd() < 0.3 ? 'f' + (i % 9) + '.cs' : undefined, diffStats: rnd() < 0.3 ? { add: i % 7, del: i % 3 } : undefined, html: '<pre>很長的輸出</pre>' });
+    else if (r < 0.75) out.push({ id, seq: i, kind: 'Thinking', time: t, status: 'Done' });
+    else out.push({ id, seq: i, kind: 'Assistant', time: t, status: 'Done', html: '<p>回覆</p>' });
+  }
+  return out;
+}
+
+/** 依 trimCut 一段一段拿（同 conversation.js 的 trimOld），回 { ghosts, loaded, trimmedUsers } */
+function trimAll(items, shown, startedAt) {
+  let loaded = items.slice();
+  let ghosts = [];
+  let trimmedUsers = 0;
+  for (;;) {
+    const cut = L.trimCut(loaded, { shown });
+    if (!cut) break;
+    const gone = loaded.slice(0, cut);
+    trimmedUsers += gone.filter((it) => it.kind === 'User').length;
+    ghosts = L.trimGhosts(ghosts, gone.map(L.liteItem), startedAt);
+    loaded = loaded.slice(cut);
+  }
+  return { ghosts, loaded, trimmedUsers };
+}
+
+test('trimCut_超過門檻才拿_拿到剩保留數_看不到的門檻較低', () => {
+  const mk = (n) => Array.from({ length: n }, (_, i) => ({ id: 'i' + i, kind: 'Tool', status: 'Done' }));
+  assert.equal(L.trimCut(mk(L.TRIM_SHOWN_AT), { shown: true }), 0);
+  assert.equal(L.trimCut(mk(L.TRIM_SHOWN_AT + 1), { shown: true }), L.TRIM_SHOWN_AT + 1 - L.TRIM_SHOWN_KEEP);
+  assert.equal(L.trimCut(mk(L.TRIM_HIDDEN_AT), { shown: false }), 0);
+  assert.equal(L.trimCut(mk(L.TRIM_HIDDEN_AT + 1), { shown: false }), L.TRIM_HIDDEN_AT + 1 - L.TRIM_HIDDEN_KEEP);
+  assert.ok(L.TRIM_HIDDEN_AT < L.TRIM_SHOWN_AT && L.TRIM_SHOWN_KEEP < L.TRIM_SHOWN_AT && L.TRIM_HIDDEN_KEEP < L.TRIM_HIDDEN_AT);
+  assert.equal(L.trimCut(null, { shown: true }), 0);
+});
+
+test('trimCut_不越過等你回應與執行中的項目_焦點那一項_太少不拿', () => {
+  const mk = (n) => Array.from({ length: n }, (_, i) => ({ id: 'i' + i, kind: 'Tool', status: 'Done' }));
+  const a = mk(500);
+  a[100].status = 'Waiting';
+  assert.equal(L.trimCut(a, { shown: true }), 100);
+  const b = mk(500);
+  b[70].status = 'Running';
+  assert.equal(L.trimCut(b, { shown: true }), 70);
+  const c = mk(500);
+  c[L.TRIM_MIN_CUT - 1].status = 'Running';
+  assert.equal(L.trimCut(c, { shown: true }), 0, '只能拿一點點時不拿');
+  assert.equal(L.trimCut(mk(500), { shown: true, protectedFrom: 90 }), 90);
+  assert.equal(L.trimCut(mk(500), { shown: true, protectedFrom: 0 }), 0);
+  // 執行中的在保留的範圍裡：照拿
+  const d = mk(500);
+  d[400].status = 'Running';
+  assert.equal(L.trimCut(d, { shown: true }), 500 - L.TRIM_SHOWN_KEEP);
+});
+
+test('liteItem_只留規則看的欄位_使用者訊息留內容與附件', () => {
+  const tool = L.liteItem({ id: 't', seq: 3, kind: 'Tool', time: 5, status: 'Done', html: '<pre>x</pre>', output: 'big', diffStats: { add: 1, del: 2 }, filePath: 'a.cs' });
+  assert.deepEqual(tool, { id: 't', kind: 'Tool', time: 5, status: 'Done', seq: 3, diffStats: { add: 1, del: 2 }, filePath: 'a.cs' });
+  const user = L.liteItem({ id: 'u', seq: 4, kind: 'User', time: 6, status: 'Done', html: '<p>hi</p>', attachments: [{ name: 'a' }] });
+  assert.equal(user.html, '<p>hi</p>');
+  assert.equal(user.attachments.length, 1);
+  assert.equal(L.liteItem({ id: 'n', kind: 'Notice', noticeKind: 'clear' }).noticeKind, 'clear');
+  assert.equal(L.liteItem(null), null);
+});
+
+test('trimGhosts_移出之後規則算出來的和沒移出時一樣', () => {
+  for (const seed of [1, 2, 3, 7, 11, 2026, 1217]) {
+    for (const n of [260, 700, 1600]) {
+      const items = randomConversation(seed, n);
+      for (const shown of [true, false]) {
+        // 執行中（這一輪開始的時間是某則使用者訊息的時間）與閒置
+        const users = items.filter((it) => it.kind === 'User');
+        const pick = users.length ? users[Math.floor(users.length * 0.6)] : null;
+        for (const startedAt of [null, pick ? pick.time : null, items[items.length - 1].time + 5000]) {
+          const { ghosts, loaded, trimmedUsers } = trimAll(items, shown, startedAt);
+          const rule = ghosts.concat(loaded);
+          const tag = `seed ${seed} n ${n} shown ${shown} start ${startedAt}`;
+          assert.ok(loaded.length <= (shown ? L.TRIM_SHOWN_AT : L.TRIM_HIDDEN_AT), tag);
+          // 結算單（這一輪的項目）
+          const full = FXR.turnItems(items.map((it) => it.id), (id) => items.find((x) => x.id === id), startedAt);
+          const part = FXR.turnItems(rule.map((_, i) => i), (i) => rule[i], startedAt);
+          assert.deepEqual(FXR.turnSummary({ state: 'ok', startedAt, endedAt: NOW, items: part, tokens: null }),
+            FXR.turnSummary({ state: 'ok', startedAt, endedAt: NOW, items: full, tokens: null }), tag + ' 結算單');
+          // 每一輪的分隔線與收合：已載入的使用者訊息上的一樣
+          const ids = new Set(loaded.map((it) => it.id));
+          const pick2 = (list) => list.filter((r) => ids.has(r.id));
+          assert.deepEqual(pick2(FXR.turnRules(rule)), pick2(FXR.turnRules(items)), tag + ' 分隔線');
+          const g1 = FXR.completedActivities(items, startedAt != null, startedAt);
+          const g2 = FXR.completedActivities(rule, startedAt != null, startedAt);
+          for (const it of loaded) {
+            const owner1 = [...g1].find(([, a]) => a.includes(it.id));
+            const owner2 = [...g2].find(([, a]) => a.includes(it.id));
+            assert.equal(owner2 && owner2[0], owner1 && owner1[0], tag + ' 收合 ' + it.id);
+          }
+          // 最近的指令（瀏覽器版的標頭沒有 lastPrompt）、歷史指令、↑↓ 的輸入紀錄
+          assert.deepEqual(L.latestPrompt(rule, {}, true), L.latestPrompt(items, {}, true), tag + ' 最近的指令');
+          assert.deepEqual(L.promptHistory(null, rule), L.promptHistory(null, items), tag + ' 歷史指令');
+          assert.deepEqual(L.sentPromptTexts(rule, 50), L.sentPromptTexts(items, 50), tag + ' 輸入紀錄');
+          // 第幾輪：畫面最上面是已載入的每一則
+          const kinds = items.map((it) => it.kind);
+          const off = items.length - loaded.length;
+          for (let i = 0; i < loaded.length; i += 7) {
+            assert.deepEqual(FXR.turnPosition(loaded.map((it) => it.kind), i, trimmedUsers), FXR.turnPosition(kinds, i + off), tag + ' 第幾輪 ' + i);
+          }
+          // 輕量紀錄不會跟著項目數一直長：最後一則使用者訊息以前，只有使用者訊息（最多 TRIM_GHOST_USERS 則）與一則清除提示
+          const lastUser = ghosts.findLastIndex((g) => g.kind === 'User');
+          if (startedAt == null && lastUser > 0) {
+            const before = ghosts.slice(0, lastUser);
+            assert.ok(before.every((g) => g.kind === 'User' || g.noticeKind === 'clear'), tag + ' 只留使用者訊息與清除提示');
+            assert.ok(before.filter((g) => g.kind === 'User').length <= L.TRIM_GHOST_USERS && before.filter((g) => g.kind !== 'User').length <= 1, tag);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('trimGhosts_這一輪的開頭以前只留使用者訊息與最後一則清除提示', () => {
+  const lite = (id, kind, time, extra = {}) => Object.assign({ id, kind, time, status: 'Done' }, extra);
+  const S = 10_000;
+  const prev = [lite('u1', 'User', 1 * S), lite('t1', 'Tool', 2 * S), lite('c1', 'Notice', 3 * S, { noticeKind: 'clear' }), lite('u2', 'User', 4 * S), lite('c2', 'Notice', 5 * S, { noticeKind: 'clear' })];
+  const cut = [lite('t2', 'Tool', 6 * S), lite('u3', 'User', 7 * S), lite('t3', 'Tool', 8 * S), lite('a3', 'Assistant', 9 * S)];
+  assert.deepEqual(L.trimGhosts(prev, cut, null).map((g) => g.id), ['u1', 'u2', 'c2', 'u3', 't3', 'a3']);
+  // 執行中、這一輪從 u2 開始（u3 是中途插入的）：u2 以後全部留，更早的留使用者訊息與最後一則清除提示
+  assert.deepEqual(L.trimGhosts(prev, cut, 4 * S).map((g) => g.id), ['u1', 'c1', 'u2', 'c2', 't2', 'u3', 't3', 'a3']);
+  // 沒有使用者訊息：全部留（這一輪從已載入的最前面開始）
+  assert.deepEqual(L.trimGhosts([], [lite('t9', 'Tool', 1), lite('a9', 'Assistant', 2)], null).map((g) => g.id), ['t9', 'a9']);
+  // 使用者訊息最多留 TRIM_GHOST_USERS 則
+  const many = Array.from({ length: L.TRIM_GHOST_USERS + 30 }, (_, i) => lite('u' + i, 'User', i));
+  const kept = L.trimGhosts([], many.concat([lite('tx', 'Tool', 9999)]), null);
+  assert.equal(kept.filter((g) => g.kind === 'User').length, L.TRIM_GHOST_USERS + 1);
+  assert.equal(kept.at(-1).id, 'tx');
+});
+
+test('turnPosition_前面還有移出的使用者訊息時從那裡接著數', () => {
+  assert.deepEqual(FXR.turnPosition(['User', 'Tool', 'User'], 1, 5), { n: 6, total: 7 });
+  assert.deepEqual(FXR.turnPosition(['Tool', 'Tool'], 1, 3), { n: 3, total: 3 });
+  assert.equal(FXR.turnPosition(['Tool'], 0, 1), null);
+  assert.deepEqual(FXR.turnPosition(['User', 'User'], 0), { n: 1, total: 2 });
+});

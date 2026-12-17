@@ -2094,3 +2094,78 @@ export function farSpan(count, rectOf, viewTop, viewHeight) {
   const to = Math.max(from, first((r) => r.top - viewTop >= 2 * viewHeight));
   return { from, to };
 }
+
+// ───── 長時間開著的對話只在網頁留最近一段（2026-12-17）─────
+// 對話欄以前不會把舊的項目移出網頁：開了很久的 app，執行中的大對話一個分頁就多了上千項（藏起來的分頁照樣收更新、照樣長），
+// 渲染程序的記憶體跟著長（DOM、樣式、版面的物件），看得到的對話每一次串流更新的排版也跟著項目數變慢。
+// 跟著最底的對話項目超過門檻時，把最前面的移出網頁（資料也丟掉、hasMore 改成真），往上捲時照舊由「載入較早的訊息」向宿主補回來——
+// 和重新開這個對話之後往上捲一樣。看不到的分頁門檻低一點（沒人在看）。
+// 結算單、每一輪的分隔線與收合、最近的指令、歷史指令、↑↓ 的輸入紀錄、「第幾輪」要看比已載入更早的項目：拿掉的項目留一份只有規則看的欄位的
+// 輕量紀錄（trimGhosts），規則看「輕量紀錄＋已載入的」，畫出來的和沒拿掉時一樣。
+
+/** 看得到（含停放中）的對話：超過這麼多項才拿，拿到剩這麼多 */
+export const TRIM_SHOWN_AT = 400;
+export const TRIM_SHOWN_KEEP = 240;
+/** 看不到的分頁：超過這麼多項才拿，拿到剩這麼多（宿主開對話時一次給 80 項） */
+export const TRIM_HIDDEN_AT = 240;
+export const TRIM_HIDDEN_KEEP = 160;
+/** 一次至少拿這麼多項（被等你回應、還在執行的項目擋住只能拿一點點時不拿） */
+export const TRIM_MIN_CUT = 40;
+/** 輕量紀錄裡最多留幾則比「這一輪」更早的使用者訊息（歷史指令與 ↑↓ 的輸入紀錄各最多 50 則，略過重複的，多留一倍） */
+export const TRIM_GHOST_USERS = PROMPT_HISTORY_LIMIT * 2;
+
+/**
+ * 要從最前面拿掉幾項（0＝不拿）：items 是已載入的項目（依順序）、shown 是看得到（含停放中）、protectedFrom 是第一個不能拿的索引
+ * （焦點所在的那一項）。不越過等你回應（Waiting）與還在執行（Running）的項目：等你回應的卡片要留著讓你作答，執行中的還會更新
+ * （計畫的「目前步驟」、背景的子代理卡），拿掉了更新就接不上
+ */
+export function trimCut(items, { shown, protectedFrom = Infinity } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const n = list.length;
+  if (n <= (shown ? TRIM_SHOWN_AT : TRIM_HIDDEN_AT)) return 0;
+  let cut = Math.min(n - (shown ? TRIM_SHOWN_KEEP : TRIM_HIDDEN_KEEP), Number.isFinite(protectedFrom) ? Math.max(0, protectedFrom) : n);
+  for (let i = 0; i < cut; i++) {
+    const it = list[i];
+    if (it && (it.status === 'Waiting' || it.status === 'Running')) { cut = i; break; }
+  }
+  return cut >= TRIM_MIN_CUT ? cut : 0;
+}
+
+/** 拿掉的項目的輕量紀錄：只留規則看的欄位（使用者訊息另留內容與附件：最近的指令、歷史指令、↑↓ 的輸入紀錄要用） */
+export function liteItem(it) {
+  if (!it || typeof it !== 'object') return null;
+  const o = { id: it.id, kind: it.kind, time: it.time, status: it.status };
+  if (typeof it.seq === 'number') o.seq = it.seq;
+  if (it.diffStats) o.diffStats = it.diffStats;
+  if (it.filePath) o.filePath = it.filePath;
+  if (typeof it.noticeKind === 'string') o.noticeKind = it.noticeKind;
+  if (it.kind === 'User') {
+    o.html = it.html;
+    if (Array.isArray(it.attachments)) o.attachments = it.attachments;
+  }
+  return o;
+}
+
+/**
+ * 拿掉之後留哪些輕量紀錄：prev 是之前留的、cut 是這次拿掉的（都是 liteItem，依順序）；startedAt 是執行中這一輪開始的時間（沒有是 null）。
+ * 「這一輪」的開頭（同 fxrules.turnItems：不晚於開始時間＋1 秒的最後一則使用者訊息；不知道開始時間時是最後一則使用者訊息）以後的全部留著——
+ * 結算單、第一則已載入的使用者訊息上緣的分隔線（它前面那一段）與收合要看完整的一段；找不到開頭時全部留。
+ * 更早的只留最近 TRIM_GHOST_USERS 則使用者訊息與最後一則清除提示（最近的指令由新到舊找，先遇到清除提示＝清除之後還沒送過）
+ */
+export function trimGhosts(prev, cut, startedAt) {
+  const all = (Array.isArray(prev) ? prev : []).concat(Array.isArray(cut) ? cut : []).filter(Boolean);
+  const known = Number.isFinite(startedAt);
+  let anchor = 0;
+  for (let i = all.length - 1; i >= 0; i--) {
+    const it = all[i];
+    if (it.kind === 'User' && (!known || !(it.time > startedAt + 1000))) { anchor = i; break; }
+  }
+  const head = [];
+  let users = 0, clear = false;
+  for (let i = anchor - 1; i >= 0; i--) {
+    const it = all[i];
+    if (it.kind === 'User') { if (users < TRIM_GHOST_USERS) { head.push(it); users++; } }
+    else if (!clear && isClearNotice(it)) { head.push(it); clear = true; }
+  }
+  return head.reverse().concat(all.slice(anchor));
+}

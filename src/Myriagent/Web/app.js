@@ -551,6 +551,9 @@ function onItemPatch(m) {
   if (!cv || !cv.loaded || !m.id) return;
   const b = pending.get(id);
   const base = b && b.ops.has(m.id) ? b.ops.get(m.id) : cv.items.get(m.id);
+  // 長時間開著的對話移出網頁的那幾則（conversation.js 的 trimOld）：不在畫面上，修補不必套，也不必重新開啟對話
+  // 規則看的輕量紀錄跟著換（修補的 set 帶著狀態等其餘欄位；liteItem 只取規則要的）
+  if (!base && cv.wasTrimmed(m.id)) { cv.refreshGhostFrom(m.id, m.set); noteRv(id, m.id, undefined); return; }
   const t = liveRv.get(id);
   const next = applyItemPatch(base, t ? t.get(m.id) : undefined, m);
   if (next) {

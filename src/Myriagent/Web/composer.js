@@ -1697,7 +1697,8 @@ export class Composer {
   /** ↑↓ 翻的紀錄：這個瀏覽器記的，加上對話本身已載入的使用者訊息（mergeRecall：別處送的、儲存被清掉的也翻得到） */
   recallList() {
     const conv = this.conv;
-    const items = Array.isArray(conv.order) && conv.items ? conv.order.map((id) => conv.items.get(id)) : [];
+    // 移出網頁的使用者訊息也算（conversation.js 的 ruleItems：長時間開著的對話只在網頁留最近一段）
+    const items = typeof conv.ruleItems === 'function' ? conv.ruleItems() : Array.isArray(conv.order) && conv.items ? conv.order.map((id) => conv.items.get(id)) : [];
     return mergeRecall(historyOf(readStore(), conv.id), sentPromptTexts(items, RECALL_LIMIT));
   }
 
