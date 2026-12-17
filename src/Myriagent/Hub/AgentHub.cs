@@ -611,9 +611,13 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                         host.CopyText(text);
                     break;
                 case "copyItem":
-                    // 代理回覆的「複製」：網頁只有轉好的 HTML，Markdown 原文在這裡
-                    if (Conv() is { } copyFrom && FindItem(copyFrom, Str("itemId")) is { Kind: AgentItemKind.Assistant } reply && !string.IsNullOrEmpty(reply.Text))
-                        host.CopyText(reply.Text);
+                    // 代理回覆的「複製」：網頁只有轉好的 HTML，Markdown 原文在這裡。紀錄可能閒置時被放掉了（AgentHub.ItemsUnload.cs）：先讀回來再找
+                    if (Conv() is { } copyFrom)
+                    {
+                        EnsureItems(copyFrom);
+                        if (FindItem(copyFrom, Str("itemId")) is { Kind: AgentItemKind.Assistant } reply && !string.IsNullOrEmpty(reply.Text))
+                            host.CopyText(reply.Text);
+                    }
                     break;
                 case "popout":
                     if (Conv() is { IsDraft: false } popout)
@@ -1094,6 +1098,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             // 切回背景分頁：節流中還沒送的項目更新與標頭立刻送（HiddenFlushRules）
             if (c.VisibleViewIds.Add(view.Id) && (dirtyItems.ContainsKey(c.Meta.Id) || dirtyHeaders.Contains(c.Meta.Id)))
                 ScheduleFlush();
+            // 看得到就不放掉紀錄；閒置時被放掉的先在背景讀回來，使用者接著操作時不必在 UI 執行緒等（AgentHub.ItemsUnload.cs）
+            TouchItems(c);
             // 切到這個分頁、視窗回到前景：git 狀態太舊就重讀（使用者可能在別處提交、拉取了），Antigravity 工作資料夾自訂項也順便確認
             RequestGit(c, GitStatusRules.Trigger.Open);
             RequestAntigravityWorkspaceScan(c);
@@ -1206,13 +1212,16 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 建立順序依清單順序編號（不存檔），之後新增的項目由 AddItem 接著編。讀不到的期間加的項目已經編過號，
         // 但接在載入的內容後面，要跟著往後重編：Seq 才會和清單順序一致（網頁靠它分辨新項目與還沒載入的較早項目），而且只增不減
         // 載入時收尾的項目要讓對話變化的接收者知道（WP4.3 據此發新的持久 conv.item，否則伺服器上那張卡一直停在等待或執行中）
+        // 閒置時被放掉的紀錄讀回來：沿用放掉之前的編號（開著的分頁還是那一份，AgentHub.ItemsUnload.cs）；LastSeq 一直沒有變小，之後照常接著編
+        var reuseSeqs = TakeUnloadedSeqs(c, items.Count, status);
         List<AgentChatItem>? finalized = null;
-        foreach (var item in c.Items)
+        for (var i = 0; i < c.Items.Count; i++)
         {
+            var item = c.Items[i];
             // 上次沒收尾的項目（app 當掉、關閉）：等待中的問卷／核准已無法回應，執行中的工具視為中斷（引擎唯讀讀檔也照這份收尾，D10）
             if (ItemLoadRules.FinalizeOnLoad(item) && conversationSink != null)
                 (finalized ??= new List<AgentChatItem>()).Add(item);
-            item.Seq = ++c.LastSeq;
+            item.Seq = reuseSeqs is not null && i < reuseSeqs.Length ? reuseSeqs[i] : ++c.LastSeq;
         }
         foreach (var item in pending)
             item.Seq = ++c.LastSeq;
@@ -3331,6 +3340,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 _ = c.Session.CloseAsync();
             }
         }
+        // 沒人看、停下夠久的對話：紀錄從記憶體放掉，之後要用再讀（AgentHub.ItemsUnload.cs）
+        TickItemsUnload(now);
         // 換帳戶時留著跑背景工作的舊程序：漏掉的事件補檢查、還沒交給代理的結果在對話閒置時交（AgentHub.Carried.cs）
         TickCarried();
         // 選了帳戶、在等背景工作結束才換的閒置對話：背景工作都結束了就換過去（AgentHub.AccountSwitch.cs）

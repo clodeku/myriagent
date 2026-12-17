@@ -1004,11 +1004,14 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 對話上方常駐的「最近的指令」（docs/web-protocol.md 的 Header.lastPrompt）：網頁只載入最後一頁，長的一輪做完之後重開對話時
-    /// 那則訊息可能不在已載入的項目裡，所以由這裡附上。項目還沒載入或沒有時為 null（網頁從已載入的項目找）
+    /// 那則訊息可能不在已載入的項目裡，所以由這裡附上。項目還沒讀過或沒有時為 null（網頁從已載入的項目找）；閒置時被放掉的照放掉時記下的
     /// </summary>
     private static JObject? RenderLastPrompt(ConversationState c)
     {
-        if (!c.ItemsLoaded || AgentHubRules.LastPrompt(c.Items) is not { } item)
+        // 紀錄閒置時被放掉的期間照放掉時記下的送（AgentHub.ItemsUnload.cs）：開著的分頁不會因此少了這一列
+        if (!c.ItemsLoaded)
+            return c.UnloadedLastPrompt?.DeepClone() as JObject;
+        if (AgentHubRules.LastPrompt(c.Items) is not { } item)
             return null;
         return new JObject
         {

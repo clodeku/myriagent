@@ -23,7 +23,7 @@ internal sealed partial class AgentHub
             ["mode"] = c.Meta.CodexMode,
             ["summary"] = c.Meta.CodexSummary,
             ["runtimeVersion"] = c.Session?.CodexRuntime?.Version,
-            ["hasPlan"] = c.Items.Any(i => i.Kind == AgentItemKind.Tool && i.ToolKind == "plan" && i.Status == AgentItemStatus.Done && !string.IsNullOrWhiteSpace(i.Text)),
+            ["hasPlan"] = CodexHasPlan(c),
             ["selectedSkills"] = new JArray((c.Meta.CodexSkills ?? []).Select(s => new JObject { ["name"] = s.Name, ["path"] = s.Path })),
         };
     }

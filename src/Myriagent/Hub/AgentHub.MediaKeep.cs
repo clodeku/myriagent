@@ -147,7 +147,12 @@ internal sealed partial class AgentHub
     /// </summary>
     private void OnMediaKept(string conversationId, string itemId, IReadOnlyDictionary<string, string> kept)
     {
-        if (disposed || !conversations.TryGetValue(conversationId, out var c) || c.IsReplica || !c.ItemsLoaded)
+        if (disposed || !conversations.TryGetValue(conversationId, out var c) || c.IsReplica)
+            return;
+        // 留副本的期間紀錄閒置時被放掉了（AgentHub.ItemsUnload.cs）：讀回來再記，不然這份副本以後都用不到
+        if (!c.ItemsLoaded && c.UnloadedSeqs is not null)
+            EnsureItems(c, notifyUnreadable: false);
+        if (!c.ItemsLoaded)
             return;
         var item = c.Index.Find(c.Items, itemId);
         if (item is null)

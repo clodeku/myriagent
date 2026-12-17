@@ -38,6 +38,19 @@ internal sealed class ItemIndex
     }
 
     /// <summary>
+    /// 清單整個從記憶體放掉（閒置的對話放掉紀錄，AgentHub.ItemsUnload.cs）：連位置表與卡片清單一起放開，
+    /// 不然它們握著的 id 字串、卡片項目與上一份清單要等下次使用才會被換掉
+    /// </summary>
+    public void Release()
+    {
+        Reset();
+        positions = null;
+        duplicates = false;
+        cards.Clear();
+        cards.TrimExcess();
+    }
+
+    /// <summary>
     /// 就地換掉一項（<c>items[index] = item</c>；複本每次串流更新都是換掉同一個 id 的那一項）：索引跟著改，不必整份重建
     /// </summary>
     public void Replace(List<AgentChatItem> items, int index, AgentChatItem item)

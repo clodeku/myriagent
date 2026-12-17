@@ -168,6 +168,9 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
             Hub.MainViewReady += () => Hub.EnableItemsTail();
         // 開分頁時很大的紀錄（4 MB 以上）在背景讀，讀好才顯示：上百 MB 的紀錄在 UI 執行緒讀一次要一兩秒（AgentHub.ItemsLoad.cs）
         Hub.EnableBackgroundLoads();
+        // 沒人看、停下 30 分鐘的對話紀錄從記憶體放掉，之後要用再讀（AgentHub.ItemsUnload.cs；開著上百個分頁時紀錄佔好幾 GB）。
+        // 主視窗第一次就緒（分頁都還原了、各視窗回報過看得到哪些對話）才開始
+        Hub.MainViewReady += () => Hub.EnableItemsUnload();
         // 回覆裡顯示的圖片與影片在對話資料夾留一份（attachments\.kept\）：原檔之後被刪或被覆寫，對話裡照樣看得到當時那一張
         Hub.AttachMediaKeeper();
         // 對話搜尋的快取存成檔：app 重開後第一次搜尋不必把每個紀錄檔重讀一遍（ConversationSearchIndex）

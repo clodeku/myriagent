@@ -223,7 +223,7 @@ internal sealed partial class AgentHub : IConversationPublishSource
 
     PublishItemsPage? IConversationPublishSource.SnapshotItems(string conversationId, long afterOrd, int take, OrdHint? hint)
     {
-        // 沒載入的不在這裡讀檔（中樞不卸載項目，300 個對話全載入記憶體會超過 S6）：引擎改在執行緒集區唯讀讀檔（D10）
+        // 沒載入的不在這裡讀檔（300 個對話全載入記憶體會超過 S6；閒置的對話也會被放掉紀錄，AgentHub.ItemsUnload.cs）：引擎改在執行緒集區唯讀讀檔（D10）
         if (!conversations.TryGetValue(conversationId, out var c) || c.IsDraft || c.IsReplica || !c.ItemsLoaded)
             return null;
         if (!PrepareOrdsForPublish(conversationId, hint))
