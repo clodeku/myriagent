@@ -2022,6 +2022,68 @@ test('openOrder_先聚焦窗格作用中的分頁_再其他窗格作用中的_�
   assert.deepEqual(L.openOrder([{ id: 'p1', tabs: ['a', 'b', 'c', 'd'], active: 'd' }], 'p1'), ['d', 'a', 'b', 'c']);
 });
 
+test('rowAdvanced_清單這一列有會連帶送標頭的變動才算', () => {
+  const row = { id: 'a', updatedAt: '2026-12-17T23:39:00Z', running: true, waiting: false, title: '整理報表', unread: 0, deviceOnline: true };
+  assert.equal(L.rowAdvanced(row, { ...row }), false);
+  assert.equal(L.rowAdvanced(row, { ...row, updatedAt: '2026-12-17T23:46:27Z' }), true);
+  assert.equal(L.rowAdvanced(row, { ...row, running: false }), true);
+  assert.equal(L.rowAdvanced(row, { ...row, waiting: true }), true);
+  assert.equal(L.rowAdvanced(row, { ...row, title: '新標題' }), true);
+  // 未讀不送標頭
+  assert.equal(L.rowAdvanced(row, { ...row, unread: 3 }), false);
+  // 那台離線或上線：伺服器只重組清單（running＝執行中而且在線），不送標頭
+  assert.equal(L.rowAdvanced(row, { ...row, running: false, deviceOnline: false }), false);
+  assert.equal(L.rowAdvanced({ ...row, deviceOnline: false, running: false }, { ...row }), false);
+  assert.equal(L.rowAdvanced({ ...row, deviceOnline: false }, { ...row, deviceOnline: false, updatedAt: 'x' }), false);
+  // 沒有 deviceOnline 的列（桌面的清單）照其他欄位
+  const plain = { updatedAt: 'a', running: false };
+  assert.equal(L.rowAdvanced(plain, { ...plain, updatedAt: 'b' }), true);
+  // 第一次看到、剛刪掉、壞的
+  assert.equal(L.rowAdvanced(undefined, row), false);
+  assert.equal(L.rowAdvanced(row, undefined), false);
+  assert.equal(L.rowAdvanced('x', row), false);
+});
+
+test('staleExpectFrom_開始等這個對話的訊息', () => {
+  const t = NOW;
+  // 沒有在等：從現在開始等
+  assert.equal(L.staleExpectFrom({ expectAt: 0, msgAt: t - 60000, now: t, why: 'row' }), t);
+  assert.equal(L.staleExpectFrom({ expectAt: 0, msgAt: t - 1000, now: t, why: 'reopen' }), t);
+  // 清單這一列變了、剛剛才收到過它的訊息（伺服器同一輪先送標頭再送清單）：不必等
+  assert.equal(L.staleExpectFrom({ expectAt: 0, msgAt: t - 30, now: t, why: 'row' }), 0);
+  assert.equal(L.staleExpectFrom({ expectAt: 0, msgAt: t - L.STALE_RECENT_MS + 1, now: t, why: 'row' }), 0);
+  assert.equal(L.staleExpectFrom({ expectAt: 0, msgAt: t - L.STALE_RECENT_MS, now: t, why: 'row' }), t);
+  // 已經在等、還沒收到：起點不變
+  assert.equal(L.staleExpectFrom({ expectAt: t - 9000, msgAt: t - 60000, now: t, why: 'row' }), t - 9000);
+  // 上一次等到了：重新開始
+  assert.equal(L.staleExpectFrom({ expectAt: t - 9000, msgAt: t - 8000, now: t, why: 'reopen' }), t);
+  // 壞的輸入
+  assert.equal(L.staleExpectFrom({ expectAt: 0, msgAt: 0, now: NaN, why: 'row' }), 0);
+  assert.equal(L.staleExpectFrom(), 0);
+});
+
+test('staleViewStep_已載入的對話等太久就重送_有間隔與次數上限', () => {
+  const t = NOW;
+  const at = t - L.STALE_VIEW_MS;
+  // 沒有在等、或收到過訊息：不等了
+  assert.deepEqual(L.staleViewStep({ expectAt: 0, msgAt: 0, now: t }), { expectAt: 0, reopen: false });
+  assert.deepEqual(L.staleViewStep({ expectAt: at, msgAt: at, now: t }), { expectAt: 0, reopen: false });
+  assert.deepEqual(L.staleViewStep({ expectAt: at, msgAt: t - 1, now: t }), { expectAt: 0, reopen: false });
+  // 還沒等夠
+  assert.deepEqual(L.staleViewStep({ expectAt: at + 1, msgAt: at - 5, now: t }), { expectAt: at + 1, reopen: false });
+  // 等夠了：重送
+  assert.deepEqual(L.staleViewStep({ expectAt: at, msgAt: at - 5, now: t }), { expectAt: at, reopen: true });
+  assert.deepEqual(L.staleViewStep({ expectAt: at, now: t, reopenAt: 0, reopens: 0 }), { expectAt: at, reopen: true });
+  // 上一次重送還不到間隔
+  assert.deepEqual(L.staleViewStep({ expectAt: at, msgAt: 0, now: t, reopenAt: t - L.STALE_REOPEN_GAP_MS + 1, reopens: 1 }), { expectAt: at, reopen: false });
+  assert.deepEqual(L.staleViewStep({ expectAt: at, msgAt: 0, now: t, reopenAt: t - L.STALE_REOPEN_GAP_MS, reopens: 1 }), { expectAt: at, reopen: true });
+  // 次數用完
+  assert.deepEqual(L.staleViewStep({ expectAt: at, msgAt: 0, now: t, reopenAt: 1, reopens: L.STALE_REOPEN_MAX }), { expectAt: at, reopen: false });
+  // 壞的輸入
+  assert.deepEqual(L.staleViewStep(), { expectAt: 0, reopen: false });
+  assert.deepEqual(L.staleViewStep({ expectAt: at, now: NaN }), { expectAt: at, reopen: false });
+});
+
 test('fileRefView_檔案不在對話的資料夾裡_另外標出來', () => {
   // 電腦的 RemoteListRules.FetchOutside（tests 的 RemoteListRulesTests 固定同一句）：照字面比對，改了兩邊一起改
   assert.equal(L.FILE_REF_OUTSIDE, '這個檔案不在對話的資料夾裡');

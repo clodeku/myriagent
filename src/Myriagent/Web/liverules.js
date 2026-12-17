@@ -1394,6 +1394,60 @@ export function loadWatchStep({ awaitingList, waitedMs, reported } = {}) {
   return { kind: 'wait', report: reported !== true && Number.isFinite(waitedMs) && waitedMs >= LIST_WAIT_REPORT_MS };
 }
 
+// ───── 已載入的對話跟不上（瀏覽器版） ─────
+
+/**
+ * 手機的瀏覽器版曾經有一個分頁停在舊的畫面很久——工具卡一直「執行中」、狀態列「思考中」，其實代理早就問了問題在等回答。
+ * 電腦早就把後面的項目送上伺服器，清單也收到了（分頁有「!」），只有這個對話的內容沒再更新；重新連線之後還是舊的。已經載入的分頁沒有載入看門狗（它只看「載入對話中…」的），伺服器不推、或推了卻沒收到時什麼都不會發現。
+ * 所以已載入的分頁在兩種時候「等這個對話的訊息」，等太久就重送 open（拿整份快照）並回報當時的狀態：
+ * - 清單裡這一列變了（rowAdvanced：伺服器對開著它的連線一定連帶送標頭）；
+ * - 重新連線之後重送了 open（reopenAll：要等 conversation 回來）。
+ * 收到這個對話的任何訊息（conversation、header、item、itemPatch、removeItem、composer）就不等了
+ */
+export const STALE_VIEW_MS = 20000;
+/** 兩次重送之間至少隔這麼久；最多重送這麼多次（還是不行就是伺服器那邊的事，回報已經留下了） */
+export const STALE_REOPEN_GAP_MS = 60000;
+export const STALE_REOPEN_MAX = 3;
+
+/**
+ * 清單裡同一個對話的這一列有沒有「伺服器會連帶送標頭」的變動：更新時間、執行中、等你回應、標題（標頭與清單都來自同一筆中繼資料或一輪的狀態）。
+ * 未讀、日期分組不算（未讀不送標頭；分組跨日才變）。prev 或 next 不在（第一次看到、剛刪掉）不算；
+ * 那台電腦上線或離線（deviceOnline 變了、或現在不在線）也不算：伺服器只重組清單（running＝執行中而且在線），不送標頭
+ */
+export function rowAdvanced(prev, next) {
+  if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object') return false;
+  if (prev.deviceOnline !== next.deviceOnline || next.deviceOnline === false) return false;
+  return prev.updatedAt !== next.updatedAt || !!prev.running !== !!next.running || !!prev.waiting !== !!next.waiting || prev.title !== next.title;
+}
+
+/** 清單到之前這麼久以內收到過這個對話的訊息，就當成清單這一列的標頭已經到了（伺服器同一輪先送標頭、再送清單） */
+export const STALE_RECENT_MS = 5000;
+
+/**
+ * 開始等這個對話的訊息（why＝'row' 或 'reopen'）：回傳新的 expectAt（0＝不必等）。
+ * 已經在等、還沒收到的不改起點（等最久的那一次才算數）；清單這一列變了而剛剛才收到過它的訊息（STALE_RECENT_MS 以內）不必等
+ */
+export function staleExpectFrom({ expectAt, msgAt, now, why } = {}) {
+  const msg = Number.isFinite(msgAt) ? msgAt : 0;
+  if (Number.isFinite(expectAt) && expectAt > 0 && msg < expectAt) return expectAt;
+  if (!Number.isFinite(now)) return 0;
+  if (why === 'row' && msg > 0 && now - msg < STALE_RECENT_MS) return 0;
+  return now;
+}
+
+/**
+ * 每秒看一次（頁面看得到、有連線時）：expectAt＝開始等這個對話的訊息的時間（0＝沒有在等）、msgAt＝最後一次收到它的訊息、
+ * reopenAt／reopens＝上一次重送的時間與已經重送幾次。回傳 { expectAt, reopen }：收到過訊息就不等了（expectAt 0）；
+ * 等滿 STALE_VIEW_MS、離上一次重送超過 STALE_REOPEN_GAP_MS、還沒用完 STALE_REOPEN_MAX 次時 reopen 是 true
+ */
+export function staleViewStep({ expectAt, msgAt, now, reopenAt, reopens } = {}) {
+  if (!Number.isFinite(expectAt) || expectAt <= 0 || (Number.isFinite(msgAt) && msgAt >= expectAt)) return { expectAt: 0, reopen: false };
+  if (!Number.isFinite(now) || now - expectAt < STALE_VIEW_MS) return { expectAt, reopen: false };
+  if ((Number.isFinite(reopens) ? reopens : 0) >= STALE_REOPEN_MAX) return { expectAt, reopen: false };
+  if (Number.isFinite(reopenAt) && reopenAt > 0 && now - reopenAt < STALE_REOPEN_GAP_MS) return { expectAt, reopen: false };
+  return { expectAt, reopen: true };
+}
+
 // ───── 一次 open 很多分頁的順序 ─────
 
 /**

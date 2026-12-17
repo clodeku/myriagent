@@ -1251,12 +1251,14 @@ export function restore(layout, restoredDrafts, opts = {}) {
  */
 export function reopenAll() {
   // 看得到的先送（liverules.openOrder）
-  for (const id of openOrder(panes, focusedId)) {
+  const ids = openOrder(panes, focusedId);
+  for (const id of ids) {
     if (isDraftId(id)) reopenedDrafts.add(id);
     postOpen(id);
   }
   lastVisible = null;
   reportVisible(false);
+  return ids; // 送了 open 的分頁（app.js：已經載入的要等 conversation 回來）
 }
 
 /**

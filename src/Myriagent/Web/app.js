@@ -35,7 +35,7 @@ import { icon, brandMark } from './icons.js';
 import { post, onHostMessage, state, setAccounts, setConversations, setProviders, providerKeys, on, emit, hasBridge, isHub, findInPage } from './store.js';
 import { retryNow } from './transport.js';
 import { remoteFromInit, applySync, applyDevices, trackDeviceLinks, nextLinkChange, reconnectGraceOf, connectionBanner, syncDot } from './remoterules.js';
-import { layoutDeviceFilter, applyItemPatch, patchReopenDue, mergeQueuedHeaders, earlyFlushWanted } from './liverules.js';
+import { layoutDeviceFilter, applyItemPatch, patchReopenDue, mergeQueuedHeaders, earlyFlushWanted, rowAdvanced } from './liverules.js';
 import { failureOf } from './sendrules.js';
 import { isAppleTouch, isHandheld } from './voicemsgrules.js';
 import { pageTitle } from './titlerules.js';
@@ -581,6 +581,8 @@ function flushConv(id) {
 
 // 拖曳分頁期間只留最新的一份、拖完再套用的整份清單：側欄、帳戶卡與分頁列重畫會跟拖放搶主執行緒（type → 訊息）
 const HELD_WHILE_DRAGGING = new Set(['conversations', 'accounts']);
+/** 〔遠端〕算「收到這個對話的訊息」的種類（conversation.js 的 noteHostMessage；olderItems 是要較早的一頁的回覆，不算） */
+const STALE_WATCH_TYPES = new Set(['conversation', 'header', 'item', 'itemPatch', 'removeItem', 'composer']);
 const heldWhileDragging = new Map();
 
 // 拖曳分頁結束（或到期）：排著的整份清單與畫面更新一次補上
@@ -596,6 +598,8 @@ function handle(m) {
   if (!m || typeof m !== 'object' || !m.type) return;
   if (HELD_WHILE_DRAGGING.has(m.type) && ws.tabDragActive()) { heldWhileDragging.set(m.type, m); return; }
   const id = m.conversationId;
+  // 〔遠端〕已載入的對話跟不上（liverules.staleViewStep）：記下收到這個對話的訊息的時間（收到的當下，不是套用時）
+  if (isHub && id && STALE_WATCH_TYPES.has(m.type)) { const cv = ws.getConv(id); if (cv) cv.noteHostMessage(Date.now()); }
   switch (m.type) {
     case 'init': liveRv.clear(); heldWhileDragging.clear(); remoteDesk.onReconnect(); onInit(m); break;
     case 'accounts':
@@ -608,8 +612,14 @@ function handle(m) {
       dash.markDirty();
       dash.render();
       break;
-    case 'conversations':
+    case 'conversations': {
+      const prevRows = state.convMap;
       setConversations(m.items);
+      // 〔遠端〕清單裡開著的對話那一列變了：伺服器對這條連線一定連帶送標頭，等不到就是這個對話跟不上了（liverules.rowAdvanced）
+      if (isHub && prevRows) {
+        const now = Date.now();
+        for (const cv of ws.allConvs()) if (rowAdvanced(prevRows.get(cv.id), state.convMap.get(cv.id))) cv.expectHostMessage(now, 'row');
+      }
       // 瀏覽器版的分頁圖示：執行中綠點、等你回應琥珀色加數字（桌面 app 有工作列與視窗外框）
       if (isHub) updateTabBadge(state.conversations);
       renderHistory();
@@ -618,6 +628,7 @@ function handle(m) {
       ws.refreshTabs();
       ws.settleAwaiting(m.replicasPending); // 〔同步〕還原版面時留著等清單的其他電腦的對話分頁
       break;
+    }
     case 'conversationSearch': applyConversationSearch(m); break; // 側欄搜尋的內容結果
     case 'collaborators': applyCollaborators(m.collaborators); break; // 多人協作：協作人清單與分享（擁有者）
     case 'collabResult': onCollabResult(m); break; // 多人協作：管理指令的結果（只給發起的視窗）
@@ -822,7 +833,11 @@ function onInit(m) {
     // 對每個分頁（含草稿）重送 open、重送 visible（WP4.6 D9）
     renderAccounts();
     renderHistory();
-    ws.reopenAll();
+    for (const cv of ws.allConvs()) cv.resetStaleWatch();
+    const reopened = ws.reopenAll();
+    // 已經載入的分頁要等 conversation 回來（liverules.staleViewStep；2026-12-18 重新連線之後還是舊的畫面）
+    const now = Date.now();
+    for (const id of reopened) { const cv = ws.getConv(id); if (cv) cv.expectHostMessage(now, 'reopen'); }
   } else if (state.mode === 'popout') {
     state.view = 'chat';
     state.sidebarCollapsed = true;
@@ -992,9 +1007,16 @@ function tickSecond() {
   mon.tick(now); // 電腦狀態面板：幾秒前、資料過時、量表外圈的轉動（面板看不到時直接返回）
   // 瀏覽器版的狀態列：「N 秒後重試」的倒數
   if (hubStatus && !hubStatus.el.hidden && state.connection && state.connection.retryAt) renderHubStatus(now);
+  // 〔遠端〕已載入的對話跟不上：連著伺服器時才看（斷線時本來就收不到；重新連線的 init 重新算），只看看得到的
+  // （背景分頁記著開始等的時間，切過去時等夠久了就馬上重送；不替看不到的多要整份快照）
+  if (isHub && state.hubInit && state.connection && state.connection.state === 'online') {
+    for (const cv of ws.visibleConvs()) cv.checkStale(now, state.convMap.get(cv.id), state.connection.state);
+  }
 }
 
 document.addEventListener('visibilitychange', () => {
+  // 〔遠端〕頁面藏起來的期間（手機切到別的 app）訊息可能還沒送到：回到前景時在等的從現在重新算
+  if (isHub && !document.hidden) { const now = Date.now(); for (const cv of ws.allConvs()) cv.graceStale(now); }
   if (!document.hidden && pending.size) flush();
   mon.syncMonitor(); // 頁面藏起來時告訴宿主不用再送電腦狀態
 });

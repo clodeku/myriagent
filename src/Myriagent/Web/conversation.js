@@ -9,7 +9,7 @@ import {
   originOf, deviceOf, deviceLine, deviceShortLine, statusLine, composerGate, cardGate, deleteConfirmText, deleteProgramsCheckbox, policyChoices, needsLocalOnlyConfirm, LOCAL_ONLY_CONFIRM_TEXT, loadChunks, LAZY_BATCH, loadRetryDelay, LOAD_RETRY_MS, loadWatchStep,
   attachGate, folderPickerGate, ownerRunning, mediaPolicyNote, peerOf, controllable, peerDraftDevices, peerDraftAccount, clearBoundary,
   latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
-  remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan, trimCut, trimGhosts, liteItem, TRIM_SHOWN_AT, TRIM_HIDDEN_AT,
+  remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan, trimCut, trimGhosts, liteItem, TRIM_SHOWN_AT, TRIM_HIDDEN_AT, staleViewStep, staleExpectFrom,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
 import { deviceChoices, requestCopy, fetchFile, takeReloadDraft } from './liveview.js';
@@ -554,6 +554,12 @@ export class ConvView {
     // 等清單（其他電腦的對話：清單到了才送 open）等了多久、回報過沒有：這段時間不算重試（liverules.loadWatchStep）
     this.listWaitMs = 0;
     this.listWaitReported = false;
+    // 已載入之後跟不上（瀏覽器版，liverules.staleViewStep）：最後一次收到這個對話的訊息、開始等它的時間、重送了幾次
+    this.hostMsgAt = 0;
+    this.staleExpectAt = 0;
+    this.staleWhy = '';
+    this.staleReopenAt = 0;
+    this.staleReopens = 0;
     // 送出中的訊息另放一層、排在所有項目之後：等待期間代理新增的項目（插入這一輪時）不會排到它後面
     this.sendingEl = h('div', { class: 'sending-list' });
     this.thread = h('div', { class: 'thread' }, this.olderRow, this.loadingEl, this.empty, this.padEl, this.itemsEl, this.sendingEl, this.runEl);
@@ -738,6 +744,57 @@ export class ConvView {
     const st = this.ws.retryOpen ? this.ws.retryOpen(this.id) : null;
     reportIssue('標頭省略了清單，但這個對話沒有上一份清單（' + this.id + '）', JSON.stringify({
       missing, loaded: this.loaded, hadHeader: !!this.header, provider: hd && hd.provider, running: !!(hd && hd.running), visible: this.visible, open: st,
+    }));
+  }
+
+  /** 收到這個對話的訊息（app.js：conversation、header、item、itemPatch、removeItem、composer；收到的當下，不是套用時） */
+  noteHostMessage(now) {
+    this.hostMsgAt = now;
+  }
+
+  /**
+   * 〔遠端〕開始等這個對話的訊息（liverules.staleViewStep）：why＝'row'（清單這一列變了）或 'reopen'（重新連線後重送了 open）。
+   * 已經在等的不改起點（等最久的那一次才算數）；還沒載入的交給載入看門狗
+   */
+  expectHostMessage(now, why) {
+    if (!this.loaded) return;
+    if (this.staleExpectAt && this.hostMsgAt >= this.staleExpectAt) this.resetStaleWatch(); // 上一次等到了：重送的次數重新算
+    const at = staleExpectFrom({ expectAt: this.staleExpectAt, msgAt: this.hostMsgAt, now, why });
+    if (at === this.staleExpectAt) return;
+    this.staleExpectAt = at;
+    this.staleWhy = why;
+  }
+
+  /** 頁面回到前景：藏起來的期間訊息可能還沒送到，在等的從現在重新算（不算等了很久） */
+  graceStale(now) {
+    if (this.staleExpectAt && this.hostMsgAt < this.staleExpectAt) this.staleExpectAt = now;
+  }
+
+  /** 重新連線（init）：之前的等待作廢，從 reopenAll 重新算 */
+  resetStaleWatch() {
+    this.staleExpectAt = 0;
+    this.staleReopenAt = 0;
+    this.staleReopens = 0;
+  }
+
+  /**
+   * 〔遠端〕每秒看一次（app.js 的 tickSecond，頁面看得到、連著伺服器時）：等這個對話的訊息等太久就重送 open（整份快照）並回報當時的狀態，
+   * 找出是哪一條路讓它停住（liverules 的「已載入的對話跟不上」）。summary＝清單裡的這一列、link＝傳輸層的狀態
+   */
+  checkStale(now, summary, link) {
+    if (!this.loaded || !this.staleExpectAt) return;
+    const step = staleViewStep({ expectAt: this.staleExpectAt, msgAt: this.hostMsgAt, now, reopenAt: this.staleReopenAt, reopens: this.staleReopens });
+    if (!step.expectAt) { this.resetStaleWatch(); return; }
+    if (!step.reopen) return;
+    this.staleReopens++;
+    this.staleReopenAt = now;
+    const st = this.ws.retryOpen ? this.ws.retryOpen(this.id) : null;
+    const hd = this.header;
+    reportIssue('已載入的對話一直沒有收到更新，第 ' + this.staleReopens + ' 次重送 open（' + this.id + '）', JSON.stringify({
+      why: this.staleWhy, waitedMs: now - this.staleExpectAt, sinceMsgMs: this.hostMsgAt ? now - this.hostMsgAt : null,
+      list: summary ? { running: !!summary.running, waiting: !!summary.waiting, updatedAt: summary.updatedAt, deviceOnline: summary.deviceOnline } : null,
+      header: hd ? { running: !!hd.running, startedAt: hd.startedAt || null } : null,
+      items: this.order.length, visible: this.visible, link: link || null, open: st,
     }));
   }
 

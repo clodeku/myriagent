@@ -620,6 +620,51 @@ async function runHeaderListsRecover() {
 }
 
 /**
+ * 已載入的對話跟不上（手機的分頁曾經停住很久：清單有「!」、內容停在很久以前）：
+ * 一、清單裡開著的對話那一列變了、伺服器卻沒送它的標頭——20 秒後重送 open、回報 why＝row；同一輪先送了標頭的另一個對話不重送。
+ * 二、重新連線（init）重送的 open 沒有回覆——20 秒後再送一次、回報 why＝reopen
+ */
+async function runStaleView() {
+  const a = LF.CONV.idle;
+  const b = LF.CONV.codex;
+  const app = await openWithLayout('stale-view', layoutOf([[[a], a], [[b], b]]));
+  const { hub } = app;
+  await waitLoaded(app, [a, b]);
+  await sleep(5500); // 剛收到的 conversation 不能在 STALE_RECENT_MS 以內（那會當成這一列的標頭已經到了）
+  const reports = () => hub.cmds('clientError').map((c) => c.cmd).filter((r) => String(r.message).includes('已載入的對話一直沒有收到更新'));
+  // 一、b 先送標頭再送清單（伺服器的正常順序），a 只有清單
+  const n0 = hub.cmds('open').length;
+  const list = LF.liveList(NOW).map((c) => (c.id === a || c.id === b ? Object.assign({}, c, { updatedAt: NOW + 1000, waiting: true }) : c));
+  hub.push({ type: 'header', conversationId: b, header: LF.conversationMessage(NOW, b, TITLE_OF[b] || '對話').header });
+  hub.push({ type: 'conversations', items: list });
+  await sleep(15000);
+  const early = openIds(hub, n0);
+  const rowOpen = await until(() => (countIn(openIds(hub, n0), a) >= 1 ? openIds(hub, n0) : null), 12000);
+  await sleep(500);
+  const rowReport = reports().find((r) => r.message.includes(a) && /"why":"row"/.test(r.detail || ''));
+  check('hubStaleViewRow', early.length === 0 && !!rowOpen && countIn(rowOpen, a) === 1 && countIn(openIds(hub, n0), b) === 0 && !!rowReport
+    && !reports().some((r) => r.message.includes(b)),
+  { early, opens: openIds(hub, n0), report: rowReport || null, all: reports().map((r) => r.message) });
+  // 二、重新連線：b 的第一次 open 不回
+  let bOpens = 0;
+  hub.onCmd('open', (cmd) => {
+    const id = cmd.conversationId;
+    if (id === b && ++bOpens === 1) return { push: [] };
+    return { push: [LF.conversationMessage(NOW, id, TITLE_OF[id] || '對話')] };
+  });
+  const n1 = hub.cmds('open').length;
+  hub.push(LF.liveBrowserInit(NOW, { mode: 'main', conversations: list }));
+  const reopenedAll = await until(() => (countIn(openIds(hub, n1), a) === 1 && countIn(openIds(hub, n1), b) === 1 ? true : null), 4000);
+  const retried = await until(() => (countIn(openIds(hub, n1), b) >= 2 ? openIds(hub, n1) : null), 26000);
+  await sleep(800);
+  const reopenReport = reports().find((r) => r.message.includes(b) && /"why":"reopen"/.test(r.detail || ''));
+  const st = await convState(app, b);
+  check('hubStaleViewReopen', !!reopenedAll && !!retried && countIn(openIds(hub, n1), a) === 1 && !!reopenReport && !!st && st.loaded,
+    { opens: openIds(hub, n1), report: reopenReport || null, loaded: st && st.loaded });
+  await HP.closePage(app);
+}
+
+/**
  * 執行中的標頭更新很頻繁，同一個影格常排到好幾份省略清單的標頭（2026-11-08 使用者回報：Claude 對話的模型鈕不見、推理強度「不支援」）：
  * 連續推幾份省略清單的標頭，模型鈕要一直在、推理強度不能變成「不支援」，也不必重送 open
  */
@@ -6894,6 +6939,7 @@ const SCENARIOS = [
   { checks: ['hubRestoreLayout', 'hubClientStateOpenIds', 'hubChat1440NoHScroll'], run: runRestoreLayout },
   { checks: ['hubLoadRetry', 'hubLoadRetryStartupPatient'], run: runLoadRetry },
   { checks: ['hubHeaderListsRecover'], run: runHeaderListsRecover },
+  { checks: ['hubStaleViewRow', 'hubStaleViewReopen'], run: runStaleView },
   { checks: ['hubHeaderSlimBatchKeepsLists'], run: runHeaderSlimBatch },
   { checks: ['hubRestoreKeepsUnlistedConversation'], run: runRestoreUnlisted },
   { checks: ['hubProviderAccountCards', 'hubProviderConversations', 'hubProviderMatrixRows', 'hubProvidersNoHScroll'], run: runProviderCards },
