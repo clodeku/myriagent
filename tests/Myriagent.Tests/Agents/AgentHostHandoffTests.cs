@@ -272,6 +272,31 @@ public sealed class AgentHostHandoffTests
     }
 
     [Fact]
+    public async Task 接回逾時之後主機才接上的程序_收掉沒人要的時照樣結束()
+    {
+        using var temp = new TempDirectory("agent-host-h1");
+        var first = NewClient(temp);
+        var process = AgentProcess.Start(Cmd, new[] { "/c", "ping", "-n", "60", "127.0.0.1" }, temp.Root, null, host: first);
+        process.BeginReading();
+        int childPid = process.ProcessId;
+        var state = await process.DetachAsync(TimeSpan.FromSeconds(10));
+        state.Should().NotBeNull();
+        first.Handoff(TimeSpan.FromSeconds(60)).Should().BeTrue();
+        process.Dispose();
+
+        // 新的 app 等不到主機的回覆就放棄了（2026-12-10 實機：主機忙著補送別的程序的輸出），主機之後照樣處理那個要求
+        using var second = NewClient(temp);
+        second.AttachReplyTimeout = TimeSpan.Zero;
+        FluentActions.Invoking(() => AgentProcess.Attach(second, state!)).Should().Throw<AgentHostUnavailableException>();
+        second.ListDetached().Should().BeEmpty("主機那邊算接上了（問清單排在接回的要求後面）");
+        IsAlive(childPid).Should().BeTrue();
+
+        // 主機說接上了、這個 app 卻沒接著它：照樣是沒人要的，結束掉（以前只看主機說的，這種程序一直留著）
+        second.Discard(state!);
+        await WaitGoneAsync(childPid);
+    }
+
+    [Fact]
     public async Task 沒交棒就斷線_照舊結束全部程序()
     {
         using var temp = new TempDirectory("agent-host-h1");

@@ -393,16 +393,16 @@ internal sealed partial class AgentHub
         {
             Log.Warn($"接回對話 {c.Meta.Id} 的程序失敗：{ex.Message}");
         }
+        // 接不回去：先等留在主機的那個程序結束，才接續（送出照舊排隊）。不等的話新開的程序和還在跑的舊程序搶同一個 CLI 對話——
+        // 2026-12-10 實機 Codex 的接續與使用者之後送的訊息都被「這個對話正在其他程式開啟中」擋下，Claude 的同一個對話有兩個程序在跑
+        if (!ok)
+            await DiscardDetachedAsync(state);
         c.Restart.Attaching = false;
         c.RunMarkerFrozen = false;
         if (disposed)
             return;
         if (!IsLive(c))
-        {
-            if (!ok)
-                DiscardDetached(state);
             return;
-        }
         Log.Info(ok
             ? $"已接回對話 {c.Meta.Id} 的程序（{(turnAttached ? "這一輪" : "背景工作")}沒有中斷）"
             : $"對話 {c.Meta.Id} 的程序接不回去，照{(turnAttached ? "這一輪被中斷" : "背景工作被停掉")}處理");
@@ -454,7 +454,6 @@ internal sealed partial class AgentHub
             }
         }
         c.PendingBackgroundFinished.Clear();
-        DiscardDetached(state);
         // 背景工作沒了：中樞記著的清單清掉（會話放開時刻意沒有回報）
         if (BackgroundOf(c) != null)
             OnBackgroundWork(c, new AgentBackgroundWorkEvent(0, Array.Empty<AgentBackgroundTool>()));
@@ -584,29 +583,34 @@ internal sealed partial class AgentHub
         }
     }
 
-    /// <summary>結束一個沒有人要接回的放開的程序（照狀態裡的代號與 PID 向主機確認是它才結束）</summary>
-    private void DiscardDetached(JObject state)
+    /// <summary>結束一個沒有人要接回的放開的程序（照狀態裡的代號與 PID 向主機確認是它才結束），不等</summary>
+    private void DiscardDetached(JObject state) => _ = DiscardDetachedAsync(state);
+
+    /// <summary>結束一個沒有人要接回的放開的程序，在背景執行緒做；程序真的結束了（或主機沒有它、問不到）才完成，不丟例外</summary>
+    private Task DiscardDetachedAsync(JObject state)
     {
+        AgentProcessDetachState? detached;
         try
         {
-            var host = processHost;
-            if (host != null && state["Process"] is JObject process && process.ToObject<AgentProcessDetachState>() is { } detached)
-            {
-                _ = Task.Run(() =>
-                {
-                    try
-                    {
-                        host.Discard(detached);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warn($"結束沒有人接回的程序失敗：{ex.Message}");
-                    }
-                });
-            }
+            detached = state["Process"] is JObject process ? process.ToObject<AgentProcessDetachState>() : null;
         }
         catch (Exception ex) when (ex is Newtonsoft.Json.JsonException or InvalidCastException or FormatException)
         {
+            detached = null;
         }
+        var host = processHost;
+        if (host == null || detached == null)
+            return Task.CompletedTask;
+        return Task.Run(() =>
+        {
+            try
+            {
+                host.Discard(detached);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"結束沒有人接回的程序失敗：{ex.Message}");
+            }
+        });
     }
 }

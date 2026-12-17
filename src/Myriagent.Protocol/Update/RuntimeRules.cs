@@ -1,6 +1,9 @@
 namespace Myriagent.Update;
 
-/// <summary>共用執行階段版本的純函式規則（設計 8.4 第 3 步）</summary>
+/// <summary>
+/// 共用執行階段版本的純函式規則（設計 8.4 第 3 步）。桌面與鎖定畫面支援的服務（MyriagentDesk）共用：兩個都是框架相依的程序，
+/// .NET 更新刪掉它們啟動時用的修補版之後都要自己重新啟動
+/// </summary>
 internal static class RuntimeRules
 {
     /// <summary>
@@ -53,6 +56,28 @@ internal static class RuntimeRules
     {
         ArgumentNullException.ThrowIfNull(running);
         return hostResolver && HasUsable(coreVersions, running) && HasUsable(desktopVersions, running);
+    }
+
+    /// <summary>
+    /// 只用到核心框架（Microsoft.NETCore.App）的程序版本的 <see cref="ReplacementReady"/>：鎖定畫面支援的服務不是 WindowsDesktop 程式
+    /// </summary>
+    public static bool CoreReplacementReady(Version running, IEnumerable<string> coreVersions, bool hostResolver)
+    {
+        ArgumentNullException.ThrowIfNull(running);
+        return hostResolver && HasUsable(coreVersions, running);
+    }
+
+    /// <summary>
+    /// 服務的 .NET 被移除之後，每次檢查的下一步：回新的「從何時起一直看到新的 .NET 裝好」與現在要不要重新啟動。
+    /// 沒被移除、或新的還沒裝好時歸零（.NET 更新先移除舊版、過一陣子才裝好新版，中間要從頭等）；裝好滿 <paramref name="settle"/>、
+    /// 而且服務沒有正在用的工作（<paramref name="busy"/>：遠端桌面的擷取幫手還活著）才重新啟動——忙的時候照舊執行、下次再看
+    /// </summary>
+    public static (DateTime? ReadySince, bool Restart) ServiceRestartStep(DateTime? readySince, bool removed, bool replacementReady, bool busy, DateTime now, TimeSpan settle)
+    {
+        if (!removed || !replacementReady)
+            return (null, false);
+        var since = readySince ?? now;
+        return (since, !busy && now - since >= settle);
     }
 
     private static bool HasUsable(IEnumerable<string> versions, Version running)

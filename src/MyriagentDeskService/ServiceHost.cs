@@ -57,6 +57,7 @@ internal static class ServiceHost
         Report(StateStartPending, 0, waitHintMs: 10_000);
         DeskPipeServer? server = null;
         SessionAgents? agents = null;
+        RuntimeWatch? runtimeWatch = null;
         try
         {
             var exe = Environment.ProcessPath ?? throw new InvalidOperationException("不知道自己的執行檔在哪裡");
@@ -84,6 +85,19 @@ internal static class ServiceHost
             }
 
             ServiceLog.Info($"服務 {serviceName} 啟動：{identity.Release}，系統權限 {system}");
+            if (system)
+            {
+                // .NET 更新刪掉這個程序用的修補版之後重新啟動（RuntimeWatch）：關掉管道與幫手，不回報已停止就結束，
+                // 服務控制管理員照當掉的復原動作重新啟動
+                var liveServer = server;
+                runtimeWatch = RuntimeWatch.ForThisProcess(() => liveAgents.AnyAlive, () =>
+                {
+                    liveServer.Dispose();
+                    liveAgents.Dispose();
+                    Environment.Exit(RuntimeReplacedExitCode);
+                });
+                runtimeWatch?.Start();
+            }
             Report(StateRunning, AcceptStop | AcceptShutdown);
             StopRequested.Wait();
             Report(StateStopPending, 0, waitHintMs: 10_000);
@@ -95,6 +109,7 @@ internal static class ServiceHost
         }
         finally
         {
+            runtimeWatch?.Dispose();
             server?.Dispose();
             // 服務停了：還在的擷取幫手一起結束（它們是系統權限的程序，不留著）
             agents?.Dispose();
@@ -129,6 +144,9 @@ internal static class ServiceHost
         };
         SetServiceStatus(statusHandle, ref status);
     }
+
+    /// <summary>.NET 被移除後為了重新啟動而結束時的結束碼（事件記錄 7031／7034 看得到）</summary>
+    private const int RuntimeReplacedExitCode = 3;
 
     private const uint ServiceWin32OwnProcess = 0x00000010;
     private const uint StateStopped = 1;

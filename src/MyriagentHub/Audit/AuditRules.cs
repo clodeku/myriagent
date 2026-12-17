@@ -18,8 +18,8 @@ internal readonly record struct AuditContent(
 /// <summary>驗證時讀到的一列</summary>
 internal readonly record struct AuditChainRow(long Seq, AuditContent Content, byte[] PrevHash, byte[] Hash);
 
-/// <summary>雜湊鏈驗證結果</summary>
-internal sealed record AuditVerification(bool Ok, long Checked, long LastSeq, long? BrokenAtSeq, string? Reason, long VerifiedAt);
+/// <summary>雜湊鏈驗證結果。Partial：只驗了最後一段（啟動時；整條鏈在每日維護驗）</summary>
+internal sealed record AuditVerification(bool Ok, long Checked, long LastSeq, long? BrokenAtSeq, string? Reason, long VerifiedAt, bool Partial = false);
 
 /// <summary>
 /// 稽核雜湊鏈（8.14、SEC-17）：hash = SHA-256(prev_hash ‖ 正規化列內容)。
@@ -60,23 +60,13 @@ internal static class AuditRules
     /// </summary>
     public static AuditVerification Verify(IEnumerable<AuditChainRow> rowsInSeqOrder, byte[] anchorPrevHash, long verifiedAt)
     {
-        var expectedPrev = anchorPrevHash;
-        long checkedCount = 0;
-        long lastSeq = 0;
+        var verifier = new AuditChainVerifier(anchorPrevHash);
         foreach (var row in rowsInSeqOrder)
         {
-            if (row.Seq <= lastSeq)
-                return new AuditVerification(false, checkedCount, lastSeq, row.Seq, "seq 沒有遞增", verifiedAt);
-            if (!CryptographicOperations.FixedTimeEquals(row.PrevHash, expectedPrev))
-                return new AuditVerification(false, checkedCount, lastSeq, row.Seq, checkedCount == 0 ? "第一列的 prev_hash 與錨點不符（開頭的列被刪除或錨點被改）" : "prev_hash 與上一列的 hash 不符（中間的列被刪除、插入或調換）", verifiedAt);
-            var actual = ComputeHash(row.PrevHash, row.Content);
-            if (!CryptographicOperations.FixedTimeEquals(row.Hash, actual))
-                return new AuditVerification(false, checkedCount, lastSeq, row.Seq, "內容與 hash 不符（列被修改）", verifiedAt);
-            expectedPrev = row.Hash;
-            lastSeq = row.Seq;
-            checkedCount++;
+            if (!verifier.Add(row))
+                break;
         }
-        return new AuditVerification(true, checkedCount, lastSeq, null, null, verifiedAt);
+        return verifier.Result(verifiedAt);
     }
 
     private static void WriteField(Stream buffer, string? value)
@@ -93,4 +83,40 @@ internal static class AuditRules
         buffer.Write(length);
         buffer.Write(bytes);
     }
+}
+
+/// <summary>
+/// 逐列驗證雜湊鏈（一次給一列，不必把整條鏈留在記憶體：稽核用久了有十幾萬列、detail 上億字，
+/// 以前整條讀成一個清單再驗，每日維護時記憶體會超過 GC 的上限）
+/// </summary>
+internal sealed class AuditChainVerifier(byte[] anchorPrevHash)
+{
+    private byte[] expectedPrev = anchorPrevHash;
+    private long checkedCount;
+    private long lastSeq;
+    private (long Seq, string Reason)? broken;
+
+    /// <summary>驗下一列（seq 遞增）；斷了回 false，之後的列不再看</summary>
+    public bool Add(AuditChainRow row)
+    {
+        if (broken is not null)
+            return false;
+        if (row.Seq <= lastSeq)
+            broken = (row.Seq, "seq 沒有遞增");
+        else if (!CryptographicOperations.FixedTimeEquals(row.PrevHash, expectedPrev))
+            broken = (row.Seq, checkedCount == 0 ? "第一列的 prev_hash 與錨點不符（開頭的列被刪除或錨點被改）" : "prev_hash 與上一列的 hash 不符（中間的列被刪除、插入或調換）");
+        else if (!CryptographicOperations.FixedTimeEquals(row.Hash, AuditRules.ComputeHash(row.PrevHash, row.Content)))
+            broken = (row.Seq, "內容與 hash 不符（列被修改）");
+        if (broken is not null)
+            return false;
+        expectedPrev = row.Hash;
+        lastSeq = row.Seq;
+        checkedCount++;
+        return true;
+    }
+
+    public AuditVerification Result(long verifiedAt, bool partial = false)
+        => broken is { } b
+            ? new AuditVerification(false, checkedCount, lastSeq, b.Seq, b.Reason, verifiedAt, partial)
+            : new AuditVerification(true, checkedCount, lastSeq, null, null, verifiedAt, partial);
 }

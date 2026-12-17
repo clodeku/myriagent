@@ -26,6 +26,14 @@ internal static class Program
             app.Logger.LogWarning("停止時有元件在 {Seconds} 秒內沒有停完（例如每日備份進行中）：直接結束", (int)HostingRules.ShutdownTimeout.TotalSeconds);
             Environment.Exit(Environment.ExitCode);
         }
+        catch (OperationCanceledException ex) when (!app.Lifetime.ApplicationStarted.IsCancellationRequested)
+        {
+            // 啟動步驟還沒做完就被取消（部署的健康閘門逾時、回滾時停止服務；這時 ApplicationStopping 不一定已經設了）。
+            // 以前沒接、變成未處理的例外（2026-12-14 實機：.NET Runtime 1026、Application Error、留下 WER 傾印）。
+            // 和上面一樣直接結束、不等釋放（啟動到一半的元件可能卡著資料庫）；結束碼不是 0：服務沒有正常啟動過
+            app.Logger.LogWarning(ex, "啟動途中被取消（服務被停止或啟動步驟被中止）：直接結束");
+            Environment.Exit(1);
+        }
         await app.DisposeAsync();
         return Environment.ExitCode;
     }

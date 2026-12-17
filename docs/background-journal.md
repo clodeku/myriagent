@@ -144,7 +144,7 @@
 
 | ev | 何時 | 主要欄位 |
 |---|---|---|
-| `app.start` | app 啟動 | `release`、`build`、`afterUpdate` |
+| `app.start` | app 啟動 | `release`、`build`、`afterUpdate`（這次是換版或交棒之後的啟動：帶 `--after-update`、`--after-update-failed` 或交棒的 token；2026-12-17 以前一律是 true，不能拿來判斷） |
 | `app.exit` | app 結束（含換版） | `conversations`：還在執行或在等背景工作、有背景程式或子代理的對話。結束會停掉的都在這裡；`detached` 是 true 的例外——程序放開在代理主機上，這一輪與背景工作沒有停、新版接回 |
 | `app.exitQuery` | Windows 問能不能登出關機時的同一份快照 | 同 `app.exit` |
 | `resume.app` | app 更新後接續 | `result`：`continued`／`notContinued`；另有 `reason`、`detail`、`backgroundStopped` |

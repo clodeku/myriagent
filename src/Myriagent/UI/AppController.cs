@@ -122,7 +122,10 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         {
             ["release"] = AppVersionInfo.Current.Release,
             ["build"] = AppVersionInfo.Current.Build,
-            ["afterUpdate"] = startupResume != null,
+            // 這次是換版（或交棒、新版起不來退回）之後的啟動：以啟動參數為準。startupResume 一定不是 null（沒有檔是 StartupResume.None），
+            // 以前寫成 startupResume != null，每次啟動（重開機、當機後）都記成 true（2026-12-17 檢查記錄時發現）
+            ["afterUpdate"] = appStartup.Options.AfterUpdateToken != null || appStartup.Options.AfterUpdateFailedToken != null
+                              || appStartup.Options.HandedOverToken != null,
             ["dataRoot"] = AppPaths.Root,
         });
         Hub.AttachSystemMonitor(systemMonitor);
@@ -150,6 +153,10 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
             agentHost = new Myriagent.Agents.AgentHostClient(Path.Combine(AppContext.BaseDirectory, Myriagent.Agents.AgentHostClient.ExecutableName),
                 AppPaths.Root, Path.Combine(AppPaths.LogDirectory, "agent-host.log"));
             Hub.AttachProcessHost(agentHost);
+            // 上一版交棒留下的主機現在就接上（在背景；沒有就什麼都不做）：主機裡的 CLI 程序要在背景程式的第一次掃描（1 秒後）之前
+            // 算進 app 的工作物件，否則它們被列成對話另開的背景程式（2026-12-10：換版後 7 個 CLI 程序被列了半分鐘）
+            var adopting = agentHost;
+            _ = Task.Run(() => adopting.TryAdopt());
         }
         // 平常的存檔（對話的紀錄、meta.json、running.json，維護時的 token 計數、用量分段與用量歷史）在背景執行緒落盤：
         // 磁碟忙的時候一次落盤要好幾秒，不能讓 UI 執行緒等（2026-12-08）。結束 app 時照舊同步寫完

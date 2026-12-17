@@ -138,6 +138,30 @@ public sealed class BackgroundProgramMonitorTests
     }
 
     [Fact]
+    public void 改算成CLI的程序_還在執行_不算結束()
+    {
+        // app 換版後接上代理主機之前的那次掃描：主機裡的 CLI 程序還不在 app 的工作物件，被當成背景程式；
+        // 接上之後它是 CLI 程序（受管的根），不再列出——程序一直在跑，不能在對話加「已結束」
+        var snapshots = new FakeSnapshots { Rows = [Row(10, 999, 100, "node.exe"), Row(11, 10, 150, "codex.exe"), Row(20, 998, 200)] };
+        var control = new FakeControl();
+        var managed = new HashSet<int>();
+        var scans = new List<BackgroundScan>();
+        using var monitor = new BackgroundProgramMonitor(snapshots, () => managed, control);
+        monitor.StartManual(scans.Add);
+        monitor.Tick();
+        scans[^1].Programs[Conv].Select(p => p.Pid).Should().Equal(10, 20);
+
+        managed.Add(10);
+        control.ExitCodes[(20, 200)] = 1;
+        snapshots.Rows = [Row(10, 999, 100, "node.exe"), Row(11, 10, 150, "codex.exe")];
+        monitor.Tick();
+
+        scans[^1].Programs.Should().NotContainKey(Conv);
+        scans[^1].Exits.Select(e => e.Program.Pid).Should().Equal(new[] { 20 }, "真的結束的照算；還在執行、只是改算成 CLI 的不算");
+        control.Watched.Should().BeEmpty("不再列出的一律放開追蹤");
+    }
+
+    [Fact]
     public void 一開始就追蹤不到的_已經結束_不列()
     {
         var snapshots = new FakeSnapshots { Rows = [Row(10, 999, 100), Row(20, 998, 200)] };

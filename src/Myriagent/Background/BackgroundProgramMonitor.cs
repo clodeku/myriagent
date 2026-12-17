@@ -126,8 +126,10 @@ internal sealed class BackgroundProgramMonitor(IProcessSnapshotSource snapshots,
         try
         {
             var takenAt = Stopwatch.GetTimestamp();
-            var programs = Track(BackgroundProgramRules.Classify(snapshots.Snapshot(), managedRoots()));
-            var exits = Collect(BackgroundProgramRules.Exits(previous, programs), programs);
+            var rows = snapshots.Snapshot();
+            var programs = Track(BackgroundProgramRules.Classify(rows, managedRoots()));
+            var present = rows.Select(r => (r.Pid, r.CreatedAt)).ToHashSet();
+            var exits = Collect(BackgroundProgramRules.Exits(previous, programs), programs, present);
             previous = programs;
             onScan?.Invoke(new BackgroundScan(programs.ToDictionary(p => p.Key, p => (IReadOnlyList<BackgroundProgram>)p.Value, StringComparer.Ordinal), exits) { TakenAt = takenAt });
         }
@@ -163,17 +165,25 @@ internal sealed class BackgroundProgramMonitor(IProcessSnapshotSource snapshots,
         return programs;
     }
 
-    /// <summary>結束的讀結束碼；不再列出的（含換了根的）一律放開追蹤</summary>
-    private List<BackgroundProgramExit> Collect(List<(string ConversationId, BackgroundProgram Program)> ended, Dictionary<string, List<BackgroundProgram>> programs)
+    /// <summary>
+    /// 結束的讀結束碼；不再列出的（含換了根的）一律放開追蹤。不再列出、程序卻還在執行的不算結束：它只是不再算背景程式
+    /// （app 換版後接上代理主機之前的那次掃描，主機裡的 CLI 程序還不在 app 的工作物件、被當成背景程式，接上之後改算 CLI——
+    /// 2026-12-10 實機因此在兩個對話加了「代理另開的程式「node …codex.js」已結束」，其實程序一直在跑）
+    /// </summary>
+    private List<BackgroundProgramExit> Collect(List<(string ConversationId, BackgroundProgram Program)> ended, Dictionary<string, List<BackgroundProgram>> programs,
+        IReadOnlySet<(int Pid, long CreatedAt)> present)
     {
         var exits = new List<BackgroundProgramExit>();
         foreach (var (conversationId, program) in ended)
         {
             var key = (program.Pid, program.CreatedAt);
+            bool stillRunning = present.Contains(key) && control.IsAlive(program.Pid, program.CreatedAt);
             var (code, exitedAt) = watched.Remove(key) ? control.Release(program.Pid, program.CreatedAt) : (null, null);
             bool byUser;
             lock (gate)
                 byUser = stopped.Remove(key);
+            if (stillRunning && !byUser)
+                continue;
             exits.Add(new BackgroundProgramExit(conversationId, program, code, exitedAt, byUser));
         }
         var listed = programs.Values.SelectMany(l => l).Select(p => (p.Pid, p.CreatedAt)).ToHashSet();

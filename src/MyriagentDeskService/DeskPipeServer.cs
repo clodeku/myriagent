@@ -205,6 +205,12 @@ internal sealed class DeskPipeServer : IDisposable
                         break;
                 }
             }
+            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException)
+            {
+                // 載入不到組件（這個程序用的 .NET 被更新刪掉了：RuntimeWatch 會重新啟動服務）。它們也是 IOException，
+                // 以前落進下面那一條、什麼都沒記：2026-12-10 起一台電腦每次自己更新都這樣失敗，記錄一片空白
+                ServiceLog.Error("處理管道連線時載入不到組件（這個程序用的 .NET 被移除了？）", ex);
+            }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidDataException)
             {
                 // 用戶端斷線、太久沒講話、一行太長、服務要停了：關掉這條連線就好

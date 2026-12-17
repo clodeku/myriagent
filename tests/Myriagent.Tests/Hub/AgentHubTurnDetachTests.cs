@@ -32,7 +32,14 @@ public sealed class AgentHubTurnDetachTests
 
         public HostedProcess Attach(AgentProcessDetachState state) => throw new AgentHostUnavailableException("測試用的主機不接回程序");
 
-        public void Discard(AgentProcessDetachState state) => Discarded.Add(state);
+        /// <summary>收掉留在主機的程序要一點時間：設了就等它放行才回來</summary>
+        public ManualResetEventSlim? DiscardGate { get; set; }
+
+        public void Discard(AgentProcessDetachState state)
+        {
+            DiscardGate?.Wait(TimeSpan.FromSeconds(20));
+            Discarded.Add(state);
+        }
 
         public void DiscardUnclaimed() => Interlocked.Increment(ref unclaimed);
     }
@@ -254,6 +261,34 @@ public sealed class AgentHubTurnDetachTests
         h.IsRunning(id).Should().BeTrue("接續的一輪");
         await h.WaitUntilAsync(() => host.Discarded.Count == 1, "留在主機的那個程序沒有人要了");
         h.Sessions[^1].Attaches.Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task 新版啟動_接不回去_留在主機的程序結束了才接續()
+    {
+        var (h, _) = await NewHarnessAsync();
+        using var _h = h;
+        RunningTool(h);
+        (await Prepare(h).WaitAsync(TimeSpan.FromSeconds(5))).Ready.Should().BeTrue();
+        var file = Resume(h);
+        var sentBefore = SentTexts(h).Count;
+
+        var host = await RestartWithResumeAsync(h, file, s => s.FailAttach = true);
+        using var gate = new ManualResetEventSlim(false);
+        host.DiscardGate = gate;
+        h.Command(h.Main, "ready");
+        await h.WaitUntilAsync(() => h.Sessions[^1].Attaches.Count == 1, "試過接回");
+        await Task.Delay(200);
+        await h.Ui.DrainAsync();
+
+        // 舊的程序還在跑：這時開新的程序接續，兩個程序會搶同一個 CLI 對話（2026-12-10 實機 Codex 回「這個對話正在其他程式開啟中」）
+        SentTexts(h).Should().HaveCount(sentBefore, "留在主機的程序還沒結束，先不接續");
+        host.DiscardUnclaimedCalls.Should().Be(0, "接回還沒有結果");
+
+        gate.Set();
+        await h.WaitUntilAsync(() => SentTexts(h).Count == sentBefore + 1, "舊的程序結束了：照被中斷的一輪接續");
+        host.Discarded.Count.Should().Be(1, "只收一次");
+        await h.WaitUntilAsync(() => host.DiscardUnclaimedCalls == 1, "接回都有了結果");
     }
 
     [Fact]

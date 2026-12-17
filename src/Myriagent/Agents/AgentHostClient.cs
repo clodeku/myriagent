@@ -43,10 +43,10 @@ internal interface IAgentProcessHost
     /// </summary>
     HostedProcess Attach(AgentProcessDetachState state);
 
-    /// <summary>結束一個沒有人要接回的放開的程序（主機手上確實有它、而且沒有 app 接著才結束；沒有就不做事）</summary>
+    /// <summary>結束一個沒有人要接回的放開的程序（主機手上確實有它、而且這個 app 沒接著它才結束；沒有就不做事）。等它真的結束才回來</summary>
     void Discard(AgentProcessDetachState state);
 
-    /// <summary>結束主機手上所有沒有 app 接著的程序（新的 app 接回該接的之後收掉剩下的）</summary>
+    /// <summary>結束主機手上所有這個 app 沒接著的程序（新的 app 接回該接的之後收掉剩下的，含接回逾時之後主機才接上的）</summary>
     void DiscardUnclaimed();
 }
 
@@ -451,6 +451,16 @@ internal sealed class AgentHostConnection : IDisposable
         return done.Task.Wait(timeout) ? done.Task.Result : new List<HostProcessInfo>();
     }
 
+    /// <summary>
+    /// 這個 app 接著這個程序（自己開的、接回成功的、正在接回的）。主機的 Attached 不能代替它：接回逾時之後主機才處理到那個要求，
+    /// 主機那邊算接上了，這個 app 卻已經放棄、不讀它的輸出（2026-12-10 實機：三個程序因此沒人收掉，留到重開機）
+    /// </summary>
+    public bool Owns(int handle)
+    {
+        lock (gate)
+            return processes.ContainsKey(handle);
+    }
+
     /// <summary>接回一個程序：先登記（主機回覆後緊接著補送的輸出才找得到它），主機說不行就拿掉並丟 <see cref="AgentHostUnavailableException"/></summary>
     public HostedProcess Attach(AgentProcessDetachState state, TimeSpan timeout)
     {
@@ -705,7 +715,10 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan AdoptTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SpawnTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan AttachTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ListTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>收掉沒人接回的程序之前問主機的上限（在背景執行緒做：主機忙著補送別的程序的輸出時要排隊）</summary>
+    private static readonly TimeSpan DiscardListTimeout = TimeSpan.FromSeconds(60);
 
     private readonly string hostExecutable;
     private readonly string dataRoot;
@@ -742,6 +755,12 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
         public int ProcessId { get; set; }
     }
 
+    /// <summary>
+    /// 接回時等主機回覆的上限。主機一次處理一個要求、先補送完前一個接回的程序暫存的輸出（一個可能十幾 MB），新版 app 剛啟動時又忙，
+    /// 2026-12-10 實機 7 個程序裡 3 個等不到 10 秒的回覆（主機其實晚一點就接上了）；接回在背景執行緒等，等久一點不卡畫面。測試可以改
+    /// </summary>
+    internal TimeSpan AttachReplyTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
     /// <summary>目前連著的主機程序 id（沒有連線回 null；測試與記錄用）</summary>
     public int? HostProcessId
     {
@@ -764,7 +783,7 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
     public HostedProcess Attach(AgentProcessDetachState state)
     {
         var live = AdoptedOrNull() ?? throw new AgentHostUnavailableException("上一個 app 留下的代理主機不在了");
-        return live.Attach(state, AttachTimeout);
+        return live.Attach(state, AttachReplyTimeout);
     }
 
     /// <summary>
@@ -777,7 +796,7 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
     public IReadOnlyList<HostProcessInfo> ListDetached()
     {
         var live = AdoptedOrNull();
-        return live == null ? Array.Empty<HostProcessInfo>() : live.List(AttachTimeout).Where(p => !p.Attached).ToList();
+        return live == null ? Array.Empty<HostProcessInfo>() : live.List(ListTimeout).Where(p => !p.Attached).ToList();
     }
 
     public void Discard(AgentProcessDetachState state)
@@ -785,7 +804,7 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
         var live = AdoptedOrNull();
         if (live == null)
             return;
-        foreach (var info in live.List(AttachTimeout).Where(p => !p.Attached && p.Handle == state.Handle && p.ProcessId == state.ProcessId))
+        foreach (var info in live.List(DiscardListTimeout).Where(p => p.Handle == state.Handle && p.ProcessId == state.ProcessId && Unclaimed(live, p)))
             KillTree(info);
     }
 
@@ -794,9 +813,12 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
         var live = AdoptedOrNull();
         if (live == null)
             return;
-        foreach (var info in live.List(AttachTimeout).Where(p => !p.Attached))
+        foreach (var info in live.List(DiscardListTimeout).Where(p => Unclaimed(live, p)))
             KillTree(info);
     }
+
+    /// <summary>沒有人要的：主機說沒有 app 接著，或主機算接上了、這個 app 卻沒接著它（接回逾時之後主機才接上的）</summary>
+    private static bool Unclaimed(AgentHostConnection live, HostProcessInfo info) => !info.Attached || !live.Owns(info.Handle);
 
     private static void KillTree(HostProcessInfo info)
     {
@@ -806,6 +828,8 @@ internal sealed class AgentHostClient : IAgentProcessHost, IDisposable
         {
             using var process = Process.GetProcessById(info.ProcessId);
             process.Kill(entireProcessTree: true);
+            // 等它真的結束：呼叫端接著要開新的程序接續同一個 CLI 對話（Codex 的對話被舊程序開著時新的開不了）
+            process.WaitForExit(5000);
             Log.Info($"已結束沒有人接回的程序 {info.ProcessId}");
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)

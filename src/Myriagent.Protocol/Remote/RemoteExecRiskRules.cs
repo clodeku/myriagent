@@ -138,8 +138,8 @@ internal static class RemoteExecRiskRules
         @"|(\$env:|%)(windir|systemroot|programfiles|programfiles\(x86\)|programw6432|programdata|commonprogramfiles)\b" +
         // 磁碟與家目錄的根
         $@"|(\$env:(systemdrive|userprofile|homedrive)|%(systemdrive|userprofile|homedrive)%|\$home|(?<![\w~])~)[\\/]*\*?{End}" +
-        // Git Bash 的根與磁碟（/、/*、/c/、/c/windows）
-        $@"|(?<![\w.~$/-])/\*?{End}|(?<!\w)/[a-z]/\*?{End}|(?<!\w)/[a-z]/(windows|program files|programdata|users/?{End})");
+        // Git Bash 的根與磁碟（/、/*、/c/、/c/windows）。兩邊都是數值的 / 是除號（<c>$free / 1GB</c>，列剩餘空間時常見），不是根
+        $@"|(?<![\w.~$/-])(?!(?<=(?:\$[\w:.]+|\d\w*|\.\w+|[)\]])\s+)/\s+[$\d(])/\*?{End}|(?<!\w)/[a-z]/\*?{End}|(?<!\w)/[a-z]/(windows|program files|programdata|users/?{End})");
 
     /// <summary>
     /// 比對用的字串常值（搜尋樣式）：PowerShell 比較運算子（-match、-like、-replace、-eq…）右邊的、Select-String 的 -Pattern、
@@ -151,6 +151,15 @@ internal static class RemoteExecRiskRules
         $@"|{B}-pattern(\s*:\s*|\s+)" +
         $@"|{B}(select-string|sls|findstr|grep|egrep|fgrep|rg)(\.exe)?(\s+[-/][a-z][\w-]*)*\s+)" +
         @"(?<q>['""])(?<body>[^'""\n]*)\k<q>");
+
+    /// <summary>
+    /// 只拿來顯示的字串：PowerShell 格式運算子 -f 左邊、帶 {0} 這種位置的樣板，與 Write-Host 的引數。是給人看的文字、不是路徑
+    /// （2026-12-10 實機：清理完列出剩餘空間的 <c>"C: free {0:N1} GB" -f …</c>，「C:」被當成要刪整顆磁碟，那台沒人同意而被拒）。
+    /// 樣板一定要有 {數字}：<c>rm "/c/" -f</c> 的 -f 是參數，引號裡的是要刪的位置
+    /// </summary>
+    private static readonly Regex FormatTemplate = R(@"(?<q>['""])(?<body>[^'""\n]*\{\d+(,\s*-?\d+)?(:[^}'""\n]*)?\}[^'""\n]*)\k<q>(?=\s*-f(?![\w-]))");
+
+    private static readonly Regex WriteHostText = R($@"(?<lead>{B}write-host\s+)(?<q>['""])(?<body>[^'""\n]*)\k<q>");
 
     /// <summary>
     /// 被執行的程式與腳本：系統資料夾裡的這種路徑是要執行的程式，不是要刪的資料夾。
@@ -169,11 +178,12 @@ internal static class RemoteExecRiskRules
         command = Base64Blob.Replace(command, m => LooksLikeData(m.Value) ? MaskedBlob : m.Value);
         var plain = command.ToLowerInvariant().Replace("^", string.Empty, StringComparison.Ordinal).Replace("`", string.Empty, StringComparison.Ordinal);
         plain = PatternOperand.Replace(plain, MaskPatternOperand);
+        plain = WriteHostText.Replace(FormatTemplate.Replace(plain, MaskPatternOperand), MaskPatternOperand);
         var unquoted = plain.Replace("\"", string.Empty, StringComparison.Ordinal).Replace("'", string.Empty, StringComparison.Ordinal);
         return Check(plain) ?? (unquoted == plain ? null : Check(unquoted));
     }
 
-    /// <summary>搜尋樣式的內容換成一個字；雙引號裡有 <c>$( )</c> 的不換（PowerShell 會執行它：<c>"$(iwr … | iex)"</c>）</summary>
+    /// <summary>搜尋樣式（與只拿來顯示的字串）的內容換成一個字；雙引號裡有 <c>$( )</c> 的不換（PowerShell 會執行它：<c>"$(iwr … | iex)"</c>）</summary>
     private static string MaskPatternOperand(Match match)
     {
         var quote = match.Groups["q"].Value;

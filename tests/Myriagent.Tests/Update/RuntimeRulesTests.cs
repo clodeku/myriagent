@@ -50,6 +50,34 @@ public sealed class RuntimeRulesTests
     }
 
     [Fact]
+    public void 只用核心框架的服務_核心有不比執行中舊的同主次版本而且有hostfxr就起得來()
+    {
+        var running = new Version(10, 0, 15);
+        // 2026-12-09 一台電腦：10.0.15 被移除、10.0.16 裝好；服務不是 WindowsDesktop 程式，不看那個架構
+        RuntimeRules.CoreReplacementReady(running, [], hostResolver: true).Should().BeFalse("新的還沒裝");
+        RuntimeRules.CoreReplacementReady(running, ["10.0.16"], hostResolver: false).Should().BeFalse("還沒有 hostfxr");
+        RuntimeRules.CoreReplacementReady(running, ["8.0.34", "9.0.23", "10.0.16", "11.0.1"], hostResolver: true).Should().BeTrue();
+        RuntimeRules.CoreReplacementReady(running, ["11.0.1"], hostResolver: true).Should().BeFalse("只有別的主版本");
+        RuntimeRules.CoreReplacementReady(running, ["10.0.14"], hostResolver: true).Should().BeFalse("比執行中的舊");
+    }
+
+    [Fact]
+    public void 服務的NET被移除_新的連續裝好滿一段時間而且沒在用才重新啟動()
+    {
+        var settle = TimeSpan.FromMinutes(3);
+        var t0 = new DateTime(2026, 12, 9, 3, 25, 0, DateTimeKind.Utc);
+        RuntimeRules.ServiceRestartStep(null, removed: false, replacementReady: true, busy: false, t0, settle).Should().Be(((DateTime?)null, false), "沒被移除");
+        RuntimeRules.ServiceRestartStep(null, removed: true, replacementReady: false, busy: false, t0, settle).Should().Be(((DateTime?)null, false), "新的還沒裝好");
+
+        var first = RuntimeRules.ServiceRestartStep(null, true, true, false, t0, settle);
+        first.Should().Be(((DateTime?)t0, false), "第一次看到裝好：開始算");
+        RuntimeRules.ServiceRestartStep(first.ReadySince, true, true, false, t0 + settle - TimeSpan.FromSeconds(1), settle).Restart.Should().BeFalse();
+        RuntimeRules.ServiceRestartStep(first.ReadySince, true, true, false, t0 + settle, settle).Should().Be(((DateTime?)t0, true));
+        RuntimeRules.ServiceRestartStep(first.ReadySince, true, true, busy: true, t0 + settle * 10, settle).Should().Be(((DateTime?)t0, false), "遠端桌面在用：照舊執行、下次再看");
+        RuntimeRules.ServiceRestartStep(first.ReadySince, true, false, false, t0 + settle * 10, settle).Should().Be(((DateTime?)null, false), "中間又不見了：從頭等");
+    }
+
+    [Fact]
     public void 真的探測_這台執行測試的NET是裝好的()
     {
         // 測試主機用的就是共用的 .NET（核心＋WindowsDesktop）：從載入的組件往上找得到安裝位置、兩個架構與 hostfxr 都在

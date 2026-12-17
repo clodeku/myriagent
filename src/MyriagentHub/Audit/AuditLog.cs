@@ -154,37 +154,67 @@ internal sealed class AuditLog(IServiceScopeFactory scopes, HubWriteLock writeLo
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// 啟動時只驗最後這麼多列（約一兩天的量；整條鏈在每日維護驗）。啟動步驟不能做隨資料長大的事：
+    /// 稽核每天多上萬列（遠端執行指令），整條驗的時間跟著長，遲早超過部署的健康閘門
+    /// </summary>
+    public const int StartupTailRows = 20_000;
+
     /// <summary>逐批讀出整條鏈並驗證</summary>
-    public async Task<AuditVerification> VerifyAsync(CancellationToken cancellationToken = default)
+    public Task<AuditVerification> VerifyAsync(CancellationToken cancellationToken = default) => VerifyCoreAsync(null, cancellationToken);
+
+    /// <summary>只驗最後 <paramref name="rows"/> 列（啟動時）：接得上前一列記的 hash、每一列的內容與 hash 相符</summary>
+    public Task<AuditVerification> VerifyRecentAsync(int rows, CancellationToken cancellationToken = default) => VerifyCoreAsync(rows, cancellationToken);
+
+    private async Task<AuditVerification> VerifyCoreAsync(int? tailRows, CancellationToken cancellationToken)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<HubDbContext>();
-        var result = await VerifyAsync(db, time.GetUtcNow().ToUnixTimeMilliseconds(), cancellationToken);
+        var result = await VerifyAsync(db, time.GetUtcNow().ToUnixTimeMilliseconds(), cancellationToken, tailRows);
         lastVerification = result;
         if (!result.Ok)
             log.LogCritical("稽核雜湊鏈不一致：seq {Seq}，{Reason}", result.BrokenAtSeq, result.Reason);
         return result;
     }
 
-    public static async Task<AuditVerification> VerifyAsync(HubDbContext db, long now, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// 一批一批讀、讀到就驗（記憶體裡只有一批）。<paramref name="tailRows"/>：只驗最後這麼多列，第一列要接得上它前一列記的 hash
+    /// （前一列本身不驗）；列數不比它多就整條驗
+    /// </summary>
+    public static async Task<AuditVerification> VerifyAsync(HubDbContext db, long now, CancellationToken cancellationToken = default, int? tailRows = null)
     {
-        var anchor = await KvStore.GetAsync<AuditAnchor>(db, KvKeys.AuditAnchor, cancellationToken);
-        var rows = new List<AuditChainRow>();
         long after = 0;
+        byte[]? anchorHash = null;
+        if (tailRows is > 0 and var tail)
+        {
+            var before = await db.Audit.AsNoTracking().OrderByDescending(a => a.Seq).Skip(tail).Select(a => new { a.Seq, a.Hash }).FirstOrDefaultAsync(cancellationToken);
+            if (before != null)
+            {
+                after = before.Seq;
+                anchorHash = before.Hash;
+            }
+        }
+        bool partial = anchorHash != null;
+        var anchor = partial ? null : await KvStore.GetAsync<AuditAnchor>(db, KvKeys.AuditAnchor, cancellationToken);
+        AuditChainVerifier? verifier = null;
         const int batch = 2000;
         while (true)
         {
             var page = await db.Audit.AsNoTracking().Where(a => a.Seq > after).OrderBy(a => a.Seq).Take(batch).ToListAsync(cancellationToken);
-            rows.AddRange(page.Select(a => new AuditChainRow(a.Seq,
-                new AuditContent(a.At, a.ActorType, a.ActorId, a.Ip, a.Action, a.Target, a.Outcome, a.Detail), a.PrevHash, a.Hash)));
+            if (page.Count == 0)
+                break;
+            verifier ??= new AuditChainVerifier(anchorHash
+                ?? (anchor is not null && page[0].Seq == anchor.Seq ? Convert.FromBase64String(anchor.PrevHash) : AuditRules.GenesisHash()));
+            foreach (var a in page)
+            {
+                if (!verifier.Add(new AuditChainRow(a.Seq, new AuditContent(a.At, a.ActorType, a.ActorId, a.Ip, a.Action, a.Target, a.Outcome, a.Detail), a.PrevHash, a.Hash)))
+                    return verifier.Result(now, partial);
+            }
             if (page.Count < batch)
                 break;
             after = page[^1].Seq;
         }
-        var anchorHash = anchor is not null && rows.Count > 0 && rows[0].Seq == anchor.Seq
-            ? Convert.FromBase64String(anchor.PrevHash)
-            : AuditRules.GenesisHash();
-        return AuditRules.Verify(rows, anchorHash, now);
+        return (verifier ?? new AuditChainVerifier(AuditRules.GenesisHash())).Result(now, partial);
     }
 
     /// <summary>最近的稽核（新到舊），給網頁設定頁查詢</summary>
@@ -228,7 +258,8 @@ internal static class AuditServiceCollectionExtensions
     public static IServiceCollection AddHubAudit(this IServiceCollection services)
     {
         services.AddSingleton<AuditLog>();
-        services.AddSingleton<IStartupTask>(sp => new StartupTask(StartupOrder.Audit, "稽核雜湊鏈驗證", async ct => await sp.GetRequiredService<AuditLog>().VerifyAsync(ct)));
+        services.AddSingleton<IStartupTask>(sp => new StartupTask(StartupOrder.Audit, "稽核雜湊鏈驗證",
+            async ct => await sp.GetRequiredService<AuditLog>().VerifyRecentAsync(AuditLog.StartupTailRows, ct)));
         return services;
     }
 }

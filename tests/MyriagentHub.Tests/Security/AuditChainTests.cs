@@ -117,6 +117,66 @@ public sealed class AuditChainTests
     }
 
     [Fact]
+    public async Task 啟動時只驗最後一段_那一段被改照樣抓到_更早的改動留給整條驗()
+    {
+        await using var owner = await OwnerHost.StartAsync();
+        var audit = owner.Host.Services.GetRequiredService<AuditLog>();
+        for (var i = 0; i < 12; i++)
+            await audit.WriteAsync(new AuditEntry(AuditActors.System, null, null, "test.tail", "t" + i, AuditOutcomes.Ok, new { i }));
+        var recent = await audit.VerifyRecentAsync(5);
+        recent.Ok.Should().BeTrue(recent.Reason);
+        recent.Partial.Should().BeTrue();
+        recent.Checked.Should().Be(5);
+        var full = await audit.VerifyAsync();
+        full.Partial.Should().BeFalse();
+        full.Checked.Should().BeGreaterThanOrEqualTo(12);
+        (await audit.VerifyRecentAsync(100_000)).Partial.Should().BeFalse("列數不比它多：整條驗");
+
+        long early, late;
+        using (var scope = owner.Host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<HubDbContext>();
+            early = await db.Audit.Where(a => a.Action == "test.tail" && a.Target == "t1").Select(a => a.Seq).SingleAsync();
+            late = await db.Audit.Where(a => a.Action == "test.tail" && a.Target == "t10").Select(a => a.Seq).SingleAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE audit SET outcome = 'denied' WHERE seq = {early}");
+        }
+        (await audit.VerifyRecentAsync(5)).Ok.Should().BeTrue("最後一段以外的改動啟動時不看");
+        (await audit.VerifyAsync()).BrokenAtSeq.Should().Be(early, "每日維護的整條驗抓得到");
+
+        using (var scope = owner.Host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<HubDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE audit SET outcome = 'denied' WHERE seq = {late}");
+        }
+        var broken = await audit.VerifyRecentAsync(5);
+        broken.Ok.Should().BeFalse();
+        broken.BrokenAtSeq.Should().Be(late);
+    }
+
+    [Fact]
+    public async Task 啟動時驗的那一段_接不上前一列記的hash也算斷()
+    {
+        await using var owner = await OwnerHost.StartAsync();
+        var audit = owner.Host.Services.GetRequiredService<AuditLog>();
+        for (var i = 0; i < 8; i++)
+            await audit.WriteAsync(new AuditEntry(AuditActors.System, null, null, "test.link", "t" + i, AuditOutcomes.Ok, new { i }));
+        long first;
+        using (var scope = owner.Host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<HubDbContext>();
+            var seqs = await db.Audit.OrderByDescending(a => a.Seq).Select(a => a.Seq).Take(4).ToListAsync();
+            first = seqs[^1];
+            // 中間刪掉一列：那一段的第一列接不上
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM audit WHERE seq = {first - 1}");
+        }
+        var result = await audit.VerifyRecentAsync(3);
+        result.Ok.Should().BeTrue("刪掉的那一列在驗的範圍之前：最後 3 列彼此接得上");
+        var wider = await audit.VerifyRecentAsync(4);
+        wider.Ok.Should().BeFalse();
+        wider.BrokenAtSeq.Should().Be(first);
+    }
+
+    [Fact]
     public async Task 保留期清除舊列後鏈仍可驗證_錨點記在kv()
     {
         await using var owner = await OwnerHost.StartAsync();
