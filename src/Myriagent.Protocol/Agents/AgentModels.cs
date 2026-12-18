@@ -656,6 +656,13 @@ internal sealed class AgentConversation
     public DeferredAccountSwitch? DeferredAccount { get; set; }
 
     /// <summary>
+    /// 背景工作健檢請代理檢查過的紀錄（Hub/AgentHub.BackgroundHealth.cs，2026-12-19）：哪些背景工作檢查過幾次、這個對話什麼時候自動檢查過。
+    /// 記在 meta 是因為 app 換版時背景工作留在代理主機裡繼續跑，重開後不能把同一個背景工作再從頭檢查一輪。
+    /// 可為 null、null 時不寫進 meta.json，前一版忽略。只在這台有意義（不上線）
+    /// </summary>
+    public BackgroundWatchLog? BackgroundWatch { get; set; }
+
+    /// <summary>
     /// Claude 回報的快取過期後整份重送的額度成本（get_context_usage 的 coldResumeQuota）：送出前的快取提醒以它算這一則約用掉
     /// 5 小時額度的幾 %（網頁 claudeoptrules.cacheResumeWarning）。每一輪之後的回應更新；CLI 不知道價格（沒有訂閱方案）時是 null、不提醒。
     /// 記在 meta 是因為使用者常在 app 重開之後才回到閒置的對話。可為 null、null 時不寫進 meta.json，前一版忽略。只在這台有意義（不上線）
@@ -680,6 +687,17 @@ internal sealed record QuotaWait(string AccountId, DateTimeOffset Until);
 /// <param name="AccountId">要換到的帳戶</param>
 /// <param name="RememberAccount">false＝遠端選的（換過去時不改「上次使用的帳戶」）</param>
 internal sealed record DeferredAccountSwitch(string AccountId, bool RememberAccount);
+
+/// <summary>背景工作健檢的檢查紀錄（<see cref="AgentConversation.BackgroundWatch"/>；整個換掉、不就地改）</summary>
+/// <param name="Sent">自動請代理檢查的時間（只留 24 小時內的：限制一個對話一天檢查幾次）</param>
+/// <param name="Works">各背景工作檢查過幾次（已經結束的拿掉）</param>
+internal sealed record BackgroundWatchLog(DateTimeOffset[] Sent, BackgroundWatchEntry[] Works);
+
+/// <summary>一個背景工作的檢查紀錄</summary>
+/// <param name="Key">標頭 background.tasks[].key（工具名稱＋一行摘要）</param>
+/// <param name="Checks">檢查過幾次</param>
+/// <param name="At">上次檢查的時間</param>
+internal sealed record BackgroundWatchEntry(string Key, int Checks, DateTimeOffset At);
 
 /// <summary>
 /// 額度用完自動換帳戶之前的原帳戶（<see cref="AgentConversation.QuotaHome"/>）。連續換了好幾個帳戶時一直是第一個（使用者原本用的）

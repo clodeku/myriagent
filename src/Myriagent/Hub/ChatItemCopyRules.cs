@@ -99,6 +99,7 @@ internal static class ChatItemCopyRules
             // 不可變的記錄，共用同一個
             QuotaHome = meta.QuotaHome,
             DeferredAccount = meta.DeferredAccount,
+            BackgroundWatch = meta.BackgroundWatch,
             ColdResume = meta.ColdResume,
         };
     }

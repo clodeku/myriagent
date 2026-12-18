@@ -52,6 +52,9 @@ internal sealed partial class AgentHub
         reply["agentNote"] = detail.AgentNote;
         reply["content"] = detail.Content;
         reply["contentLabel"] = detail.ContentLabel;
+        // 背景工作健檢看到的程序狀態（AgentHub.BackgroundHealth.cs）；留守的舊程序的、對不到程序的沒有
+        if (carriedFrom == null && HealthByKey(c).TryGetValue(key, out var health))
+            reply["health"] = BackgroundHealthRules.DetailView(health);
         if (!string.IsNullOrEmpty(tool.TaskId))
         {
             AgentTaskOutput output;

@@ -347,15 +347,20 @@ export function statusLine(header, mode) {
  * 還算在進行，只是樣貌和執行中不同（虛線圈、不跑掃描光）。執行中照執行中顯示（回 null）。
  * 回 {count, text, title, startedAt}：text 是狀態列的一行（「等背景工作回報：npm test」「等 3 個背景工作回報：npm test 等」），title 是滑過看的完整說明
  * （給了 now 時每一個後面寫已執行多久），startedAt 是最早開始、還在跑的那一個的開始時間（Unix 毫秒；狀態列後面的計時器，不明是 null）。
- * 換帳戶時留在原帳戶的程序繼續跑的（tasks[].carried 是原帳戶的名稱，2026-12-06）在滑過的說明標出來
+ * 換帳戶時留在原帳戶的程序繼續跑的（tasks[].carried 是原帳戶的名稱，2026-12-06）在滑過的說明標出來。
+ * 背景工作健檢（tasks[].health，2026-12-19；taskHealth）：每一個都是伺服器時不寫「等…回報」（它們不會回報）、改寫「背景伺服器執行中」；
+ * 回的 health 是要提醒的那一格（{tone, text}：程序已經不在了＝bad、沒有動靜＝warn），沒有要提醒的是 null；滑過的清單每一個後面標出狀態
  */
 export function backgroundLine(header, now) {
   if (!isObj(header) || header.running === true || !isObj(header.background)) return null;
   const count = num(header.background.count);
   if (count === null || count < 1) return null;
   const tasks = Array.isArray(header.background.tasks) ? header.background.tasks.filter(isObj) : [];
-  const listed = tasks.map((t) => ({ name: str(t.title) || str(t.tool), at: num(t.startedAt), carried: carriedNote(t) })).filter((t) => t.name !== null);
-  const head = count === 1 ? '等背景工作回報' : '等 ' + count + ' 個背景工作回報';
+  const healths = tasks.map((t) => taskHealth(t, now));
+  const listed = tasks.map((t, i) => ({ name: str(t.title) || str(t.tool), at: num(t.startedAt), carried: carriedNote(t), health: healths[i] })).filter((t) => t.name !== null);
+  const servers = tasks.length === count && healths.every((x) => x !== null && x.state === 'server');
+  const head = servers ? (count === 1 ? '背景伺服器執行中' : count + ' 個背景伺服器執行中')
+    : count === 1 ? '等背景工作回報' : '等 ' + count + ' 個背景工作回報';
   const text = listed.length ? head + '：' + listed[0].name + (count > 1 ? ' 等' : '') : head;
   const more = count - listed.length;
   const ran = (at) => {
@@ -363,10 +368,80 @@ export function backgroundLine(header, now) {
     const span = runningFor(at, now);
     return '（已執行' + (span.startsWith('不到') ? '' : ' ') + span + '）';
   };
-  const title = '代理這一輪已結束，背景工作完成後會自動接著處理'
-    + listed.map((t) => '\n・' + t.name + ran(t.at) + (t.carried ? '〔' + t.carried + '〕' : '')).join('') + (listed.length && more > 0 ? '\n・另外 ' + more + ' 個' : '');
+  const title = (servers ? '代理這一輪已結束。背景的伺服器會一直執行、不會自己結束，不需要了就按「停止」' : '代理這一輪已結束，背景工作完成後會自動接著處理')
+    + listed.map((t) => '\n・' + t.name + ran(t.at) + (t.carried ? '〔' + t.carried + '〕' : '') + (t.health ? '〔' + t.health.short + '〕' : '')).join('')
+    + (listed.length && more > 0 ? '\n・另外 ' + more + ' 個' : '');
   const startedAt = num(header.background.startedAt);
-  return { count, text, title, startedAt: startedAt !== null && startedAt > 0 ? startedAt : null };
+  return { count, text, title, startedAt: startedAt !== null && startedAt > 0 ? startedAt : null, health: healthBadge(healths, count) };
+}
+
+/**
+ * 背景工作健檢（Header.background.tasks[].health，2026-12-19；只有桌面這台的對話、對得到程序的背景指令才有）：
+ * 宿主約每分鐘把背景工作對到作業系統的程序，看程序還在不在、有沒有在用處理器、有沒有在監聽連接埠。
+ * 回 {state, tone, short, long}（short 是標籤、long 是一句說明），沒有狀態是 null：
+ * server＝在監聽連接埠的伺服器（本來就不會自己結束）、active＝程序有在跑、quiet＝程序還在但一陣子沒有動靜（since 起算）、gone＝找不到程序了
+ */
+export function taskHealth(task, now) {
+  const hh = isObj(task) && isObj(task.health) ? task.health : null;
+  const state = hh ? str(hh.state) : null;
+  if (state === null) return null;
+  const since = num(hh.since);
+  const span = since !== null && since > 0 && num(now) !== null ? runningFor(since, now) : null;
+  switch (state) {
+    case 'server': {
+      const ports = (Array.isArray(hh.ports) ? hh.ports : []).filter((p) => Number.isInteger(p) && p > 0 && p < 65536);
+      return {
+        state, tone: 'server', short: ports.length ? '伺服器・監聽 ' + ports.join('、') : '伺服器',
+        long: '這是伺服器：程序在監聽連接埠' + (ports.length ? ' ' + ports.join('、') : '') + '，會一直執行、不會自己結束（不需要了就停止它）',
+      };
+    }
+    case 'active':
+      return { state, tone: 'ok', short: '程序有在跑', long: '程序有在跑（最近有在用處理器或開出新的程序）' };
+    case 'quiet':
+      return {
+        state, tone: 'warn', short: span !== null ? span + '沒有動靜' : '沒有動靜',
+        long: '程序還在，但' + (span !== null ? '已經 ' + span : '一陣子') + '沒有用處理器、也沒有開出新的程序——可能卡住了，也可能只是在等網路或別的程式',
+      };
+    case 'gone':
+      return { state, tone: 'bad', short: '程序已經不在了', long: '找不到這個背景工作的程序了（可能已經結束或當掉），代理卻還在等它回報' };
+    default:
+      return null;
+  }
+}
+
+/** 狀態列要提醒的那一格：有程序已經不在了的（bad）先講，再來是沒有動靜的（warn）；伺服器、有在跑的不提醒（null） */
+function healthBadge(healths, count) {
+  const gone = healths.filter((x) => x !== null && x.state === 'gone');
+  if (gone.length) return { tone: 'bad', text: count > 1 ? gone.length + ' 個的程序已經不在了' : gone[0].short, title: gone[0].long };
+  const quiet = healths.filter((x) => x !== null && x.state === 'quiet');
+  if (quiet.length) return { tone: 'warn', text: count > 1 ? quiet.length + ' 個沒有動靜' : quiet[0].short, title: quiet[0].long };
+  return null;
+}
+
+/**
+ * 「詳細」對話框的健康說明（taskDetail 回的 health：比標頭多 program、procs、activeAt；沒有就用標頭那一列的）：
+ * {state, tone, text}，沒有狀態是 null
+ */
+export function taskHealthNote(health, now) {
+  const v = taskHealth({ health }, now);
+  if (v === null) return null;
+  const bits = [];
+  if (v.state !== 'gone') {
+    const program = str(health.program), pid = num(health.pid), procs = num(health.procs);
+    if (program !== null) bits.push(program + (pid !== null ? '（PID ' + pid + '）' : ''));
+    else if (pid !== null) bits.push('PID ' + pid);
+    if (procs !== null && procs > 1) bits.push('連同它開出的共 ' + procs + ' 個程序');
+  }
+  return { state: v.state, tone: v.tone, text: v.long + (bits.length ? '。' + bits.join('，') : '') };
+}
+
+/**
+ * 「詳細」裡的「請代理檢查」（taskCheck，2026-12-19）：請這個對話的代理確認這個背景工作是不是還正常、壞了就處理。
+ * 換帳戶時留在原帳戶的程序裡跑的（carried）現在的代理檢查不到，回 null（不顯示）
+ */
+export function taskCheckAction(task) {
+  if (!isObj(task) || str(task.key) === null || carriedNote(task) !== null) return null;
+  return { label: '請代理檢查', title: '請這個對話的代理確認這個背景工作是不是還正常，壞了就停掉並處理（代理會跑一輪，用到一些額度）' };
 }
 
 /**
@@ -403,7 +478,8 @@ export function backgroundStopMenu(background, now) {
     if (stopId === null) continue;
     const name = str(t.title) || str(t.tool) || '背景工作';
     const at = num(t.startedAt);
-    const desc = [str(t.title) ? str(t.tool) : null, at === null || at <= 0 || num(now) === null ? null : '已執行 ' + runningFor(at, now), carriedNote(t)]
+    const health = taskHealth(t, now);
+    const desc = [str(t.title) ? str(t.tool) : null, at === null || at <= 0 || num(now) === null ? null : '已執行 ' + runningFor(at, now), carriedNote(t), health ? health.short : null]
       .filter((x) => x !== null).join('・');
     rows.push({ label: name.length > STOP_LABEL_MAX ? name.slice(0, STOP_LABEL_MAX) + '…' : name, desc, stopId });
   }
@@ -428,8 +504,9 @@ function byteSize(n) {
 
 /**
  * 宿主回的 taskDetail → 「詳細」對話框的內容（task 是標頭的那一列，now 算已執行多久）：
- * {ended, explain, agentNote, facts, content, contentLabel, hasOutput, text, meta}。ended＝已經結束了（meta 是原因，網頁停止再問、輸出留著）；
- * 有 output 字串才有輸出（meta 是大小、是否只顯示最後的部分），沒有時 meta 是 outputNote（看不到的原因）
+ * {ended, explain, agentNote, facts, health, content, contentLabel, hasOutput, text, meta}。ended＝已經結束了（meta 是原因，網頁停止再問、輸出留著）；
+ * 有 output 字串才有輸出（meta 是大小、是否只顯示最後的部分），沒有時 meta 是 outputNote（看不到的原因）。
+ * health 是背景工作健檢的說明（taskHealthNote：{state, tone, text}；宿主這次回的 health，沒有就用標頭那一列的），沒有是 null
  */
 export function taskDetailView(msg, task, now) {
   const m = isObj(msg) ? msg : {};
@@ -437,8 +514,9 @@ export function taskDetailView(msg, task, now) {
   const at = num(t.startedAt);
   const facts = [str(m.tool) || str(t.tool), at === null || at <= 0 || num(now) === null ? null : '已執行 ' + runningFor(at, now), carriedNote(t)]
     .filter((x) => x !== null).join('・');
-  const base = { explain: str(m.explain), agentNote: str(m.agentNote), facts, content: str(m.content), contentLabel: str(m.contentLabel) || '內容' };
-  if (str(m.error)) return { ...base, ended: true, hasOutput: false, text: '', meta: m.error };
+  const health = taskHealthNote(isObj(m.health) ? m.health : isObj(t.health) ? t.health : null, now);
+  const base = { explain: str(m.explain), agentNote: str(m.agentNote), facts, health, content: str(m.content), contentLabel: str(m.contentLabel) || '內容' };
+  if (str(m.error)) return { ...base, health: null, ended: true, hasOutput: false, text: '', meta: m.error };
   if (typeof m.output !== 'string') return { ...base, ended: false, hasOutput: false, text: '', meta: str(m.outputNote) || '看不到這個背景工作的輸出' };
   const text = m.output.replace(/\r\n/g, '\n');
   const total = num(m.totalBytes);

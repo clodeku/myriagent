@@ -56,6 +56,15 @@
 | `bg.check` | CLI 換版停掉了等背景工作的對話的背景工作，之後請代理確認 | `phase`：`queued`／`sent`／`notChecked`（高風險操作不自動確認）、`risk`、`bg` |
 | `acct.defer` | 使用者選了要換的帳戶、還有背景工作在跑（2026-10-27：換帳戶會關掉程序），等背景工作結束才換 | `phase`：`waiting`（開始等，帶 `bgCount`、`bg`）／`applied`（背景工作都結束、換過去了）／`cancelled`（選回目前的帳戶）／`replaced`（執行中又選了帳戶）／`switched`（換成別的帳戶）／`unusable`（選的帳戶登出、移除）／`same`；`to`：選的帳戶 |
 
+### 背景工作健檢（2026-12-19）
+
+約每分鐘把背景指令對到作業系統的程序，看它還在不在、有沒有動靜、是不是伺服器；可疑的在對話閒置時請代理檢查（`AgentHub.BackgroundHealth.cs`，web-protocol 的 `Header.background` 的 `health` 一段）。
+
+| ev | 何時 | 主要欄位 |
+|---|---|---|
+| `bg.health` | 一個背景工作的狀態變了（第一次取樣就看不出來的不記） | `tool`（同 `bg.start` 的那幾欄）、`from`、`to`：`server`（在監聽連接埠）／`active`（有動靜）／`quiet`（10 分鐘以上沒有動靜）／`gone`（對到過的程序不在了）／`unknown`（對不到程序）；`sec`（開始到現在）、`pid`、`program`（對到的最外層程序）、`procs`（這棵樹幾個程序）、`ports` |
+| `bg.watch` | 隱藏送出檢查訊息，請這個對話的代理檢查背景工作 | `manual`（使用者按「請代理檢查」的才有）、`count`（這個對話現在幾個背景工作）、`due`：要確認的每一個的 `title`、`why`（`gone`／`quiet`／`long`＝執行很久／`asked`＝使用者要求）、`state`、`sec`（執行了多久）、`checks`（這個背景工作第幾次檢查，最多 3 次） |
+
 ### 留守的程序（換帳戶時留著跑背景工作的舊程序，2026-12-06）
 
 背景工作還在跑時換帳戶，原本的程序不關、留著把背景工作跑完，結果交給新帳戶的代理（`AgentHub.Carried.cs`）。這時不記 `bg.end` 的 `accountSwitch`（背景工作沒有停）。
@@ -182,6 +191,7 @@ python -X utf8 tools/probes/bg_journal.py --dir <別的資料根目錄>\logs\bac
 - **無限跑的背景工作**：
   - 看 `bg.snapshot` 的 `bgSec`、`programs[].sec`。
   - 看 `bg.start` 之後一直沒有對應的 `bg.end`。Claude 以 `taskId`、Codex 以 `stopId` 對。
+  - 看 `bg.health`：`to: "server"` 的是伺服器（本來就不會結束）；`quiet`、`gone` 之後有沒有 `bg.watch`，以及接著的那一輪（`turn.start`）代理做了什麼、背景工作有沒有 `bg.end`。
 - **重開後有沒有接續、接續了什麼**：看 `resume.app`、`resume.turn`，以及接著的 `turn.start`（`byCli`）。
 
 ## 不記的

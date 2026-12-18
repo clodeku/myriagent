@@ -353,6 +353,94 @@ test('carriedNote_換帳戶時留在原帳戶的程序繼續跑的背景工作_�
   assert.equal(L.taskDetailView({ tool: '子代理', output: 'x' }, hd.background.tasks[1], T).facts, '子代理');
 });
 
+test('taskHealth_背景工作健檢_伺服器_有在跑_沒有動靜_程序不在了', () => {
+  const T = 1_800_000_000_000;
+  const of = (health) => L.taskHealth({ health }, T);
+  assert.deepEqual(of({ state: 'server', since: T - 3600000, ports: [18736, 18737], pid: 96252 }), {
+    state: 'server', tone: 'server', short: '伺服器・監聽 18736、18737',
+    long: '這是伺服器：程序在監聽連接埠 18736、18737，會一直執行、不會自己結束（不需要了就停止它）' });
+  assert.equal(of({ state: 'server', since: T, ports: ['x', -1, 70000, 1.5] }).short, '伺服器', '不合格的連接埠不寫');
+  assert.equal(of({ state: 'active', since: T - 60000 }).tone, 'ok');
+  const quiet = of({ state: 'quiet', since: T - 38 * 60000 });
+  assert.equal(quiet.tone, 'warn');
+  assert.equal(quiet.short, '38 分沒有動靜');
+  assert.match(quiet.long, /^程序還在，但已經 38 分沒有用處理器/);
+  assert.equal(of({ state: 'quiet', since: T - 133 * 60000 }).short, '2 小時 13 分沒有動靜');
+  assert.equal(L.taskHealth({ health: { state: 'quiet', since: T - 38 * 60000 } }).short, '沒有動靜', '沒給現在時間：不寫多久');
+  assert.equal(of({ state: 'quiet' }).short, '沒有動靜', '沒有起算時間');
+  assert.deepEqual(of({ state: 'gone', since: T - 5 * 60000 }), {
+    state: 'gone', tone: 'bad', short: '程序已經不在了', long: '找不到這個背景工作的程序了（可能已經結束或當掉），代理卻還在等它回報' });
+  for (const bad of [null, undefined, 'x', [], {}, { health: null }, { health: 'gone' }, { health: {} }, { health: { state: 3 } }, { health: { state: 'weird' } }]) {
+    assert.equal(L.taskHealth(bad, T), null, JSON.stringify(bad));
+  }
+});
+
+test('backgroundLine_背景工作健檢_全是伺服器不寫等回報_可疑的才有提醒的那一格_清單標出狀態', () => {
+  const T = 1_800_000_000_000;
+  const hd = (tasks, count) => ({ running: false, background: { count: count ?? tasks.length, startedAt: T - 14 * 3600000, tasks } });
+  const server = (title, port) => ({ tool: '執行指令', title, startedAt: T - 14 * 3600000, key: 'k' + port, health: { state: 'server', since: T - 14 * 3600000, ports: [port] } });
+
+  // 截圖的那個情況：兩個都是在監聽連接埠的伺服器——不是「等回報」，也沒有要提醒的
+  const both = L.backgroundLine(hd([server('node preview-server.mjs', 18736), server('node review-server.mjs', 18737)]), T);
+  assert.equal(both.text, '2 個背景伺服器執行中：node preview-server.mjs 等');
+  assert.equal(both.health, null);
+  assert.equal(both.title, '代理這一輪已結束。背景的伺服器會一直執行、不會自己結束，不需要了就按「停止」'
+    + '\n・node preview-server.mjs（已執行 14 小時）〔伺服器・監聽 18736〕\n・node review-server.mjs（已執行 14 小時）〔伺服器・監聽 18737〕');
+  assert.equal(L.backgroundLine(hd([server('npm run dev', 5173)]), T).text, '背景伺服器執行中：npm run dev');
+
+  // 有一個不是伺服器、清單沒列全（count 比較大）：照舊寫等回報
+  const mixed = L.backgroundLine(hd([server('npm run dev', 5173), { tool: '執行指令', title: 'npm test', health: { state: 'active', since: T } }]), T);
+  assert.equal(mixed.text, '等 2 個背景工作回報：npm run dev 等');
+  assert.equal(mixed.health, null, '有在跑的不提醒');
+  assert.match(mixed.title, /・npm test〔程序有在跑〕$/);
+  assert.equal(L.backgroundLine(hd([server('npm run dev', 5173)], 2), T).text, '等 2 個背景工作回報：npm run dev 等', '有對不到工具的：不能說全是伺服器');
+  assert.equal(L.backgroundLine(hd([{ tool: '子代理', title: null }]), T).health, null, '沒有健康狀態的照舊');
+
+  // 沒有動靜：琥珀；程序已經不在了：紅，而且先講
+  const quiet = L.backgroundLine(hd([{ tool: '執行指令', title: 'python train.py', health: { state: 'quiet', since: T - 50 * 60000 } }]), T);
+  assert.equal(quiet.text, '等背景工作回報：python train.py');
+  assert.equal(quiet.health.tone, 'warn');
+  assert.equal(quiet.health.text, '50 分沒有動靜');
+  assert.match(quiet.health.title, /可能卡住了/);
+  const gone = L.backgroundLine(hd([
+    { tool: '執行指令', title: 'a', health: { state: 'quiet', since: T - 50 * 60000 } },
+    { tool: '執行指令', title: 'b', health: { state: 'gone', since: T - 4 * 60000 } },
+    { tool: '執行指令', title: 'c', health: { state: 'quiet', since: T - 90 * 60000 } }]), T);
+  assert.deepEqual({ tone: gone.health.tone, text: gone.health.text }, { tone: 'bad', text: '1 個的程序已經不在了' });
+  assert.equal(L.backgroundLine(hd([{ tool: '執行指令', title: 'b', health: { state: 'gone', since: T } }]), T).health.text, '程序已經不在了');
+  const two = L.backgroundLine(hd([
+    { tool: '執行指令', title: 'a', health: { state: 'quiet', since: T - 50 * 60000 } },
+    { tool: '執行指令', title: 'c', health: { state: 'quiet', since: T - 90 * 60000 } },
+    server('npm run dev', 5173)]), T);
+  assert.deepEqual({ tone: two.health.tone, text: two.health.text }, { tone: 'warn', text: '2 個沒有動靜' });
+
+  // 停止選單的說明也標出來
+  assert.equal(L.backgroundStopMenu({ count: 1, tasks: [{ ...server('npm run dev', 5173), stopId: 'b1' }] }, T).rows[0].desc, '執行指令・已執行 14 小時・伺服器・監聽 5173');
+});
+
+test('taskHealthNote與taskCheckAction_詳細對話框的健康說明與請代理檢查', () => {
+  const T = 1_800_000_000_000;
+  assert.deepEqual(L.taskHealthNote({ state: 'server', since: T, ports: [18736], pid: 96252, program: 'pwsh.exe', procs: 2 }, T), {
+    state: 'server', tone: 'server',
+    text: '這是伺服器：程序在監聽連接埠 18736，會一直執行、不會自己結束（不需要了就停止它）。pwsh.exe（PID 96252），連同它開出的共 2 個程序' });
+  assert.match(L.taskHealthNote({ state: 'quiet', since: T - 60 * 60000, pid: 7, procs: 1 }, T).text, /別的程式。PID 7$/, '沒有程式名稱、只有一個程序');
+  assert.equal(L.taskHealthNote({ state: 'gone', since: T, pid: 7, program: 'node.exe', procs: 3 }, T).text,
+    '找不到這個背景工作的程序了（可能已經結束或當掉），代理卻還在等它回報', '不在了：不寫程序');
+  for (const bad of [null, undefined, {}, 'x', { state: 'nope' }]) assert.equal(L.taskHealthNote(bad, T), null, JSON.stringify(bad));
+
+  // 詳細：宿主這次回的 health 優先，沒有就用標頭那一列的；結束了不留
+  const task = { tool: '執行指令', title: 'x', key: 'k1', health: { state: 'active', since: T } };
+  assert.equal(L.taskDetailView({ output: 'x', health: { state: 'quiet', since: T - 20 * 60000 } }, task, T).health.tone, 'warn');
+  assert.equal(L.taskDetailView({ output: 'x' }, task, T).health.tone, 'ok');
+  assert.equal(L.taskDetailView({ output: 'x' }, { tool: '子代理', key: 'k2' }, T).health, null);
+  assert.equal(L.taskDetailView({ error: '這個背景工作已經結束了', health: { state: 'gone', since: T } }, task, T).health, null);
+
+  // 請代理檢查：留在原帳戶的程序裡跑的檢查不到
+  assert.equal(L.taskCheckAction(task).label, '請代理檢查');
+  assert.equal(L.taskCheckAction({ ...task, carried: 'Claude 主帳戶' }), null);
+  for (const bad of [null, undefined, {}, { key: '' }, { key: 3 }]) assert.equal(L.taskCheckAction(bad), null, JSON.stringify(bad));
+});
+
 test('taskStopAction_詳細裡的停止鈕_能單獨停的停這一個_不能的一起停', () => {
   assert.deepEqual(L.taskStopAction({ stopId: 'b1' }, { count: 3 }), { label: '停止這個背景工作', stopId: 'b1', title: '強制停止這個背景工作' });
   const grok = L.taskStopAction({ title: 'sleep 30' }, { count: 1 });

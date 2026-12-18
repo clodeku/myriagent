@@ -225,6 +225,76 @@ export async function runClaudeOpt(ctx, vp) {
   await page.keyboard.press('Escape');
   await settle(page, 150);
 
+  // 背景工作健檢（2026-12-19；Header.background.tasks[].health）：全是伺服器時不寫「等…回報」、也不提醒；
+  // 沒有動靜、程序已經不在了才在狀態列多一格；「詳細」多一行說明與「請代理檢查」（taskCheck）
+  const hNow = Date.now();
+  const readHealth = (s) => {
+    const b = document.querySelector(s + ' .run-health');
+    const line = document.querySelector(s + ' .runline');
+    const r = b.getBoundingClientRect();
+    const d = document.querySelector(s + ' .run-detail').getBoundingClientRect();
+    return { text: document.querySelector(s + ' .run-text').textContent, shown: !b.hidden && r.width > 0, badge: b.textContent, tone: b.dataset.tone || '',
+      hint: b.title, title: line.title, sameLine: Math.abs((r.top + r.bottom) / 2 - (d.top + d.bottom) / 2) < 3, inLine: r.right <= d.left + 0.5 };
+  };
+  await push({ background: { count: 1, startedAt: hNow - 14 * 3600e3, tasks: [{ key: 'tsrv', tool: '執行指令', title: 'node preview-server.mjs', startedAt: hNow - 14 * 3600e3, stopId: 's1',
+    health: { state: 'server', since: hNow - 14 * 3600e3, ports: [18736], pid: 96252 } }] } });
+  await settle(page, 1200);
+  const srv = await page.evaluate(readHealth, sel);
+  check('claudeOptTaskHealthServer', srv.text === '背景伺服器執行中：node preview-server.mjs' && !srv.shown && srv.title.includes('〔伺服器・監聽 18736〕')
+    && srv.title.startsWith('代理這一輪已結束。背景的伺服器會一直執行'), srv);
+  await page.locator(`${sel} .runline`).screenshot({ path: outFile('claudeopt-taskhealth-server-dark.png') });
+  const quietTask = { key: 'tquiet', tool: '執行指令', title: 'node tools/build-all.mjs', startedAt: hNow - 3 * 3600e3, stopId: 'q1',
+    health: { state: 'quiet', since: hNow - 52 * 60e3, pid: 4321 } };
+  await push({ background: { count: 1, startedAt: hNow - 3 * 3600e3, tasks: [quietTask] } });
+  await settle(page, 1200);
+  const quiet = await page.evaluate(readHealth, sel);
+  check('claudeOptTaskHealthQuiet', quiet.text === '等背景工作回報：node tools/build-all.mjs' && quiet.shown && quiet.tone === 'warn' && /^5\d 分(鐘)?沒有動靜$/.test(quiet.badge)
+    && /可能卡住了/.test(quiet.hint) && quiet.sameLine && quiet.inLine, quiet);
+  await page.locator(`${sel} .runline`).screenshot({ path: outFile('claudeopt-taskhealth-quiet-dark.png') });
+  await push({ background: { count: 2, startedAt: hNow - 3 * 3600e3, tasks: [Object.assign({}, quietTask, { health: { state: 'gone', since: hNow - 5 * 60e3 } }),
+    { key: 'tact', tool: '執行指令', title: 'npm run watch', startedAt: hNow - 600e3, stopId: 'w1', health: { state: 'active', since: hNow - 600e3, pid: 555 } }] } });
+  await settle(page, 1200);
+  const gone = await page.evaluate(readHealth, sel);
+  check('claudeOptTaskHealthGone', gone.shown && gone.tone === 'bad' && gone.badge === '1 個的程序已經不在了' && gone.title.includes('〔程序已經不在了〕') && gone.title.includes('〔程序有在跑〕')
+    && gone.sameLine && gone.inLine, gone);
+  // 「詳細」：健康說明跟著宿主的回覆（比標頭多程式名稱與程序數）；「請代理檢查」送 taskCheck 並關掉對話框
+  await push({ background: { count: 1, startedAt: hNow - 3 * 3600e3, tasks: [quietTask] } });
+  await page.click(`${sel} .run-detail`);
+  const askH = await until(() => { const a = host.last('taskDetail'); return a && a.key === 'tquiet' ? a : null; }, 2000);
+  await host.send({ type: 'taskDetail', conversationId: 'c1', requestId: askH && askH.requestId, key: 'tquiet', tool: '執行指令', title: 'node tools/build-all.mjs',
+    explain: '在背景執行建置。', agentNote: null, content: 'node tools/build-all.mjs', contentLabel: '指令', output: 'building…\n', totalBytes: 10, truncated: false,
+    health: { state: 'quiet', since: hNow - 52 * 60e3, pid: 4321, program: 'pwsh.exe', procs: 2, activeAt: hNow - 52 * 60e3 }, error: null });
+  await settle(page, 200);
+  const hd = await page.evaluate(() => {
+    const d = document.querySelector('.dlg-task-detail');
+    if (!d) return null;
+    const p = d.querySelector('.td-health');
+    const b = d.querySelector('[data-field="taskCheck"]');
+    return { note: p.hidden ? null : p.textContent, tone: p.dataset.tone, check: b ? b.textContent : null, checkTitle: b ? b.title : null, color: getComputedStyle(p).color };
+  });
+  check('claudeOptTaskHealthDetail', !!askH && !!hd && /^程序還在，但已經 5\d 分(鐘)?沒有用處理器/.test(hd.note || '') && /pwsh\.exe（PID 4321），連同它開出的共 2 個程序$/.test(hd.note || '')
+    && hd.tone === 'warn' && hd.check === '請代理檢查' && /用到一些額度/.test(hd.checkTitle), hd);
+  await page.screenshot({ path: outFile('claudeopt-taskhealth-detail-dark.png') });
+  await page.click('.dlg-task-detail [data-field="taskCheck"]');
+  const checkCmd = await until(() => host.last('taskCheck'), 2000);
+  await settle(page, 250);
+  const closed = await page.evaluate(() => !document.querySelector('.dlg-task-detail'));
+  check('claudeOptTaskCheck', !!checkCmd && checkCmd.conversationId === 'c1' && checkCmd.key === 'tquiet' && closed, { checkCmd, closed });
+  // 換帳戶時留在原帳戶的程序裡跑的：現在的代理檢查不到，不給「請代理檢查」
+  await push({ background: { count: 1, carriedCount: 1, startedAt: hNow - 3 * 3600e3, tasks: [Object.assign({}, quietTask, { key: 'tcar', health: undefined, carried: 'Claude 主帳戶' })] } });
+  await page.click(`${sel} .run-detail`);
+  const askC = await until(() => { const a = host.last('taskDetail'); return a && a.key === 'tcar' ? a : null; }, 2000);
+  await host.send({ type: 'taskDetail', conversationId: 'c1', requestId: askC && askC.requestId, key: 'tcar', tool: '執行指令', title: 'node tools/build-all.mjs',
+    explain: '在背景執行建置。', agentNote: null, content: 'node tools/build-all.mjs', contentLabel: '指令', output: null, outputNote: null, carried: 'Claude 主帳戶', error: null });
+  await settle(page, 200);
+  const carriedDlg = await page.evaluate(() => {
+    const d = document.querySelector('.dlg-task-detail');
+    return d ? { check: !!d.querySelector('[data-field="taskCheck"]'), health: d.querySelector('.td-health').hidden } : null;
+  });
+  check('claudeOptTaskCheckNotForCarried', !!askC && !!carriedDlg && !carriedDlg.check && carriedDlg.health, carriedDlg);
+  await page.keyboard.press('Escape');
+  await settle(page, 150);
+
   // 回溯：滑過使用者訊息才出現「回溯」，預覽、勾選、送出、放回輸入框
   await push({ background: null });
   await page.evaluate((s) => document.querySelector(s + ' .cbox textarea').value = '', sel);

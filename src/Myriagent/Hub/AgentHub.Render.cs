@@ -540,6 +540,7 @@ internal sealed partial class AgentHub
             ["claudeFallbackModel"] = settings.ClaudeFallbackModel,
             ["claudeIdleResumeWarning"] = settings.ClaudeIdleResumeWarning,
             ["autoResumeAfterQuota"] = settings.AutoResumeAfterQuotaReset,
+            ["backgroundWatch"] = settings.BackgroundWatch,
             ["autoSwitchAccount"] = settings.AutoSwitchAccountOnLimit,
             ["autoSwitchCrossProvider"] = settings.AutoSwitchCrossProviderOnLimit,
             ["shareCrossCliCustomizations"] = settings.ShareCrossCliCustomizations,

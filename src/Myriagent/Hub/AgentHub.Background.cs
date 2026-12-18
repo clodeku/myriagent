@@ -81,7 +81,13 @@ internal sealed partial class AgentHub
     /// 標頭的 background（docs/web-protocol.md 的 Header.background）：沒有背景工作是 null。換帳戶時留著跑背景工作的舊程序的也併進來
     /// （AgentHub.Carried.cs；那幾個帶 carried）
     /// </summary>
-    private static JObject? RenderBackground(ConversationState c) => RenderBackgroundWithCarried(c);
+    private static JObject? RenderBackground(ConversationState c)
+    {
+        var view = RenderBackgroundWithCarried(c);
+        // 背景工作健檢看到的狀態（AgentHub.BackgroundHealth.cs；只有目前的會話的、對得到程序的才有）
+        BackgroundHealthRules.Mark(view, HealthByKey(c));
+        return view;
+    }
 
     /// <summary>
     /// 第幾個背景工作的工具卡建立的時間（BackgroundWorkRules.Starts 的 cardStart）：會話帶了和工具同順序的卡片 id 才對得到（Codex；

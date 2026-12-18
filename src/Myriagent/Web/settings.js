@@ -100,6 +100,7 @@ export function openSettings(opts = {}) {
   const notifySw = sw('notifications', '系統通知');
   // 排程失敗時自動請代理診斷（桌面、掛了排程讀取器才有；宿主送 null 時不建）
   const schedDiagSw = s.scheduleAutoDiagnose != null ? sw('scheduleAutoDiagnose', '排程失敗時自動請代理診斷') : null;
+  const bgWatchSw = has('backgroundWatch') ? sw('backgroundWatch', '背景工作可疑時自動請代理檢查') : null;
   // 以下是桌面專屬（瀏覽器模式是 null，不建）
   const traySw = has('closeToTray') ? sw('closeToTray', '關閉視窗時縮到系統匣') : null;
   // 開機時自動啟動：狀態在登錄；null＝這次執行不能設定（不是安裝版、或用 --data 執行），開關停用並說明
@@ -192,7 +193,8 @@ export function openSettings(opts = {}) {
     row('系統通知', '代理提問、要求核准或完成工作時通知你。', notifySw, 'notifications'),
     voiceSw && withTune(row('語音通知', '對話完成、失敗，或代理提問、要求核准時，用 Windows 內建的雅婷語音念一句說明（例如：「整理報表」已完成：月報已匯出成 Excel），同時讓那個對話的分頁與標頭閃幾下。視窗開著也會念；打開時先念一句試聽，調了語速或音調也會念一句。', voiceSw, 'voiceNotifications'), deskTune),
     localVoiceSw && withTune(row('語音通知', '對話完成、失敗，或代理提問、要求核准時，用這台裝置的中文語音念一句說明，同時讓那個對話閃幾下。開關與語速、音調只存在這個瀏覽器；手機要開著這個頁面才念得出來，第一次要先點一下畫面。', localVoiceSw, 'voiceLocal'), localTune),
-    schedDiagSw && row('排程失敗時自動請代理診斷', '排程頁裡代理建立或納入管理的排程開始失敗時，自動在它的管理對話請代理找原因（只診斷、不修改，最後列出建議的修法等你決定）。同一個排程 24 小時內最多一次、每天最多 10 次，帳戶的每週額度剩不到 10% 時只通知不診斷。失敗時的語音與系統通知照上面的開關。', schedDiagSw, 'scheduleAutoDiagnose'));
+    schedDiagSw && row('排程失敗時自動請代理診斷', '排程頁裡代理建立或納入管理的排程開始失敗時，自動在它的管理對話請代理找原因（只診斷、不修改，最後列出建議的修法等你決定）。同一個排程 24 小時內最多一次、每天最多 10 次，帳戶的每週額度剩不到 10% 時只通知不診斷。失敗時的語音與系統通知照上面的開關。', schedDiagSw, 'scheduleAutoDiagnose'),
+    bgWatchSw && row('背景工作可疑時自動請代理檢查', '代理放到背景執行的指令，app 約每分鐘看一次它的程序：在監聽連接埠的是伺服器（不會自己結束，不檢查）；程序已經不在了代理卻還在等、程序還在但 45 分鐘以上沒有用處理器也沒有開新的程序、或跑了 4 小時以上的，在對話閒置時自動請那個對話的代理確認，真的壞了就停掉並處理。同一個背景工作最多檢查 3 次、每個對話一天最多 6 次，帳戶的每週額度剩不到 10% 時不檢查。關掉後狀態列照樣標出狀態，「詳細」裡也能手動請代理檢查。', bgWatchSw, 'backgroundWatch'));
   put('app', null, appSec && appSec.node);
   put('chat', '輸入',
     row('Enter 送出', enterLocal
@@ -265,6 +267,7 @@ export function openSettings(opts = {}) {
     if (lockSw) lockSw.input.checked = cur.autoStartLock === true;
     if (voiceSw) voiceSw.input.checked = cur.voiceNotifications !== false;
     if (schedDiagSw) schedDiagSw.input.checked = cur.scheduleAutoDiagnose !== false;
+    if (bgWatchSw) bgWatchSw.input.checked = cur.backgroundWatch !== false;
     if (deskTune) deskTune.refresh(cur.voiceNotifications !== false);
     if (localVoiceSw) localVoiceSw.input.checked = voiceOn();
     if (localTune) localTune.refresh(voiceOn());

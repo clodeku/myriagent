@@ -540,6 +540,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                     // 等背景工作回報那一行的「停止」（AgentHub.TaskStop.cs）：帶 stopId 停一個，不帶是全部
                     _ = StopBackgroundTaskAsync(view, Conv(), Str("stopId"));
                     break;
+                case "taskCheck":
+                    // 背景工作「詳細」的「請代理檢查」（AgentHub.BackgroundHealth.cs）：請這個對話的代理確認這個背景工作是不是還正常
+                    CheckBackgroundTask(view, Conv(), Str("key"));
+                    break;
                 case "backgroundTasks":
                     // 執行中那一行的「移到背景」（AgentHub.MoveToBackground.cs）：前景的指令與子代理全部移到背景
                     _ = MoveToBackgroundAsync(view, Conv());
@@ -2951,6 +2955,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             case "autoResumeAfterQuota":
                 settings.AutoResumeAfterQuotaReset = value.Type == JTokenType.Boolean && value.Value<bool>();
                 break;
+            case "backgroundWatch":
+                settings.BackgroundWatch = value.Type == JTokenType.Boolean && value.Value<bool>();
+                break;
             case "claudeFallbackModel":
             {
                 if (!ClaudeCustomizationRules.TryNormalizeFallback(value.Type == JTokenType.String ? value.ToString() : null,
@@ -3352,6 +3359,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         TickReturnHome(now);
         // 額度全用完的對話：等到重置後自動接著做（AgentHub.QuotaWait.cs）
         TickQuotaWait();
+        // 背景工作健檢：約每分鐘看一次背景工作的程序還在不在、有沒有動靜，可疑的請代理檢查（AgentHub.BackgroundHealth.cs）
+        TickBackgroundHealth(now);
         RefreshListOnNewDay(now);
         TickTokens(now);
         // 畫面上看得到的對話：工作資料夾的 git 狀態定時重讀（AgentHub.Git.cs）

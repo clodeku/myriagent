@@ -263,6 +263,12 @@ internal sealed class AppSettings
     /// <summary>額度用完、又沒有帳戶可以接手時，等重置後自動接著做（12 小時內重置的；Hub/QuotaWaitRules.cs）</summary>
     public bool AutoResumeAfterQuotaReset { get; set; } = true;
 
+    /// <summary>
+    /// 背景工作健檢：很久沒有動靜、執行非常久、程序已經不在卻還列為執行中的背景工作，自動請那個對話的代理檢查（Hub/BackgroundWatchRules.cs，2026-12-19）。
+    /// 關掉只是不自動送檢查訊息，標頭照樣顯示看到的狀態、也照樣可以手動請代理檢查
+    /// </summary>
+    public bool BackgroundWatch { get; set; } = true;
+
     /// <summary>Claude 對話閒置超過 1 小時（提示快取過期）、上下文很大時，送出前提醒會整份重算（網頁 claudeoptrules.cacheResumeWarning）</summary>
     public bool ClaudeIdleResumeWarning { get; set; } = true;
 

@@ -134,6 +134,8 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         Hub.AttachGitTurnReader(new GitTurnReader());
         // 對話開出、這一輪結束後還在跑的背景程式（帳戶卡的標示；每 15 秒與每一輪結束時列一次程序，只讀）
         Hub.AttachBackgroundPrograms(BackgroundProgramMonitor.CreateDefault());
+        // 背景工作健檢：約每分鐘看背景工作的程序還在不在、有沒有動靜、是不是伺服器（只讀），可疑的請那個對話的代理檢查
+        Hub.AttachBackgroundHealth(BackgroundHealthProbe.CreateDefault());
         // 執行列：工作資料夾是視窗程式專案時，輸入區上方的啟動、暫停、停止、重新建置並執行（執行的程式和 app 脫鉤，記在 launch\runs.json、重啟後接回）
         Hub.AttachLaunch(new LaunchScanner(), new LaunchProcessStarter(), Path.Combine(AppPaths.Root, "launch"));
         // 對話框的燈號：這個對話的資料流與硬碟（CLI 程序樹的 I/O）、整台電腦的網路，連動真實的計數器

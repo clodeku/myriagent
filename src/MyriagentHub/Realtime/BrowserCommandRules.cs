@@ -74,8 +74,8 @@ internal static class BrowserCommandRules
         "codexControl", "codexDoctor",
         // Claude 的持續目標：清除那台程序裡的 /goal（瀏覽器版的標頭沒有目標）
         "goalClear",
-        // 背景工作的詳細與強制停止：問那台活著的 CLI 程序（瀏覽器版的標頭沒有背景工作）
-        "taskDetail", "taskStop",
+        // 背景工作的詳細、強制停止與請代理檢查：問那台活著的 CLI 程序（瀏覽器版的標頭沒有背景工作）
+        "taskDetail", "taskStop", "taskCheck",
         // 前景的指令與子代理移到背景：以那台活著的 Claude 程序（瀏覽器版的標頭沒有 canBackground）
         "backgroundTasks",
         // 「最近的指令」的歷史指令：讀那台的對話紀錄（瀏覽器版從已載入的項目找）
@@ -161,7 +161,7 @@ internal static class BrowserCommandRules
     public static IReadOnlySet<string> DesktopOnlySettingKeys { get; } = Set(
         "instructions", "closeToTray", "autoUpdateCli", "autoUpdateApp", "cliRestartPolicy", "claudeRemoteControl",
         "autoSwitchAccount", "autoSwitchCrossProvider", "shareCrossCliCustomizations", "shareAgentMemory", "claudeFallbackModel",
-        "claudeIdleResumeWarning", "autoResumeAfterQuota");
+        "claudeIdleResumeWarning", "autoResumeAfterQuota", "backgroundWatch");
 
     /// <summary>不認得的名稱（含空字串、大小寫不同、<c>__proto__</c>）回 null</summary>
     public static BrowserCommandClass? Classify(string? cmd)

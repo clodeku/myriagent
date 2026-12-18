@@ -8,7 +8,7 @@ import { openMenu, openDialog, confirmDialog, choiceDialog, toast, spinner } fro
 import {
   originOf, deviceOf, deviceLine, deviceShortLine, statusLine, composerGate, cardGate, deleteConfirmText, deleteProgramsCheckbox, policyChoices, needsLocalOnlyConfirm, LOCAL_ONLY_CONFIRM_TEXT, loadChunks, LAZY_BATCH, loadRetryDelay, LOAD_RETRY_MS, loadWatchStep,
   attachGate, folderPickerGate, ownerRunning, mediaPolicyNote, peerOf, controllable, peerDraftDevices, peerDraftAccount, clearBoundary,
-  latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
+  latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, taskHealth, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
   remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan, trimCut, trimGhosts, liteItem, TRIM_SHOWN_AT, TRIM_HIDDEN_AT, staleViewStep, staleExpectFrom,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
@@ -524,6 +524,8 @@ export class ConvView {
     this.runSpin = spinner('run-spin');
     // 等背景工作回報時取代轉圈的虛線圈（和執行中的實心轉圈分得出來）
     this.runBg = h('span', { class: 'bg-ring run-bg', hidden: true, 'aria-hidden': 'true' });
+    // 背景工作健檢（2026-12-19；liverules.backgroundLine 的 health）：有背景工作的程序沒有動靜、已經不在了才出現的一格
+    this.runHealth = h('span', { class: 'run-health', hidden: true, dataset: { field: 'taskHealth' } });
     // 等背景工作回報時的「詳細」（taskDetail，2026-10-25）：這個背景工作在做什麼、指令、目前的輸出，裡面也能停止它
     this.runDetail = h('button', { type: 'button', class: 'btn sm run-detail', hidden: true, text: '詳細', title: '這個背景工作在做什麼、目前的輸出', dataset: { field: 'taskDetail' } });
     this.runDetail.addEventListener('click', () => this.openTaskDetails());
@@ -539,7 +541,7 @@ export class ConvView {
       this.runToBg.disabled = true;
       setTimeout(() => { this.runToBg.disabled = false; }, 5000);
     });
-    this.runEl = h('div', { class: 'runline', hidden: true, role: 'status' }, this.runSpin, this.runBg, this.runText, this.runTime, this.runToBg, this.runDetail, this.runStop);
+    this.runEl = h('div', { class: 'runline', hidden: true, role: 'status' }, this.runSpin, this.runBg, this.runText, this.runTime, this.runHealth, this.runToBg, this.runDetail, this.runStop);
     // 載入中：很快就回來時不閃一下，稍等才出現；load() 移除
     // 第十一批：狀態列（轉圈、說明、自動重試用了幾次的 3 格）＋底下幾塊靜態的訊息骨架（點狀網格與四角括號，同圖片的佔位；不做流光）
     this.loadText = h('span', { class: 'run-text', text: '載入對話中…' });
@@ -2446,6 +2448,14 @@ export class ConvView {
     else if (bg && bg.startedAt) this.runTime.textContent = fmtElapsed(now - bg.startedAt);
     else this.runTime.textContent = '';
     if (bg) this.runEl.title = bg.title;
+    // 背景工作健檢的那一格：每秒都會走到，值沒變不寫
+    const warn = bg ? bg.health : null;
+    setHidden(this.runHealth, !warn);
+    if (warn) {
+      if (this.runHealth.textContent !== warn.text) this.runHealth.textContent = warn.text;
+      if (this.runHealth.dataset.tone !== warn.tone) this.runHealth.dataset.tone = warn.tone;
+      if (this.runHealth.title !== warn.title) this.runHealth.title = warn.title;
+    }
     this.renderRestartWait(now);
     this.launchBar.tick(now);
     // 執行中的工具計時、等你作答的卡片等了多久、這一輪的輸出速度
@@ -3040,7 +3050,8 @@ export class ConvView {
     const tasks = detailTasks(bg);
     if (tasks.length === 1) { openTaskDetail(this.id, tasks[0], bg); return; }
     if (!tasks.length) return;
-    const desc = (t) => [t.title ? t.tool : null, carriedNote(t)].filter(Boolean).join('・') || null;
+    const now = Date.now();
+    const desc = (t) => [t.title ? t.tool : null, carriedNote(t), (taskHealth(t, now) || {}).short].filter(Boolean).join('・') || null;
     openMenu(this.runDetail, tasks.map((t) => ({ label: t.title || t.tool || '背景工作', desc: desc(t), icon: 'terminal', onSelect: () => openTaskDetail(this.id, t, bg) })), { minWidth: 280 });
   }
 
