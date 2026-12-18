@@ -21,6 +21,10 @@ namespace Myriagent.Agents;
 /// （<c>--resume &lt;副本&gt; --fork-session --session-id &lt;SessionId&gt;</c>；實測 E-4：分支檔寫在目前工作資料夾的專案資料夾、自成一份，來源不動）
 /// </param>
 /// <param name="DelegationMcpPipeName">帳戶委派：以 --mcp-config 的 JSON 字串掛上 myriagent_accounts MCP（橋接連這個管道），兩個工具以 --allowedTools 放行；null＝不掛</param>
+/// <param name="ProjectAllow">
+/// 使用者選的工作資料夾裡專案設定的允許規則（ClaudeProjectAllowRules）：以 --settings 的 permissions.allow 帶
+/// （沒被信任的工作區 CLI 不算專案自己的 allow；專案的 deny、ask 照樣算而且優先）。null、空的＝不帶
+/// </param>
 internal sealed record ClaudeLaunchOptions(
     string SessionId,
     bool Resume,
@@ -40,7 +44,8 @@ internal sealed record ClaudeLaunchOptions(
     string? ResumeAt = null,
     bool ForkSession = false,
     string? DelegationMcpPipeName = null,
-    long? AutoCompactTokens = null);
+    long? AutoCompactTokens = null,
+    IReadOnlyList<string>? ProjectAllow = null);
 
 /// <summary>「本對話都允許」同意過、程序重開時要帶回的範圍</summary>
 internal sealed record ClaudeSessionGrants(IReadOnlyList<string> Rules, IReadOnlyList<string> Directories);
@@ -819,6 +824,9 @@ internal static partial class ClaudeStreamRules
             flagSettings["autoMemoryDirectory"] = o.AutoMemoryDirectory;
         if (!string.IsNullOrWhiteSpace(o.OutputStyle))
             flagSettings["outputStyle"] = o.OutputStyle.Trim();
+        // 專案的允許規則（精簡模式也帶：它照樣讀專案層的設定，只是沒被信任的工作區 CLI 不算其中的 allow）
+        if (o.ProjectAllow is { Count: > 0 } projectAllow)
+            flagSettings["permissions"] = new JObject { ["allow"] = new JArray(projectAllow) };
         if (flagSettings.Count > 0)
         {
             args.Add("--settings");

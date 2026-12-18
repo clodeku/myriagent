@@ -942,13 +942,31 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
         // 隔離帳戶共用系統預設帳戶的設定：同步全域指示與連結（背景執行緒），帶上共用的記憶資料夾與 MCP
         var shared = await settings.PrepareSharedAsync();
         options = options with { AutoMemoryDirectory = shared.ClaudeMemoryDirectory, McpConfigFile = shared.ClaudeMcpConfigFile };
+        // 使用者選的工作資料夾裡專案設定的允許規則：沒被信任的工作區 CLI 不算，由 app 帶進去（背景執行緒讀檔；太長就寫成對話資料夾的檔）
+        List<string> arguments;
+        if (settings.ClaudeProjectAllow)
+        {
+            arguments = await Task.Run(() =>
+            {
+                var allow = ClaudeProjectAllowRules.Read(settings.WorkingDirectory);
+                var built = ClaudeStreamRules.BuildArguments(allow.Count > 0 ? options with { ProjectAllow = allow } : options);
+                if (allow.Count > 0)
+                    Log.Info($"Claude 帶入專案的允許規則 {allow.Count} 條（{settings.WorkingDirectory}）");
+                return ClaudeProjectAllowRules.SpillSettings(built, settings.ConversationDirectory);
+            });
+        }
+        else
+        {
+            arguments = ClaudeStreamRules.BuildArguments(options);
+        }
+
         var configDirectory = ClaudeStreamRules.ResolveConfigDirectory(settings.ConfigureEnvironment);
         var resumePrompt = autoTurnStart?.ResumePrompt;
         if (BeforeProcessStartForTest != null)
             await BeforeProcessStartForTest();
         var started = await AgentProcess.StartWithRetryAsync(
             launcher,
-            ClaudeStreamRules.BuildArguments(options),
+            arguments,
             settings.WorkingDirectory,
             env =>
             {

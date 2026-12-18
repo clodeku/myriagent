@@ -109,6 +109,12 @@ internal sealed record AgentSessionSettings(
     /// </summary>
     public IAgentProcessHost? ProcessHost { get; init; }
 
+    /// <summary>
+    /// Claude：啟動程序時把工作資料夾裡專案設定的允許規則帶進去（ClaudeProjectAllowRules；中樞只對使用者選的工作資料夾打開，
+    /// 對話自己的工作區不帶）。規則在程序啟動當下才讀：不是程序的設定，變了不重開程序
+    /// </summary>
+    public bool ClaudeProjectAllow { get; init; }
+
     /// <summary>啟動程序前取得共用設定的啟動參數（背景執行緒；不共用回 None）</summary>
     public async Task<AgentSharedLaunch> PrepareSharedAsync()
         => PrepareShared == null ? AgentSharedLaunch.None : await Task.Run(() => PrepareShared(WorkingDirectory));

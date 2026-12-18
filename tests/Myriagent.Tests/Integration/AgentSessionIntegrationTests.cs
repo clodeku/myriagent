@@ -366,6 +366,49 @@ public sealed class AgentSessionIntegrationTests : IDisposable
     }
 
     [EnvFact("MYRIAGENT_IT", Reason)]
+    public async Task Claude_使用者選的工作資料夾_專案的允許規則由app帶進去_不再跳核准()
+    {
+        // 暫存的工作資料夾沒被信任：-p 的 CLI 不算共用的 .claude\settings.json 的 allow（2.1.352 實測；
+        // 個人的 settings.local.json 要被 git 提交了才不算，這裡不是 git repo，所以規則寫在共用的那一個），每步詢問時 mkdir 會跳核准
+        var claudeFolder = Directory.CreateDirectory(Path.Combine(Workspace, ".claude")).FullName;
+        void WriteRules(IEnumerable<string> rules) => File.WriteAllText(Path.Combine(claudeFolder, "settings.json"),
+            new JObject { ["permissions"] = new JObject { ["allow"] = new JArray(rules) } }.ToString());
+        var mkdir = new[] { "Bash(mkdir *)", "Bash(mkdir:*)" };
+        WriteRules(mkdir);
+        AgentTurnInput Ask(string name) => new($"用 Bash 執行 mkdir {name}，完成後只回答「完成」。", Array.Empty<AgentAttachment>());
+
+        using (var plain = new ClaudeAgentSession())
+        {
+            var events = await RunTurnAsync(plain, Ask("allow_off"), Settings(AgentProvider.Claude, Guid.NewGuid().ToString(), started: false, ClaudeModel),
+                _ => AgentApprovalChoice.Deny);
+            events.OfType<AgentApprovalEvent>().Should().NotBeEmpty("對照組：沒被信任的工作區，專案共用設定檔的允許規則不算（這裡變了就是 CLI 的行為變了，app 可能不必再帶）");
+            Directory.Exists(Path.Combine(Workspace, "allow_off")).Should().BeFalse();
+        }
+
+        using (var session = new ClaudeAgentSession())
+        {
+            var events = await RunTurnAsync(session, Ask("allow_on"),
+                Settings(AgentProvider.Claude, Guid.NewGuid().ToString(), started: false, ClaudeModel) with { ClaudeProjectAllow = true });
+            events.OfType<AgentApprovalEvent>().Should().BeEmpty("app 把專案的允許規則帶進 --settings：不再跳核准");
+            events.OfType<AgentTurnCompletedEvent>().Last().Outcome.Should().Be(AgentTurnOutcome.Completed);
+            Directory.Exists(Path.Combine(Workspace, "allow_on")).Should().BeTrue();
+            File.Exists(Path.Combine(temp.Root, ClaudeProjectAllowRules.SettingsFileName)).Should().BeFalse("規則不多：直接放在參數裡");
+        }
+
+        // 規則很多：--settings 改帶對話資料夾裡的設定檔
+        WriteRules(Enumerable.Range(0, 400).Select(i => $"Bash(python tools/run_{i}.py:*)").Concat(mkdir));
+        using (var session = new ClaudeAgentSession())
+        {
+            var events = await RunTurnAsync(session, Ask("allow_file"),
+                Settings(AgentProvider.Claude, Guid.NewGuid().ToString(), started: false, ClaudeModel) with { ClaudeProjectAllow = true });
+            File.Exists(Path.Combine(temp.Root, ClaudeProjectAllowRules.SettingsFileName)).Should().BeTrue("規則很多：寫成檔");
+            events.OfType<AgentApprovalEvent>().Should().BeEmpty("設定檔裡的允許規則一樣算");
+            events.OfType<AgentTurnCompletedEvent>().Last().Outcome.Should().Be(AgentTurnOutcome.Completed);
+            Directory.Exists(Path.Combine(Workspace, "allow_file")).Should().BeTrue();
+        }
+    }
+
+    [EnvFact("MYRIAGENT_IT", Reason)]
     public async Task Claude_一輪中途換模型與推理強度_工具之後的呼叫就用新模型_下一輪不重開程序()
     {
         var sessionId = Guid.NewGuid().ToString();

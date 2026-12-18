@@ -1001,6 +1001,31 @@ public sealed class AgentHubTests
     }
 
     [Fact]
+    public async Task 專案的允許規則_只有使用者選了工作資料夾的Claude對話才帶()
+    {
+        using var h = new HubHarness();
+        var folder = h.Temp.CreateDirectory("proj");
+        var chosen = h.NewConversation(h.Main, h.Claude);
+        h.Command(h.Main, "setFolder", new { conversationId = chosen, path = folder });
+        h.Send(h.Main, chosen, "做事");
+        await h.WaitUntilAsync(() => h.Sessions.Count == 1, "送出前在背景確認資料夾存在");
+        h.Sessions[0].Sent.All.Single().Settings.ClaudeProjectAllow.Should().BeTrue("使用者選的資料夾：專案設定的允許規則由 app 帶進去");
+
+        var own = h.NewConversation(h.Main, h.Claude);
+        h.Command(h.Main, "resetFolder", new { conversationId = own });
+        h.Conversation(own)!.WorkingDirectory.Should().BeNull();
+        h.Send(h.Main, own, "做事");
+        await h.WaitUntilAsync(() => h.Sessions.Count == 2, "第二個對話送出");
+        h.Sessions[1].Sent.All.Single().Settings.ClaudeProjectAllow.Should().BeFalse("對話自己的工作區裡的檔都是代理寫的，不帶");
+
+        var codex = h.NewConversation(h.Main, h.Codex);
+        h.Conversation(codex)!.WorkingDirectory.Should().Be(folder);
+        h.Send(h.Main, codex, "做事");
+        await h.WaitUntilAsync(() => h.Sessions.Count == 3, "第三個對話送出");
+        h.Sessions[2].Sent.All.Single().Settings.ClaudeProjectAllow.Should().BeFalse("只有 Claude");
+    }
+
+    [Fact]
     public async Task ChooseFolder_用宿主的資料夾對話框_取消就不改()
     {
         using var h = new HubHarness();

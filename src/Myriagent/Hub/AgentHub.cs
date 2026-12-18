@@ -1920,6 +1920,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         {
             // 接上了代理主機就一律經它開（2026-11-26 擁有者決定：不做開關）；主機開不起來時 AgentProcess 自己退回直接開
             ProcessHost = processHost,
+            // 使用者選的工作資料夾：專案設定的允許規則由 app 帶進去（ClaudeProjectAllowRules；對話自己的工作區裡的檔都是代理寫的，不帶）
+            ClaudeProjectAllow = account.Provider == AgentProvider.Claude && ownsFolder,
         };
     }
 
