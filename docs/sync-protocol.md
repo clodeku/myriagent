@@ -869,6 +869,7 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 - 輸入：前綴 `rd1\n`，接著依序編碼 `kind`、`toolName`、`toolKind`、`title`、`text`、`detail`、`filePath`、`canAllowForSession`、`allowSessionLabel`、`requestKey`、差異（行數，接每行的 `t`、`s`）、題目（題數，接每題的 `id`、`header`、`text`、`multiSelect`、`allowOther`、`isSecret`、選項數，接每個選項的 `label`、`description`、`preview`）。
 - 每個值編成「UTF-8 位元組數」`:`「值」（例：`4:true`、`3:Ask`），null 編成 `-:`；布林是 `true`／`false`，列舉用名稱，數目用十進位；值之間不加分隔。不做 Unicode 正規化。
 - 輸出 `rd1:` 加 SHA-256 的 64 個小寫十六進位。`requestKey` 是 null（卡片不在等待）時沒有摘要，遠端不能回應。
+- **以訊息作答的問卷不重算**（`answerAsMessage`：Codex 的非同步提問、Antigravity 的計畫確認）：這種卡不經過 CLI 的請求，那台的 app 重新啟動之後照樣在等待，`requestKey` 卻只在記憶體、重開就沒了——以前重開之後從別的裝置回答一律 `stale`。這種卡發布與比對都用建立時存在項目裡的那一份摘要（`RequestDigestRules.Current`：`answerAsMessage` 而且項目存著 `requestDigest` 就用它，否則照上面重算）；公式不變、不必重發，修正之前建立的卡也適用。其他的卡（核准、直接回 CLI 的問卷）重開後照舊作廢。
 - 差異或題目清單本身是 null 時數目編成 `-:`（與空清單的 `1:0` 不同）；清單裡的 null 元素（壞檔）佔一個位置、每個欄位都編成 `-:`。電腦比對用 `RequestDigestRules.Matches`（固定時間比較；遠端帶來的是 null 一律不符）。固定向量在 `RequestDigestRulesTests`（另以 Python 的 hashlib 從同一串輸入核對過）。
 
 ### 14.6 結果與輸出（`cmd1`；WP4.4 送、WP4.5 收）

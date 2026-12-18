@@ -249,6 +249,88 @@ public sealed class AgentHubRemoteAnswerTests
         s.Sent.All[1].Input.Text.Should().Be("我的回答：\n帳號：alice\n密碼：");
     }
 
+    /// <summary>
+    /// 代理發問之後那台電腦的 app 換版重開，之後從別的裝置選了答案按送出，一律
+    /// 「這張卡已在其他地方處理、內容已經改變，或 CLI 已重新啟動」——RequestKey 不存檔、重開後是 null，閘門 5h 當成作廢的卡（在那台本機按才行）。
+    /// 以訊息作答的問卷重開後照樣在等待：帶的摘要和建立時存下的相符就收，答案當成訊息送給新開的程序
+    /// </summary>
+    [Fact]
+    public async Task 遠端answer_當成訊息的問卷_app重新啟動後照樣可以回答()
+    {
+        AgentConversation? meta = null;
+        AgentChatItem? asked = null;
+        using var h = new HubHarness(seedStore: store =>
+        {
+            meta = new AgentConversation
+            {
+                AccountId = "acc-codex", Provider = AgentProvider.Codex, Title = "問卷", SessionId = "thread-1", SessionStarted = true, SessionAccountId = "acc-codex",
+            };
+            store.SaveConversation(meta);
+            // 上一次執行建立的卡片：摘要以當時的 RequestKey 算好、存進 items.json；RequestKey 本身不存檔
+            asked = new AgentChatItem { Kind = AgentItemKind.Question, Status = AgentItemStatus.Waiting, AnswerAsMessage = true, RequestKey = "async:m1" };
+            asked.Questions.Add(new AgentQuestion
+            {
+                Id = "m1:0", Text = "這批要用哪個帳號？",
+                Options = { new AgentQuestionOption { Label = "目前登入的" }, new AgentQuestionOption { Label = "等我登入" } },
+            });
+            asked.RequestDigest = RequestDigestRules.Compute(asked);
+            store.SaveItems(meta.Id, new[] { new AgentChatItem { Kind = AgentItemKind.User, Text = "讀這批論文" }, asked });
+        });
+        RemoteEntrySamples.AllowRemote(h);
+        var id = meta!.Id;
+        var published = asked!.RequestDigest!;
+        var answers = new Dictionary<string, string[]> { ["m1:0"] = ["目前登入的"] };
+
+        // 別張卡的摘要照樣不收
+        var wrong = await RemoteEntrySamples.RunAsync(h, RemoteEntrySamples.Body(RemoteEntrySamples.Cmd("answer", id,
+            new { itemId = asked.Id, answers, requestDigest = RequestDigestRules.Prefix + new string('0', 64) })));
+        RemoteEntrySamples.ShouldBeRejected(wrong, RemoteResultCodes.Stale, RemoteGateSteps.Card);
+        var loaded = Card(h, id, asked.Id);
+        (loaded.Status, loaded.RequestKey).Should().Be((AgentItemStatus.Waiting, null), "前提：重開後卡片還在等待、沒有 RequestKey");
+        h.Sessions.Should().BeEmpty();
+
+        var outcome = await RemoteEntrySamples.RunAsync(h, RemoteEntrySamples.Body(RemoteEntrySamples.Cmd("answer", id,
+            new { itemId = asked.Id, answers, requestDigest = published })));
+
+        outcome.State.Should().Be(RemoteResultStates.Done, outcome.Message);
+        var answered = Card(h, id, asked.Id);
+        (answered.Status, answered.Decision).Should().Be((AgentItemStatus.Done, "answered"));
+        answered.Answers["m1:0"].Should().Equal("目前登入的");
+        var s = h.Sessions.Should().ContainSingle("答案當成訊息送給新開的程序").Subject;
+        s.Sent.All.Should().ContainSingle().Which.Input.Text.Should().Be("我的回答：\n這批要用哪個帳號？：目前登入的");
+        h.Items(id).Last(i => i.Kind == AgentItemKind.User).Text.Should().Be("我的回答：\n這批要用哪個帳號？：目前登入的");
+
+        // 回答過了：再送一次是 stale
+        var again = await RemoteEntrySamples.RunAsync(h, RemoteEntrySamples.Body(RemoteEntrySamples.Cmd("answer", id,
+            new { itemId = asked.Id, answers, requestDigest = published })));
+        RemoteEntrySamples.ShouldBeRejected(again, RemoteResultCodes.Stale, RemoteGateSteps.Card);
+    }
+
+    /// <summary>對照：直接回 CLI 的問卷（一般的卡片）重開後已經作廢，存著的摘要不能拿來放行</summary>
+    [Fact]
+    public async Task 遠端answer_直接回CLI的問卷_app重新啟動後作廢_stale()
+    {
+        AgentConversation? meta = null;
+        AgentChatItem? asked = null;
+        using var h = new HubHarness(seedStore: store =>
+        {
+            meta = new AgentConversation { AccountId = "acc-claude", Provider = AgentProvider.Claude, Title = "整理報表", SessionId = Guid.NewGuid().ToString(), SessionStarted = true };
+            store.SaveConversation(meta);
+            asked = new AgentChatItem { Kind = AgentItemKind.Question, Status = AgentItemStatus.Waiting, RequestKey = "q-1" };
+            asked.Questions.Add(new AgentQuestion { Id = "要怎麼彙總？", Text = "要怎麼彙總？" });
+            asked.RequestDigest = RequestDigestRules.Compute(asked);
+            store.SaveItems(meta.Id, new[] { asked });
+        });
+        RemoteEntrySamples.AllowRemote(h);
+
+        var outcome = await RemoteEntrySamples.RunAsync(h, RemoteEntrySamples.Body(RemoteEntrySamples.Cmd("answer", meta!.Id,
+            new { itemId = asked!.Id, answers = new Dictionary<string, string[]> { ["要怎麼彙總？"] = ["依日期"] }, requestDigest = asked.RequestDigest })));
+
+        RemoteEntrySamples.ShouldBeRejected(outcome, RemoteResultCodes.Stale, RemoteGateSteps.Card);
+        Card(h, meta.Id, asked.Id).Status.Should().Be(AgentItemStatus.Cancelled, "載入時收尾：那個請求已經不在了");
+        h.Sessions.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("""{}""")]
     [InlineData("""{"不存在的題目":["x"]}""")]

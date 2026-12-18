@@ -462,7 +462,8 @@ internal sealed partial class AgentHub
                 return;
             }
 
-            // 5h 卡片：rd1 摘要與 RequestKey（遠端不放行 null，D36）。產生卡片的程序換了的，新程序啟動時已經作廢（OnProcessStarted），不在等待
+            // 5h 卡片：rd1 摘要與 RequestKey（遠端不放行 null，D36）。產生卡片的程序換了的，新程序啟動時已經作廢（OnProcessStarted），不在等待；
+            // 以訊息作答的問卷不經過 CLI 的請求、app 重新啟動後照樣在等待：比建立時存下的摘要（RequestDigestRules.Current）
             step = RemoteGateSteps.Card;
             if (RemoteCardRules.Check(spec.Name, command, card) is { } cardCode)
             {

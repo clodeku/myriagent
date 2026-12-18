@@ -33,7 +33,8 @@ internal sealed record ProjectedMeta(OutboxAppend Append, string MetaSha256);
 /// 對話事件的投影（WP4.3 計畫 D1、D16、D18、D34；引擎執行緒，可單獨測）。項目依序：
 /// 秘密回答清除（<see cref="SecretAnswerScrubRules"/> 的結果）→ 截斷（<see cref="PublishFitRules.Truncate"/>；<c>Validate</c> 嫌大時預算減半、最多
 /// <see cref="PublishFitRules.MaxHalvings"/> 次，再不行換成 <see cref="PublishFitRules.Oversized"/> 的佔位）→ 權杖 DLP（<see cref="CredentialLeakRules.MaskItem"/>）→
-/// 等待中的卡片以中樞的快照（含只在記憶體的 RequestKey）重算 <c>requestDigest</c>（MaskItem 照抄存的值，存的可能已經過時）→
+/// 等待中的卡片以中樞的快照（含只在記憶體的 RequestKey）重算 <c>requestDigest</c>（MaskItem 照抄存的值，存的可能已經過時；
+/// 以訊息作答的問卷用存著的那一份，<see cref="RequestDigestRules.Current"/>）→
 /// <see cref="ConversationWire.TryItem"/> → 序列化 → <see cref="ConversationEventRules.Validate(string?, string?)"/> → <see cref="OutboxAppendRules.Problem"/>。
 /// 不合格的回 null、記一行原因（不含內容）。中繼資料與佇列的遮蔽在 <see cref="ConversationWire"/> 裡。
 /// 即時更新（<see cref="Live"/>）不截斷：遮蔽、投影，太大就不送
@@ -259,7 +260,7 @@ internal sealed partial class ConversationProjector(IItemMediaHook? mediaHook = 
     {
         var masked = CredentialLeakRules.MaskItem(item);
         if (snapshot.Status == AgentItemStatus.Waiting)
-            masked.RequestDigest = RequestDigestRules.Compute(snapshot);
+            masked.RequestDigest = RequestDigestRules.Current(snapshot);
         if (!ConversationWire.TryItem(masked, ver, out var wire))
             return (null, null, "投影不出線上格式（種類或狀態不認得）");
         var json = ConversationWire.Serialize(wire);

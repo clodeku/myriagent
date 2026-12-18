@@ -35,7 +35,7 @@ internal sealed partial class ConversationProjector
             var capped = ItemBlobRules.CapFields(clean, budget, budget, out var cappedFields);
             var masked = CredentialLeakRules.MaskItem(capped);
             if (snapshot.Status == AgentItemStatus.Waiting)
-                masked.RequestDigest = RequestDigestRules.Compute(snapshot);
+                masked.RequestDigest = RequestDigestRules.Current(snapshot);
             if (!ConversationWire.TryItem(masked, ver, out var wire))
                 return null;   // WP4.3 的投影同樣不合格：整筆不發布、不記
             if (ItemBlobRules.HasLongBase64Run(wire))

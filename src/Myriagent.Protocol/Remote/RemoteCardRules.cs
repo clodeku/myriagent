@@ -25,8 +25,9 @@ internal static class RemoteCardRules
     };
 
     /// <summary>
-    /// null＝通過（不是卡片指令的一律通過）。卡片不存在、種類不對、不在等待、RequestKey 是 null、摘要不符回 <see cref="RemoteResultCodes.Stale"/>；
-    /// 卡片不讓「本對話都允許」卻選了 allowSession（D5；本機的 ApproveAsync 不檢查）、答案對不回題目回 <see cref="RemoteResultCodes.Invalid"/>
+    /// null＝通過（不是卡片指令的一律通過）。卡片不存在、種類不對、不在等待、沒有摘要（RequestKey 是 null）、摘要不符回 <see cref="RemoteResultCodes.Stale"/>；
+    /// 卡片不讓「本對話都允許」卻選了 allowSession（D5；本機的 ApproveAsync 不檢查）、答案對不回題目回 <see cref="RemoteResultCodes.Invalid"/>。
+    /// 以訊息作答的問卷比的是建立時存下的摘要、不看 RequestKey（<see cref="RequestDigestRules.Current"/>）：app 重新啟動之後照樣可以從遠端回答
     /// </summary>
     /// <param name="card">對話裡 <c>itemId</c> 那一筆（找不到是 null）</param>
     public static string? Check(string cmd, JObject command, AgentChatItem? card)
@@ -34,7 +35,8 @@ internal static class RemoteCardRules
         ArgumentNullException.ThrowIfNull(command);
         if (CardKind(cmd) is not { } kind)
             return null;
-        if (card == null || card.Kind != kind || card.Status != AgentItemStatus.Waiting || card.RequestKey == null
+        // 沒有摘要的（一般的卡片 RequestKey 是 null）Matches 一律不符
+        if (card == null || card.Kind != kind || card.Status != AgentItemStatus.Waiting
             || !RequestDigestRules.Matches(card, command.Value<string>("requestDigest")))
             return RemoteResultCodes.Stale;
         if (cmd == "approve" && command.Value<string>("choice") == "allowSession" && !card.CanAllowForSession)

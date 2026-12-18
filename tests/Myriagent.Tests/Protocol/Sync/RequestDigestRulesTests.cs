@@ -190,4 +190,71 @@ public sealed class RequestDigestRulesTests
         digest.Should().StartWith("rd1:").And.HaveLength(68);
         digest.Should().NotBe(RequestDigestRules.Compute(QuestionCard()));
     }
+
+    /// <summary>以訊息作答的問卷（Codex 的非同步提問）：建立時算好摘要、存在項目裡</summary>
+    private static AgentChatItem AsyncQuestionCard()
+    {
+        var card = QuestionCard();
+        card.Diff = null;
+        card.AnswerAsMessage = true;
+        card.RequestKey = "async:m1";
+        card.RequestDigest = RequestDigestRules.Compute(card);
+        return card;
+    }
+
+    /// <summary>
+    /// 代理發問之後那台 app 換版重開，RequestKey（不存檔）沒了，以前從別的裝置回答一律 stale。
+    /// 以訊息作答的問卷重開後照樣在等待：摘要用建立時存下的那一份，不靠 RequestKey 重算
+    /// </summary>
+    [Fact]
+    public void 以訊息作答的問卷_重新啟動後沒有RequestKey_摘要用存著的那一份()
+    {
+        var card = AsyncQuestionCard();
+        var published = card.RequestDigest!;
+        RequestDigestRules.Current(card).Should().Be(published, "同一次執行：存著的和重算的是同一個");
+
+        // app 重新啟動、紀錄從記憶體放掉再讀回來：RequestKey 不存檔
+        card.RequestKey = null;
+
+        RequestDigestRules.Compute(card).Should().BeNull("重算要 RequestKey");
+        RequestDigestRules.Current(card).Should().Be(published, "發布與比對都用存著的那一份");
+        RequestDigestRules.Matches(card, published).Should().BeTrue("瀏覽器手上的就是當初發布的那一份");
+        RequestDigestRules.Matches(card, published[..^1] + (published[^1] == '0' ? '1' : '0')).Should().BeFalse();
+        RequestDigestRules.Matches(card, null).Should().BeFalse();
+    }
+
+    [Fact]
+    public void 以訊息作答的問卷_沒有存摘要就照一般的重算_一般的卡片不看存著的摘要()
+    {
+        var unsaved = AsyncQuestionCard();
+        var computed = unsaved.RequestDigest;
+        unsaved.RequestDigest = null;
+        RequestDigestRules.Current(unsaved).Should().Be(computed, "還有 RequestKey：照一般的重算");
+        unsaved.RequestKey = null;
+        RequestDigestRules.Current(unsaved).Should().BeNull("沒有存、也算不出來：遠端不能回應");
+        unsaved.RequestDigest = string.Empty;
+        RequestDigestRules.Current(unsaved).Should().BeNull();
+
+        // 一般的卡片（回答要交給 CLI 的那個請求）：程序換了、app 重開就作廢，存著的摘要不能拿來放行
+        var approval = ApprovalCard();
+        approval.RequestDigest = RequestDigestRules.Compute(approval);
+        var stored = approval.RequestDigest!;
+        approval.RequestKey = null;
+        RequestDigestRules.Current(approval).Should().BeNull();
+        RequestDigestRules.Matches(approval, stored).Should().BeFalse();
+
+        var question = QuestionCard();
+        question.RequestDigest = RequestDigestRules.Compute(question);
+        var questionStored = question.RequestDigest!;
+        question.RequestKey = null;
+        RequestDigestRules.Matches(question, questionStored).Should().BeFalse("直接回 CLI 的問卷同核准卡");
+
+        // 一般的卡片內容被改：照舊以目前的內容重算（存著的過時了也不採用）
+        var changed = ApprovalCard();
+        changed.RequestDigest = RequestDigestRules.Compute(changed);
+        var before = changed.RequestDigest!;
+        changed.Detail = "npm test --silent && rm -rf /";
+        RequestDigestRules.Current(changed).Should().NotBe(before);
+        RequestDigestRules.Matches(changed, before).Should().BeFalse();
+    }
 }

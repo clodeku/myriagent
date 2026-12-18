@@ -111,6 +111,42 @@ public sealed class RemoteCardRulesTests
         RemoteCardRules.Check("approvePlan", Cmd("approvePlan", Approval(), ("choice", "manual")), plan).Should().Be(RemoteResultCodes.Stale, "別張卡的摘要");
     }
 
+    /// <summary>
+    /// 以訊息作答的問卷（Codex 的非同步提問）在 app 重新啟動之後照樣可以從遠端回答（以前那台換版重開後從別的裝置回答一律 stale）：
+    /// RequestKey 不存檔、讀回來是 null，比的是建立時存下的摘要
+    /// </summary>
+    [Fact]
+    public void 以訊息作答的問卷_重新啟動後RequestKey是null_存著的摘要相符就通過()
+    {
+        var card = Question(Q("q1", "要用哪個帳號？"));
+        card.AnswerAsMessage = true;
+        card.RequestKey = "async:m1";
+        card.RequestDigest = RequestDigestRules.Compute(card);
+        var answers = new JObject { ["q1"] = new JArray("第一個") };
+        var command = Cmd("answer", card, ("answers", answers));
+        RemoteCardRules.Check("answer", command, card).Should().BeNull("同一次執行");
+
+        card.RequestKey = null;
+        RemoteCardRules.Check("answer", command, card).Should().BeNull("重新啟動後：瀏覽器帶的是當初發布的摘要");
+
+        var other = (JObject)command.DeepClone();
+        other["requestDigest"] = RequestDigestRules.Compute(Approval());
+        RemoteCardRules.Check("answer", other, card).Should().Be(RemoteResultCodes.Stale, "別張卡的摘要");
+        var digestless = (JObject)command.DeepClone();
+        digestless.Remove("requestDigest");
+        RemoteCardRules.Check("answer", digestless, card).Should().Be(RemoteResultCodes.Stale);
+
+        card.Status = AgentItemStatus.Done;
+        RemoteCardRules.Check("answer", command, card).Should().Be(RemoteResultCodes.Stale, "已經回答過");
+
+        // 直接回 CLI 的問卷：存著的摘要相符也不行（那個請求已經不在了）
+        var direct = Question(Q("q1"));
+        direct.RequestDigest = RequestDigestRules.Compute(direct);
+        var directCommand = Cmd("answer", direct, ("answers", answers));
+        direct.RequestKey = null;
+        RemoteCardRules.Check("answer", directCommand, direct).Should().Be(RemoteResultCodes.Stale);
+    }
+
     [Fact]
     public void 卡片不讓本對話都允許卻選了allowSession是invalid()
     {

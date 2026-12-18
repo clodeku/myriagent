@@ -446,6 +446,34 @@ public sealed class ConversationPublishEngineTests
         digest.Should().Be(RequestDigestRules.Compute(card)).And.NotBe(stale);
     }
 
+    /// <summary>
+    /// 以訊息作答的問卷在 app 重新啟動之後（RequestKey 不存檔）照樣在等待、可以回答：發布的摘要是建立時存下的那一份，
+    /// 不能因為重算不出來就不帶（瀏覽器的卡片沒有摘要就回應不了）
+    /// </summary>
+    [Fact]
+    public async Task 等待中的以訊息作答的問卷_沒有RequestKey_發布的requestDigest是存著的那一份()
+    {
+        await using var rig = new Rig();
+        await rig.StartAsync();
+        var c = rig.New();
+        rig.Meta(c);
+        var card = new AgentChatItem
+        {
+            Kind = AgentItemKind.Question, Status = AgentItemStatus.Waiting, AnswerAsMessage = true, RequestKey = "async:m1",
+            Questions = { new AgentQuestion { Id = "m1:0", Text = "要用哪個帳號？" } },
+            CreatedAt = T0, UpdatedAt = T0,
+        };
+        card.RequestDigest = RequestDigestRules.Compute(card);
+        var stored = card.RequestDigest;
+        card.RequestKey = null;
+        rig.Item(c, card);
+        await rig.IdleAsync();
+
+        var row = (await rig.RowsAsync(c)).Single(r => r.Kind == ConversationEventKinds.Item);
+        Obj(row)["requestDigest"]!.Value<string>().Should().Be(stored);
+        Obj(row)["status"]!.Value<string>().Should().Be("Waiting");
+    }
+
     [Fact]
     public async Task 截斷的項目_Validate通過_truncated記1()
     {
