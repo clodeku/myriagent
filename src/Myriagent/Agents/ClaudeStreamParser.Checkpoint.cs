@@ -38,6 +38,9 @@ internal sealed class ClaudeParserCheckpoint
     public Dictionary<string, ClaudeSubagentLogCheckpoint> SubagentLogs { get; set; } = new();
 
     public bool ApiKeyNoticeShown { get; set; }
+
+    /// <summary>已經提示過的「自動模式沒辦法檢查」的動作（依提示的順序；接回後同一個動作不再提示一次）</summary>
+    public List<string> UncheckedReported { get; set; } = new();
 }
 
 internal sealed class ClaudeTodoCheckpoint
@@ -79,6 +82,7 @@ internal sealed partial class ClaudeStreamParser
             SubagentRoots = new Dictionary<string, string>(subagentRoots, StringComparer.Ordinal),
             SubagentLogs = subagentLogs.ToDictionary(kv => kv.Key, kv => new ClaudeSubagentLogCheckpoint { Lines = kv.Value.Lines.ToList(), Total = kv.Value.Total }, StringComparer.Ordinal),
             ApiKeyNoticeShown = ApiKeyNoticeShown,
+            UncheckedReported = uncheckedOrder.ToList(),
         };
     }
 
@@ -121,6 +125,11 @@ internal sealed partial class ClaudeStreamParser
             foreach (var line in log.Lines ?? new List<string>())
                 restored.Lines.Enqueue(line);
             parser.subagentLogs[card] = restored;
+        }
+        foreach (var key in checkpoint.UncheckedReported ?? new List<string>())
+        {
+            if (!string.IsNullOrEmpty(key))
+                parser.RememberUnchecked(key);
         }
         return parser;
     }

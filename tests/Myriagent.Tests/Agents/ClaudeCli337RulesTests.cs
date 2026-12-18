@@ -214,6 +214,104 @@ public class ClaudeCli337RulesTests
         notice.Should().Contain("Bash「step1 " + new string('x', 54) + "…」").And.Contain("Bash「step5 x」 等 7 項").And.NotContain("step6");
     }
 
+    /// <summary>只帶 permission_denials 的 result：每項是（tool_use_id, 指令, auto_mode_unchecked 的值；null＝已重試過、欄位不在了）</summary>
+    private static string DenialsResult(params (string Id, string Command, string? Kind)[] denials)
+    {
+        var list = new JArray();
+        foreach (var (id, command, kind) in denials)
+        {
+            var denial = new JObject { ["tool_name"] = "Bash", ["tool_use_id"] = id, ["tool_input"] = new JObject { ["command"] = command } };
+            if (kind != null)
+                denial["auto_mode_unchecked"] = kind;
+            list.Add(denial);
+        }
+        return new JObject { ["type"] = "result", ["subtype"] = "success", ["is_error"] = false, ["result"] = "做完了。", ["permission_denials"] = list }
+            .ToString(Newtonsoft.Json.Formatting.None);
+    }
+
+    [Fact]
+    public void 自動模式沒辦法檢查_之後幾輪的result還帶著同一個動作_只提示一次_新的動作只提示新的()
+    {
+        // 沒執行的一個指令，之後 CLI 自己開的每一輪（背景工作回報）的 result 都還帶著它：不去重的話同一則提示每一輪出現一次
+        var parser = new ClaudeStreamParser();
+        var first = DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"));
+
+        parser.Parse(first).Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message.Should().Contain("Bash「wc -c README.md」");
+        parser.Parse(first).Events.OfType<AgentNoticeEvent>().Should().BeEmpty("同一個 tool_use_id 提示過了");
+        parser.Parse(first).TurnCompleted!.Outcome.Should().Be(AgentTurnOutcome.Completed);
+
+        var second = parser.Parse(DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"), ("toolu_2", "wc -c README.md", "no_verdict"), ("toolu_3", "npm test", "no_verdict")));
+        second.Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message
+            .Should().Contain("這些沒有執行：Bash「wc -c README.md」、Bash「npm test」。", "同一個指令再被擋一次是新的 tool_use_id，照樣提示；舊的那次不算進來");
+
+        parser.Parse(DenialsResult(("toolu_1", "wc -c README.md", null), ("toolu_3", "npm test", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void 自動模式沒辦法檢查_提示過的動作進檢查點_接回的解析器不再提示()
+    {
+        var parser = new ClaudeStreamParser();
+        parser.Parse(DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Should().ContainSingle();
+
+        var checkpoint = Newtonsoft.Json.JsonConvert.DeserializeObject<ClaudeParserCheckpoint>(Newtonsoft.Json.JsonConvert.SerializeObject(parser.ExportCheckpoint()))!;
+        checkpoint.UncheckedReported.Should().Equal("toolu_1");
+        var restored = ClaudeStreamParser.FromCheckpoint(checkpoint);
+
+        restored.Parse(DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Should().BeEmpty();
+        restored.Parse(DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"), ("toolu_9", "git push", "no_verdict")))
+            .Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message.Should().Contain("git push").And.NotContain("README");
+        // 上一版寫的檢查點沒有這個欄位
+        ClaudeStreamParser.FromCheckpoint(Newtonsoft.Json.JsonConvert.DeserializeObject<ClaudeParserCheckpoint>("""{"UncheckedReported":null}""")!)
+            .Parse(DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public void 自動模式沒辦法檢查_記住的動作有上限_沒帶id的以工具與參數分辨()
+    {
+        var parser = new ClaudeStreamParser();
+        for (int i = 0; i <= ClaudeStreamParser.MaxUncheckedRemembered; i++)
+            parser.Parse(DenialsResult(($"toolu_{i}", "npm test", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Should().ContainSingle();
+
+        parser.ExportCheckpoint().UncheckedReported.Should().HaveCount(ClaudeStreamParser.MaxUncheckedRemembered).And.NotContain("toolu_0");
+
+        var a = new JObject { ["tool_name"] = "Bash", ["tool_input"] = new JObject { ["command"] = "a" }, ["auto_mode_unchecked"] = "no_verdict" };
+        var b = new JObject { ["tool_name"] = "Bash", ["tool_input"] = new JObject { ["command"] = "b" }, ["auto_mode_unchecked"] = "no_verdict" };
+        ClaudeStreamRules.UncheckedActionKey(a).Should().NotBe(ClaudeStreamRules.UncheckedActionKey(b));
+        ClaudeStreamRules.UncheckedActionKey((JObject)a.DeepClone()).Should().Be(ClaudeStreamRules.UncheckedActionKey(a));
+        ClaudeStreamRules.UncheckedActionKey(new JObject { ["tool_use_id"] = "toolu_x", ["tool_name"] = "Bash" }).Should().Be("toolu_x");
+    }
+
+    [Fact]
+    public void 自動模式沒辦法檢查_沒有人可以問的_另一種說法_混著別種時照原本的()
+    {
+        var parser = new ClaudeStreamParser();
+
+        parser.Parse(DenialsResult(("toolu_1", "git push", "nobody_to_ask"))).Events.OfType<AgentNoticeEvent>().Single().Message.Should().Be(
+            "Claude 想做的動作要有人核准，當時卻沒有人可以問，這些沒有執行：Bash「git push」。這不是判斷成不安全，只是沒有執行；要執行的話可以再送一次讓 Claude 重試。");
+        parser.Parse(DenialsResult(("toolu_2", "git push", "nobody_to_ask"), ("toolu_3", "npm test", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Single().Message
+            .Should().StartWith("自動模式沒辦法檢查 Claude 想做的動作（安全檢查這次沒有給出判斷");
+    }
+
+    // ───── 給人看的 stderr ─────
+
+    /// <summary>2.1.352 實測的那一行（工作資料夾沒被信任、專案設定有 allow 規則時每個程序都印）</summary>
+    private const string UntrustedWarning =
+        "Ignoring 121 permissions.allow entries from .claude/settings.json and .claude/settings.local.json: this workspace has not been trusted. "
+        + "Run Claude Code interactively here once and accept the trust dialog, or set projects[\"C:/repo/demo\"].hasTrustDialogAccepted: true in C:\\Users\\me\\.claude.json.";
+
+    [Fact]
+    public void 給人看的stderr_拿掉工作區沒被信任的警告_其他行照留()
+    {
+        ClaudeStreamRules.StderrForDisplay(UntrustedWarning + "\r\n").Should().BeEmpty("這一行和程序為什麼結束無關，不接在錯誤後面");
+        ClaudeStreamRules.StderrForDisplay(UntrustedWarning + "\nError: No conversation found with session ID: abc\n").Should().Be("Error: No conversation found with session ID: abc");
+        ClaudeStreamRules.StderrForDisplay("first line\r\n" + UntrustedWarning + "\r\nlast line").Should().Be("first line\r\nlast line");
+        // 尾段是從後面截的：那一行只剩後半也認得
+        ClaudeStreamRules.StderrForDisplay(UntrustedWarning[^120..] + "\nboom").Should().Be("boom");
+        ClaudeStreamRules.StderrForDisplay(null).Should().BeEmpty();
+        ClaudeStreamRules.StderrForDisplay("  \n").Should().BeEmpty();
+        ClaudeStreamRules.StderrForDisplay("Ignoring unknown flag --x").Should().Be("Ignoring unknown flag --x", "只認那一行，別的警告照留");
+    }
+
     // ───── 環境變數 ─────
 
     [Fact]

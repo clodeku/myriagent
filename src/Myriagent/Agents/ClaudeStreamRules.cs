@@ -1881,6 +1881,23 @@ internal static partial class ClaudeStreamRules
                || rejectedThisTurn;
     }
 
+    /// <summary>
+    /// 給使用者看的 stderr 尾段：拿掉 CLI 每次啟動都印、和程序為什麼結束無關的那一行——工作資料夾沒被信任時
+    /// 「Ignoring N permissions.allow entries from .claude/settings.json…: this workspace has not been trusted. Run Claude Code interactively…
+    /// or set projects["…"].hasTrustDialogAccepted: true in ….claude.json.」（2.1.350～352 實測；專案設定有 allow 規則的資料夾每個程序都印）。
+    /// 不拿掉的話，Windows 重新開機時結束了 CLI，錯誤會寫成「Claude 程序意外結束（結束碼 不明）：Ignoring N permissions.allow entries…」。
+    /// 尾段是從後面截的，那一行可能只剩後半，所以兩段關鍵字各自都認
+    /// </summary>
+    public static string StderrForDisplay(string? tail)
+    {
+        if (string.IsNullOrWhiteSpace(tail))
+            return string.Empty;
+        var kept = tail.Split('\n')
+            .Where(line => !line.Contains("this workspace has not been trusted", StringComparison.OrdinalIgnoreCase)
+                           && !line.Contains("hasTrustDialogAccepted", StringComparison.Ordinal));
+        return string.Join("\n", kept).Trim();
+    }
+
     /// <summary>CLI 在 errors 最後一項的尾端加的標記：這一輪其實成功，只是自動模式沒辦法檢查某些動作（2.1.337 起）</summary>
     public const string AutoModeUncheckedMark = "[auto_mode_unchecked]";
 
@@ -1899,13 +1916,19 @@ internal static partial class ClaudeStreamRules
 
     /// <summary>
     /// 自動模式沒辦法檢查、所以沒有執行的動作（result 的 permission_denials 裡帶 auto_mode_unchecked 的；2.1.337 起）：
-    /// 「no_check_in_session」＝這個工作階段做不了安全檢查（重試也一樣，要換權限模式），「no_verdict」＝這次檢查沒有給出判斷（檢查服務暫時故障，可以重試）。
-    /// 不是判斷成不安全，CLI 只是沒執行。沒有這種動作回 null
+    /// 「no_check_in_session」＝這個工作階段做不了安全檢查（重試也一樣，要換權限模式），「no_verdict」＝這次檢查沒有給出判斷（檢查服務暫時故障，可以重試），
+    /// 「nobody_to_ask」＝不在自動模式、要有人核准卻沒有人可以問（2.1.352 的 SDK 型別才有）。
+    /// 不是判斷成不安全，CLI 只是沒執行。沒有這種動作回 null。
+    /// <para>
+    /// 這份清單不是每一輪各自的：使用者送出新的訊息時才清空，CLI 自己開的一輪（背景工作回報）照樣帶著之前的（一個沒執行的指令，之後每一則 result 都還帶著它）。<paramref name="isNew"/> 讓呼叫端只提示沒提示過的：給這個動作的鍵
+    /// （<see cref="UncheckedActionKey"/>）、回這是不是第一次看到；不給就全部都算
+    /// </para>
     /// </summary>
-    public static string? AutoModeUncheckedNotice(JObject? result)
+    public static string? AutoModeUncheckedNotice(JObject? result, Func<string, bool>? isNew = null)
     {
         var denials = (result?["permission_denials"] as JArray)?.OfType<JObject>()
             .Where(d => d["auto_mode_unchecked"]?.Type == JTokenType.String)
+            .Where(d => isNew == null || isNew(UncheckedActionKey(d)))
             .ToList();
         if (denials is not { Count: > 0 })
             return null;
@@ -1925,9 +1948,22 @@ internal static partial class ClaudeStreamRules
         var listed = labels.Take(MaxUncheckedListed).Select(l => counts[l] > 1 ? $"{l}（{counts[l]} 次）" : l);
         var list = string.Join("、", listed) + (labels.Count > MaxUncheckedListed ? $" 等 {labels.Count} 項" : string.Empty);
         bool noCheck = denials.Any(d => d.Value<string>("auto_mode_unchecked") == "no_check_in_session");
+        if (!noCheck && denials.All(d => d.Value<string>("auto_mode_unchecked") == "nobody_to_ask"))
+            return $"Claude 想做的動作要有人核准，當時卻沒有人可以問，這些沒有執行：{list}。這不是判斷成不安全，只是沒有執行；要執行的話可以再送一次讓 Claude 重試。";
         var why = noCheck ? "這個工作階段做不了安全檢查" : "安全檢查這次沒有給出判斷，可能是檢查服務暫時故障";
         var fix = noCheck ? "要執行的話請換別的權限模式（重試也一樣）。" : "要執行的話可以再送一次讓 Claude 重試，或換別的權限模式。";
         return $"自動模式沒辦法檢查 Claude 想做的動作（{why}），這些沒有執行：{list}。這不是判斷成不安全，只是沒有執行；{fix}";
+    }
+
+    /// <summary>
+    /// 分辨「是不是同一次沒執行的動作」的鍵：tool_use_id（每次工具呼叫都不同；重試是新的 id），沒帶時退回工具名稱加參數
+    /// </summary>
+    public static string UncheckedActionKey(JObject denial)
+    {
+        ArgumentNullException.ThrowIfNull(denial);
+        if (denial["tool_use_id"]?.Type == JTokenType.String && denial["tool_use_id"]!.ToString() is { Length: > 0 } id)
+            return id;
+        return denial.Value<string>("tool_name") + "\n" + (denial["tool_input"] as JObject)?.ToString(Newtonsoft.Json.Formatting.None);
     }
 
     /// <summary>沒執行的動作怎麼寫：工具名稱，Bash 接指令的第一行、檔案工具接路徑、網路工具接網址（太長截短）</summary>
@@ -2368,6 +2404,27 @@ internal sealed partial class ClaudeStreamParser
     /// </summary>
     public bool ApiKeyNoticeShown { get; set; }
 
+    /// <summary>
+    /// 已經提示過的「自動模式沒辦法檢查、所以沒執行」的動作（ClaudeStreamRules.UncheckedActionKey，依提示的順序）：
+    /// result 的 permission_denials 在 CLI 自己開的一輪不會清空，不記的話同一個動作每一輪結束都再提示一次。跨輪的狀態：進檢查點
+    /// </summary>
+    private readonly HashSet<string> uncheckedReported = new(StringComparer.Ordinal);
+    private readonly Queue<string> uncheckedOrder = new();
+
+    /// <summary>最多記幾個提示過的動作（超過就忘掉最舊的；一個程序裡沒檢查的動作通常是個位數）</summary>
+    internal const int MaxUncheckedRemembered = 500;
+
+    /// <summary>這個沒執行的動作是不是第一次看到；是就記下來</summary>
+    private bool RememberUnchecked(string key)
+    {
+        if (!uncheckedReported.Add(key))
+            return false;
+        uncheckedOrder.Enqueue(key);
+        while (uncheckedOrder.Count > MaxUncheckedRemembered)
+            uncheckedReported.Remove(uncheckedOrder.Dequeue());
+        return true;
+    }
+
     public string? GetToolName(string toolUseId)
         => toolNames.TryGetValue(toolUseId, out var name) ? name : null;
 
@@ -2478,7 +2535,8 @@ internal sealed partial class ClaudeStreamParser
                         result.Events.Add(new AgentTermsRequiredEvent(terms, startup.TermsUrl));
                 }
                 // 自動模式沒辦法檢查、所以沒執行的動作：一則提示列出來（這一輪照常算完成）
-                if (ClaudeStreamRules.AutoModeUncheckedNotice(message) is { } uncheckedNotice)
+                // result 的清單在 CLI 自己開的一輪不會清空：提示過的不再提示（RememberUnchecked）
+                if (ClaudeStreamRules.AutoModeUncheckedNotice(message, RememberUnchecked) is { } uncheckedNotice)
                     result.Events.Add(new AgentNoticeEvent(uncheckedNotice, IsError: false));
                 // 被停止的一輪（例如在手機上按停止）是 error_during_execution：顯示成已停止，不是失敗
                 if (interruptMarkerSeen && result.TurnCompleted.Outcome == AgentTurnOutcome.Failed)
