@@ -608,3 +608,235 @@ export function easeRate(cur, target) {
   const next = cur + (target - cur) * 0.45;
   return Math.abs(next - target) < 0.02 ? target : Math.round(next * 1000) / 1000;
 }
+
+// ───── 資料流（2026-12-18 使用者要求：電腦之間、電腦與 Hub 之間有傳輸時畫出流向；樣式是「脈衝光束」，monitorflow.js） ─────
+// deviceStats.flows 是伺服器量到的這一秒的量（web-protocol 的 FlowsView）：links 是每台電腦和伺服器之間（up＝電腦→伺服器、down＝伺服器→電腦，位元組／秒，
+// 面板自己的狀態往來已經扣掉），peers 是經伺服器轉送、兩端都是電腦的（媒體與檔案、遠端桌面、遠端指令的輸出；那些位元組也算在兩端各自的 link 裡）。
+// 畫法：左邊一條軌，Hub 在最上面，一發一發的光束沿著軌飛——電腦→Hub（上行）、Hub→電腦（下行）、電腦之間（來源→Hub→目的兩段）。
+// 每條線道是一條「光束帶」：一張畫了幾發光束、每隔 FLOW_PERIOD 重複的圖，沿著軌一直循環往前走（只動 transform，合成器自己跑、主執行緒不必每發都動——
+// 第一版每一發各開一個動畫，傳輸量大時圖層一直重新分配、主執行緒的耗用明顯變多）；量越大走得越快、帶子上的光束越密。
+// 這裡只有算法：哪幾條線道、多快多密、光束的圖樣、抵達終點的時刻；DOM 在 monitorflow.js
+
+/** 這麼多（位元組／秒）以下不畫：連線自己的維持、零星的小訊息不算有傳輸 */
+export const FLOW_MIN_RATE = 600;
+/** 這麼多以上都算最大（對數刻度的上限） */
+export const FLOW_MAX_RATE = 20 * 1024 * 1024;
+/** 宿主這麼久沒有新的 deviceStats 就不再畫（連線卡住時不讓光束照舊的量一直打） */
+export const FLOW_STALE_MS = 3500;
+/** flows 的 links、peers 各最多收幾筆（多的不看：伺服器最多也只給這麼多） */
+export const FLOW_MAX_ITEMS = 64;
+/** 最多同時畫幾段（一段＝一個合成圖層；量大的先畫，電腦之間的一條算兩段） */
+export const FLOW_MAX_LEGS = 12;
+/** 一條線道沒有量了之後再留這麼久才收掉（一陣一陣的傳輸看起來是連續的，不會每秒開開關關） */
+export const FLOW_LINGER_MS = 1300;
+/** 光束帶的圖樣多遠重複一次（px）：帶子走完這麼遠剛好接回原樣 */
+export const FLOW_PERIOD = 720;
+/** 倍速 1 時帶子每秒走多少 px */
+export const FLOW_BASE_SPEED = 600;
+/** 倍速 1 時帶子走一圈（一個 FLOW_PERIOD）多久（毫秒） */
+export const FLOW_LOOP_MS = FLOW_PERIOD / FLOW_BASE_SPEED * 1000;
+/** 一個週期裡的光束 [頭的位置, 長度]（px；往上走的帶子頭在上、拖尾往下，往下走的整個上下顛倒）。密度 d 畫前 d 發；頭離週期的邊緣留一點（光點不被切掉） */
+export const FLOW_BEAMS = [[8, 46], [398, 52], [158, 34], [528, 30]];
+/** 光束的寬度與頭部光點的直徑（px；monitor.css 的 .mon-strip 寬度要和光點一樣） */
+export const FLOW_BEAM_WIDTH = 3;
+export const FLOW_GLOW = 9;
+/** 抵達時那張卡片閃一下的長度（一圈的比例） */
+export const FLOW_HIT_SPAN = 0.34;
+/** 轉送的種類（其他值當成 media） */
+export const FLOW_KINDS = ['media', 'desk', 'exec'];
+
+const rateOf = (v) => { const n = nonNeg(v); return n === null ? 0 : Math.min(n, 1e12); };
+
+/**
+ * 整理宿主送的 flows：{ links: [{ id, up, down }], peers: [{ from, to, rate, kind }] }；形狀不對的項目丟掉、同一台（同一對）只留第一筆；
+ * 沒有任何一筆回 null
+ */
+export function normalizeFlows(v) {
+  if (!isObj(v)) return null;
+  const links = [], peers = [];
+  const seen = new Set();
+  for (const l of Array.isArray(v.links) ? v.links : []) {
+    if (links.length >= FLOW_MAX_ITEMS) break;
+    const id = isObj(l) ? str(l.id) : null;
+    if (!id || seen.has(id)) continue;
+    const up = rateOf(l.up), down = rateOf(l.down);
+    if (!up && !down) continue;
+    seen.add(id);
+    links.push({ id, up, down });
+  }
+  const pairs = new Set();
+  for (const p of Array.isArray(v.peers) ? v.peers : []) {
+    if (peers.length >= FLOW_MAX_ITEMS) break;
+    const from = isObj(p) ? str(p.from) : null, to = isObj(p) ? str(p.to) : null;
+    const rate = isObj(p) ? rateOf(p.rate) : 0;
+    if (!from || !to || from === to || !rate) continue;
+    const kind = FLOW_KINDS.includes(p.kind) ? p.kind : 'media';
+    const key = from + '>' + to + '>' + kind;
+    if (pairs.has(key)) continue;
+    pairs.add(key);
+    peers.push({ from, to, rate, kind });
+  }
+  return links.length || peers.length ? { links, peers } : null;
+}
+
+/** 流量（位元組／秒）→ 0～1 的強度（對數：FLOW_MIN_RATE 是 0、FLOW_MAX_RATE 以上是 1）；不到 FLOW_MIN_RATE 回 -1（不畫） */
+export function flowLevel(rate) {
+  const v = nonNeg(rate);
+  if (v === null || v < FLOW_MIN_RATE) return -1;
+  const t = Math.log(v / FLOW_MIN_RATE) / Math.log(FLOW_MAX_RATE / FLOW_MIN_RATE);
+  return Math.round(Math.min(1, Math.max(0, t)) * 1000) / 1000;
+}
+
+const unit = (v) => Math.min(1, Math.max(0, num(v) ?? 0));
+
+/**
+ * 帶子上畫幾發（1～FLOW_BEAMS.length）：強度每過 0.25 左右多一發；prev 是目前的密度——強度在交界附近來回時不跟著跳（差 0.03 以上才換）
+ */
+export function flowDensity(level, prev = 0) {
+  const t = unit(level), max = FLOW_BEAMS.length;
+  const raw = Math.min(max, 1 + Math.floor(t * max * 0.96));
+  const cur = Number.isInteger(prev) && prev >= 1 && prev <= max ? prev : 0;
+  if (!cur || raw === cur) return raw;
+  // 交界是 cur 與相鄰密度之間的那個強度：離交界不到 0.03 就維持原樣
+  const edge = Math.min(raw, cur) / (max * 0.96);
+  return Math.abs(raw - cur) === 1 && Math.abs(t - edge) < 0.03 ? cur : raw;
+}
+
+const byDensity = (list, density) => list[Math.min(list.length, Math.max(1, density | 0)) - 1];
+
+/** 帶子的不透明度：光束越密越亮 */
+export const flowBrightness = (density) => byDensity([0.74, 0.84, 0.93, 1], density);
+
+/** 抵達時那張卡片的閃光最亮多少（不透明度） */
+export const flowHitPeak = (density) => byDensity([0.5, 0.62, 0.74, 0.86], density);
+
+/** 帶子每秒走多少 px：剛過門檻 420、最大 1300（要看起來快：三百 px 的線道最慢也不到一秒走完） */
+export const flowSpeed = (level) => Math.round(420 + 880 * unit(level));
+
+/** 帶子的倍速（Web Animations 的 playbackRate；1＝FLOW_BASE_SPEED） */
+export const flowPlayback = (level) => Math.round(flowSpeed(level) / FLOW_BASE_SPEED * 1000) / 1000;
+
+/** 每秒有幾發光束抵達（說明與測試用）：密度 × 速度 ÷ 週期 */
+export const flowShotsPerSec = (level, density = flowDensity(level)) => density * flowSpeed(level) / FLOW_PERIOD;
+
+/**
+ * 要畫的線道。keyOf(deviceId) → 那台卡片的鍵（沒有卡片、離線回 null）；hubKey 是 Hub 卡片的鍵（沒有 Hub 卡片回空陣列）。
+ * - 電腦之間（peers）：{ tone: 'peer', legs: [[來源, hub], [hub, 目的]] }；只有一端有卡片時只畫有卡片的那一段。同一對不同種類的合成一條。
+ * - 電腦↔Hub：link 的量扣掉經過它的 peers 之後剩下的才算（上行 tone 'tx'、下行 'rx'），各一段。
+ * 每條 { id（穩定：同一條線道的帶子接著用）, tone, rate, level, legs: [[fromKey, toKey], …] }；依量由大到小，合計最多 FLOW_MAX_LEGS 段（之後的不畫）
+ */
+export function flowLanes(flows, keyOf, hubKey = 'hub') {
+  if (!flows || typeof keyOf !== 'function' || !hubKey) return [];
+  const lanes = [];
+  const viaUp = new Map(), viaDown = new Map(), merged = new Map();
+  for (const p of flows.peers) {
+    viaUp.set(p.from, (viaUp.get(p.from) || 0) + p.rate);
+    viaDown.set(p.to, (viaDown.get(p.to) || 0) + p.rate);
+    const key = p.from + '>' + p.to;
+    merged.set(key, { from: p.from, to: p.to, rate: (merged.get(key) ? merged.get(key).rate : 0) + p.rate });
+  }
+  for (const p of merged.values()) {
+    const level = flowLevel(p.rate);
+    if (level < 0) continue;
+    const a = keyOf(p.from), b = keyOf(p.to);
+    const legs = [];
+    if (a) legs.push([a, hubKey]);
+    if (b) legs.push([hubKey, b]);
+    if (legs.length) lanes.push({ id: 'peer:' + p.from + '>' + p.to, tone: 'peer', rate: p.rate, level, legs });
+  }
+  for (const l of flows.links) {
+    const key = keyOf(l.id);
+    if (!key) continue;
+    const up = l.up - (viaUp.get(l.id) || 0), down = l.down - (viaDown.get(l.id) || 0);
+    const upLevel = flowLevel(up), downLevel = flowLevel(down);
+    if (upLevel >= 0) lanes.push({ id: 'tx:' + l.id, tone: 'tx', rate: up, level: upLevel, legs: [[key, hubKey]] });
+    if (downLevel >= 0) lanes.push({ id: 'rx:' + l.id, tone: 'rx', rate: down, level: downLevel, legs: [[hubKey, key]] });
+  }
+  lanes.sort((x, y) => y.rate - x.rate || (x.id < y.id ? -1 : 1));
+  let legs = 0;
+  return lanes.filter((l) => (legs += l.legs.length) <= FLOW_MAX_LEGS);
+}
+
+const frac = (v) => ((v % 1) + 1) % 1;
+const beamsOf = (density) => FLOW_BEAMS.slice(0, Math.min(FLOW_BEAMS.length, Math.max(1, density | 0)));
+
+/**
+ * 一條線道（從 y0 到 y1，軌上的座標 px）的範圍：up＝往上走；top、height 是裁切框（兩個接點之間）；帶子比裁切框長一個週期
+ * （stripTop、stripHeight：往上走的從裁切框的上緣排起、往下走的往上多出一個週期），一圈走 shift px（往上是負的）。兩點幾乎重疊回 null
+ */
+export function flowLaneBox(y0, y1) {
+  const a = num(y0), b = num(y1);
+  if (a === null || b === null || Math.abs(a - b) < 8) return null;
+  const up = b < a, height = Math.round(Math.abs(a - b));
+  return { up, top: Math.round(Math.min(a, b)), height, stripTop: up ? 0 : -FLOW_PERIOD, stripHeight: height + FLOW_PERIOD, shift: up ? -FLOW_PERIOD : FLOW_PERIOD };
+}
+
+/**
+ * 帶子的圖樣（CSS 的背景；顏色用變數 --c〔主色〕與 --head〔頭〕）：每發是一條頭亮、拖尾漸漸透明的細線，頭上一個光點；整張每隔 FLOW_PERIOD 重複。
+ * 回 { image, size, position }
+ */
+export function flowStripStyle(up, density) {
+  const P = FLOW_PERIOD, half = FLOW_GLOW / 2, pad = (FLOW_GLOW - FLOW_BEAM_WIDTH) / 2;
+  const bars = beamsOf(density).map(([o, len]) => (up ? [o, o + len] : [P - o - len, P - o])).sort((x, y) => x[0] - y[0]);
+  const stops = ['transparent 0'], glows = [];
+  for (const [a, b] of bars) {
+    if (up) stops.push(`transparent ${a}px`, `var(--head) ${a}px`, `var(--head) ${a + 3}px`, `var(--c) ${a + 3}px`, `transparent ${b}px`);
+    else stops.push(`transparent ${a}px`, `var(--c) ${b - 3}px`, `var(--head) ${b - 3}px`, `var(--head) ${b}px`, `transparent ${b}px`);
+    glows.push(`radial-gradient(circle at ${half}px ${up ? a + 1.5 : b - 1.5}px, var(--c) 0, transparent ${half}px)`);
+  }
+  stops.push(`transparent ${P}px`);
+  return {
+    image: glows.concat(`linear-gradient(to bottom, ${stops.join(', ')})`).join(', '),
+    size: glows.map(() => `${FLOW_GLOW}px ${P}px`).concat(`${FLOW_BEAM_WIDTH}px ${P}px`).join(', '),
+    position: glows.map(() => '0 0').concat(`${pad}px 0`).join(', '),
+  };
+}
+
+/**
+ * 光束的頭抵達終點的時刻（一圈裡的比例 0～1，由小到大）：往上走的終點是裁切框的上緣、往下走的是下緣（所以和線道的長度 length 有關）。
+ * 帶子從圖樣的原點排起（flowLaneBox 的 stripTop），走到比例 f 時位移 f × shift
+ */
+export function flowArrivals(up, length, density) {
+  const P = FLOW_PERIOD, len = Math.max(0, num(length) ?? 0);
+  return beamsOf(density).map(([o]) => Math.round(frac(up ? o / P : (len - (P - o)) / P) * 10000) / 10000).sort((x, y) => x - y);
+}
+
+/**
+ * 抵達時閃一下的曲線：[{ offset, v }]（offset 由小到大、頭尾是 0 與 1；v 是 0～1）——抵達的那一刻是 1，之後在 span（一圈的比例）內直線降到 0，
+ * 兩發靠得近時接著上一發還沒暗完的地方再亮起來。頭尾的值一樣（循環播放接得起來）
+ */
+export function flowPulse(arrivals, span = FLOW_HIT_SPAN) {
+  const w = Math.min(0.9, Math.max(0.02, num(span) ?? FLOW_HIT_SPAN));
+  const at = Array.from(new Set((Array.isArray(arrivals) ? arrivals : []).map((x) => frac(num(x) ?? 0)))).sort((x, y) => x - y);
+  if (!at.length) return [{ offset: 0, v: 0 }, { offset: 1, v: 0 }];
+  const value = (t) => {
+    let best = 0;
+    for (const x of at) { const d = frac(t - x); if (d < w) best = Math.max(best, 1 - d / w); }
+    return Math.round(best * 1000) / 1000;
+  };
+  const eps = 0.002;
+  const points = new Set([0]);
+  for (const x of at) { points.add(x); points.add(frac(x + w)); points.add(frac(x - eps)); }
+  const out = Array.from(points).sort((x, y) => x - y).map((t) => ({ offset: Math.round(t * 10000) / 10000, v: value(t) }));
+  out.push({ offset: 1, v: out[0].v });
+  return out;
+}
+
+/** 同一條線道每次都從帶子的同一個地方開始（0～1；各條線道不一樣，才不會齊步走） */
+export function flowPhase(id) {
+  let hash = 0;
+  for (const ch of String(id)) hash = (hash * 31 + ch.codePointAt(0)) % 9973;
+  return hash / 9973;
+}
+
+/**
+ * 這一段（軌上第 i 張到第 j 張卡片之間）有沒有哪一段在面板裡看得到：seen[k]＝第 k 張卡片看不看得到（false 才算看不到，還沒量到的當成看得到）。
+ * 兩端與中間的卡片都捲出面板了才不發
+ */
+export function flowSegmentSeen(seen, i, j) {
+  if (!Array.isArray(seen)) return true;
+  const lo = Math.min(i, j), hi = Math.max(i, j);
+  if (!(lo >= 0) || hi >= seen.length) return false;
+  for (let k = lo; k <= hi; k++) if (seen[k] !== false) return true;
+  return false;
+}

@@ -24,7 +24,7 @@ internal sealed partial class SyncCoordinator
     {
         if (disposed || gen != Volatile.Read(ref generation))
             return;
-        hub.OnRemoteStats(update.Devices, update.Hub);
+        hub.OnRemoteStats(update.Devices, update.Hub, update.Flows);
     });
 
     private void OnStatsRtt(int gen, int? rttMs) => host.BeginInvoke(() =>

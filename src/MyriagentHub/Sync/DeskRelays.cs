@@ -22,7 +22,8 @@ namespace MyriagentHub.Sync;
 /// 看的一方的封包直接交給它、它的封包經 <see cref="FromLocal"/> 照同樣的路送給看的一方
 /// </para>
 /// </summary>
-internal sealed class DeskRelays(ConnectionRegistry registry, IDeviceMessageSender sender, IDeskBrowserSender gateway, TimeProvider time, ILogger<DeskRelays> log)
+internal sealed class DeskRelays(ConnectionRegistry registry, IDeviceMessageSender sender, IDeskBrowserSender gateway, TimeProvider time, ILogger<DeskRelays> log,
+    PeerFlowMeter? peerFlows = null)
 {
     public const string BrowserMessageType = "desk";
 
@@ -175,6 +176,10 @@ internal sealed class DeskRelays(ConnectionRegistry registry, IDeviceMessageSend
             log.LogWarning("電腦 {DeviceId} 送來不合格的遠端桌面封包（{Problem}）：略過", connection.DeviceId, problem);
             return new DeskUpResult(true);
         }
+
+        // 看的一方也是電腦時記成電腦之間的轉送（電腦狀態面板的資料流；看的是瀏覽器、被看的是伺服器那台的不記）
+        if (peerFlows is not null && entry.OriginDeviceId is { } viewer && entry.Local is null)
+            peerFlows.Add(fromTarget ? entry.TargetDeviceId : viewer, fromTarget ? viewer : entry.TargetDeviceId, DeviceFlowRules.KindDesk, PeerFlowMeter.EstimateBytes(packet.Body) + 64);
 
         return fromTarget
             ? new DeskUpResult(await ToViewerAsync(entry, packet, now, cancellationToken))

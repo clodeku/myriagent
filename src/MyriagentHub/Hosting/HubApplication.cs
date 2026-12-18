@@ -161,7 +161,7 @@ internal static class HubApplication
     /// <summary>
     /// 中介程式順序：閒置修剪的活動（最外層：每個請求都算，健康檢查與 /hubs 除外）→ 安全標頭（連 500 也帶）→ 5xx 計數與例外 → 瀏覽器介面 /app/（嵌入的桌面網頁）→
     /// 靜態檔（不認證、不查資料庫）→ WebSocket 功能與瀏覽器 hub 的壓縮 → 路由 → Origin／CSRF（拒絕時不做任何認證）→ 登入端點拿掉舊工作階段 cookie（登入一定換新 key）→ 認證 →
-    /// 速率限制（已認證的不受 IP 限制，所以在認證之後）→ 授權 → 端點。
+    /// 速率限制（已認證的不受 IP 限制，所以在認證之後）→ 授權 → 資料流的連線歸屬 → 端點。
     /// </summary>
     private static void UseHubPipeline(this WebApplication app, string publicOrigin)
     {
@@ -184,6 +184,8 @@ internal static class HubApplication
         app.UseAuthentication();
         app.UseRateLimiter();
         app.UseAuthorization();
+        // 授權之後才知道請求是哪一台電腦的（裝置的認證方案由授權政策指定）：把它所在的連線記成那一台的（資料流的計數）
+        app.UseMiddleware<LinkOwnerMiddleware>();
     }
 
     /// <summary>
@@ -208,17 +210,32 @@ internal static class HubApplication
             var alpn = services.GetRequiredService<TlsAlpnChallengeStore>();
             var holder = services.GetRequiredService<CertificateHolder>();
             var metrics = services.GetRequiredService<OpsMetrics>();
+            // 每條連線在 TLS 之下計數（電腦狀態面板的資料流，Realtime/LinkTraffic.cs）：只包一層計數的管線、內容原樣經過；
+            // 是哪一台電腦的連線要到認證之後才知道（LinkOwnerMiddleware 經連線層的功能記上）
+            var traffic = services.GetService<LinkTraffic>();
             void Configure(ListenOptions listen)
             {
                 listen.Use(next => async connection =>
                 {
                     metrics.ConnectionOpened();
+                    var counter = traffic?.Open();
+                    var transport = connection.Transport;
+                    if (counter is not null)
+                    {
+                        connection.Transport = LinkTraffic.Wrap(transport, counter);
+                        connection.Features.Set<ILinkCounterFeature>(new LinkCounterFeature(counter));
+                    }
                     try
                     {
                         await next(connection);
                     }
                     finally
                     {
+                        if (counter is not null)
+                        {
+                            connection.Transport = transport;
+                            traffic!.Close(counter);
+                        }
                         metrics.ConnectionClosed();
                     }
                 });

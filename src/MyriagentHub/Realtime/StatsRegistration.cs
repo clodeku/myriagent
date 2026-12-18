@@ -16,6 +16,9 @@ internal static class StatsRegistration
             BrowserWatching = sp.GetService<BrowserConnections>() is { } browsers ? browsers.AnyMonitoring : static () => false,
         });
         services.AddSingleton<HubStatsSampler>();
+        // 資料流（2026-12-18）：每台電腦的連線實際傳了多少（Kestrel 的連線層計數）、經伺服器轉送的電腦之間的傳輸（各轉送元件回報）
+        services.AddSingleton<LinkTraffic>();
+        services.AddSingleton<PeerFlowMeter>();
         services.AddSingleton<DeviceStatsFanout>();
         services.AddHostedService(sp => sp.GetRequiredService<DeviceStatsFanout>());
         services.AddDeviceHubFeature(DeviceFeatureRules.Stat1);

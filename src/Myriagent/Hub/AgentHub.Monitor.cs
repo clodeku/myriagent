@@ -13,10 +13,16 @@ internal sealed partial class AgentHub
 {
     private const long StatsPostIntervalMs = DeviceStatsRules.FanoutIntervalMs;
 
+    /// <summary>伺服器送來的資料流多久沒更新就不再交給網頁</summary>
+    private const long FlowStaleMs = 4_000;
+
     private ISystemMonitor? systemMonitor;
     private readonly HashSet<string> monitorViews = new(StringComparer.Ordinal);
     private IReadOnlyList<DeviceStatsEntry> remoteStats = [];
     private HubStatsEntry? remoteHub;
+
+    /// <summary>伺服器量到的這一刻的資料流（電腦和伺服器之間、電腦之間；沒有傳輸、舊版伺服器、沒連線是 null）</summary>
+    private FlowStats? remoteFlows;
 
     /// <summary>收到 <see cref="remoteStats"/> 的時間（Stopwatch 時間戳；算每筆送出時已經多舊）</summary>
     private long remoteStatsAt;
@@ -40,11 +46,12 @@ internal sealed partial class AgentHub
     /// <summary>有沒有視窗開著電腦狀態面板</summary>
     internal bool MonitorWatched => monitorViews.Count > 0;
 
-    /// <summary>同步送來的其他電腦與 MyriagentHub 主機的狀態（整份取代；連線斷了是空的、主機是 null）</summary>
-    internal void OnRemoteStats(IReadOnlyList<DeviceStatsEntry> entries, HubStatsEntry? hub)
+    /// <summary>同步送來的其他電腦與 MyriagentHub 主機的狀態（整份取代；連線斷了是空的、主機是 null）；<paramref name="flows"/> 是這一刻的資料流</summary>
+    internal void OnRemoteStats(IReadOnlyList<DeviceStatsEntry> entries, HubStatsEntry? hub, FlowStats? flows = null)
     {
         remoteStats = entries ?? [];
         remoteHub = hub;
+        remoteFlows = flows;
         remoteStatsAt = Stopwatch.GetTimestamp();
         ScheduleStatsPost();
     }
@@ -129,6 +136,8 @@ internal sealed partial class AgentHub
             devices.Add(DeviceStatsRules.WebView(entry.DeviceId, self: false, name: null, entry.Seq, ageMs, entry.Stats));
         }
         var hub = remoteHub is { } h && h.AgeMs + elapsed <= DeviceStatsRules.StaleAfterMs ? DeviceStatsRules.HubWebView(h, h.AgeMs + elapsed) : null;
-        return new JObject { ["type"] = "deviceStats", ["devices"] = devices, ["hub"] = hub };
+        // 資料流是那一刻的量：伺服器有傳輸時每秒送一份，隔了 FlowStaleMs 沒有新的就不再畫（連線卡住時不讓光束一直打）
+        var flows = remoteFlows is not null && elapsed <= FlowStaleMs ? DeviceFlowRules.WebView(remoteFlows) : JValue.CreateNull();
+        return new JObject { ["type"] = "deviceStats", ["devices"] = devices, ["hub"] = hub, ["flows"] = flows };
     }
 }

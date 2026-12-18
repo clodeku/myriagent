@@ -59,6 +59,38 @@
 .mon-close .ic { width: 14px; height: 14px; }
 
 .mon-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+/* ───── 資料流（monitorflow.js 的脈衝光束）：清單左邊的溝槽裡一條軌，每張在線的卡片一個接點；有傳輸時一發一發的光束沿著軌飛。
+   一條線道＝兩個接點之間的裁切框（.mon-lane）裡一條畫了幾發光束的帶子（.mon-strip），帶子以只動 transform 的無限循環往前走（合成器在跑）；
+   抵達的閃光是蓋在目的卡片上的 .mon-hitbox，只動 opacity、和帶子同一個時間。沒有傳輸、不能播時這些元素都不在。
+   面板因此寬 14px（已配對才有溝槽）。顏色：電腦→Hub 用上傳的粉紅、Hub→電腦用下載的藍、電腦之間用琥珀 ───── */
+.mon.mon-flow { --mon-w: 226px; }
+.mon-flow .mon-list { position: relative; padding-left: 20px; }
+.mon-flows { position: absolute; left: 0; top: 0; width: 20px; height: 0; pointer-events: none; }
+.mon-rail { position: absolute; left: 9px; top: 0; width: 1px; height: 0; background: var(--hud-line); }
+.mon-port { --c: var(--mon-ok); position: absolute; left: 9px; top: 0; width: 10px; height: 1px; background: var(--hud-line); }
+.mon-port[data-hub] { --c: var(--tone-edit); }
+/* 接點的燈：亮暗的光暈一樣大（暗著時是透明的）——每秒可能切換，光暈改變繪製範圍的話整頁要重新分配合成圖層 */
+.mon-port::before {
+  content: ""; position: absolute; left: -2px; top: -2px; width: 5px; height: 5px; border-radius: 1px; background: var(--bg-app);
+  box-shadow: inset 0 0 0 1px var(--border-3), 0 0 6px transparent;
+}
+.mon-port.on::before { background: var(--c); box-shadow: inset 0 0 0 1px var(--c), 0 0 6px color-mix(in srgb, var(--c) var(--fx-glow), transparent); }
+:is(.mon-lane, .mon-hitbox)[data-tone="tx"] { --c: var(--mon-tx); }
+:is(.mon-lane, .mon-hitbox)[data-tone="rx"] { --c: var(--mon-rx); }
+:is(.mon-lane, .mon-hitbox)[data-tone="peer"] { --c: var(--amber); }
+/* 線道：左右各比光束寬 3px（頭部的光點）；帶子的背景（幾發光束：頭是亮的、拖尾漸漸透明）、位置與長度由 monitorflow.js 給，寬度要和 monitorrules.FLOW_GLOW 一樣。
+   裁切框自己 visibility: hidden（帶子設回 visible，裁切照樣有效）：看得到的框各有一份點擊測試的資料，疊在別條線道的帶子上會多佔一個合成圖層 */
+.mon-lane { --head: #fff; position: absolute; left: 5px; top: 0; width: 9px; height: 0; overflow: clip; visibility: hidden; }
+:root[data-theme="light"] .mon-lane { --head: var(--c); }
+.mon-strip { position: absolute; left: 0; top: 0; width: 9px; height: 0; background-repeat: repeat-y; visibility: visible; }
+/* 抵達：卡片的外框與左緣（::before）、接點外面的方框（::after，上緣對齊 monitorflow.js 的 PORT_DY）一起閃；平常是 opacity 0 */
+.mon-hitbox { position: absolute; left: 0; top: 0; width: calc(20px + var(--card-w, 0px)); height: 0; opacity: 0; }
+.mon-hitbox::before { content: ""; position: absolute; left: 20px; right: 0; top: 0; bottom: 0; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--c), inset 14px 0 16px -9px var(--c); }
+.mon-hitbox::after {
+  content: ""; position: absolute; left: 5px; top: 10px; width: 9px; height: 9px; box-sizing: border-box; border: 1px solid var(--c); border-radius: 2px;
+  box-shadow: 0 0 5px color-mix(in srgb, var(--c) var(--fx-glow), transparent);
+}
+
 .mon-foot { flex: none; padding: 6px 10px 7px; font-size: 9px; line-height: 1.5; color: var(--text-2); border-top: 1px solid var(--border); }
 
 /* ───── 每台電腦一張卡片：點狀網格的底、四角的 HUD 角框（同 fx.css 的作法） ───── */

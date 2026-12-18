@@ -82,12 +82,27 @@ mq.addEventListener('change', () => { if (current === 'system') applyTheme(); })
 // 四窗格兩個執行中時主執行緒約少一半）。只認明確的 blur／focus 與頁面上的點按、按鍵，不在載入時以 document.hasFocus() 猜——
 // WebView2 剛建好時可能還沒拿到焦點，你正在看卻停下來
 function setWindowActive(active) {
+  const was = document.documentElement.dataset.window === 'inactive';
   if (active) {
     if (document.documentElement.dataset.window) delete document.documentElement.dataset.window;
   } else if (document.documentElement.dataset.window !== 'inactive') {
     document.documentElement.dataset.window = 'inactive';
   }
   notePresence();
+  if (was === !active) return;
+  for (const fn of windowListeners) {
+    try { fn(active); } catch (e) { console.error(e); }
+  }
+}
+
+const windowListeners = new Set();
+
+/**
+ * 視窗有沒有焦點（data-window）變了時呼叫 fn(active)：以 Web Animations 播持續動畫的模組靠它在沒有焦點時停下、回來時接著播
+ * （fx.css 的 inactive 區段只管得到 CSS 動畫）
+ */
+export function onWindowActiveChange(fn) {
+  windowListeners.add(fn);
 }
 
 // 喚醒掃描（第十二批，2026-12-03）：離開（視窗沒有焦點，或頁面看不到——鎖定、螢幕關閉、切到別的分頁）夠久再回來的那一下，

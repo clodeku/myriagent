@@ -92,6 +92,28 @@ public sealed class StatsEngineTests
     }
 
     [Fact]
+    public async Task StatsUpdate的資料流_合格的照交_不合格只丟掉資料流_其餘照收()
+    {
+        await using var h = new EngineHarness();
+        var port = UseStatsPort(h, serverStat: true);
+        await h.StartAsync();
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.StatsPublishes.Count == 1, "交握完成就送");
+
+        var other = SyncIds.NewDeviceId();
+        var flows = new FlowStats([new LinkFlow(other, 5_000, 0)], [new PeerFlow(other, SyncIds.NewDeviceId(), 80_000, DeviceFlowRules.KindDesk)]);
+        h.Server.Current!.Events.OnStatsUpdate(new StatsUpdate([new DeviceStatsEntry(other, 3, 400, Sample)], null, flows));
+        await CommandEngineTests.WaitUntilAsync(() => port.Updates.Count == 1, "交出");
+        port.Updates.Last().Flows.Should().BeEquivalentTo(flows);
+
+        // 兩則都不合格：每一則都照收其餘的，只有資料流丟掉
+        h.Server.Current!.Events.OnStatsUpdate(new StatsUpdate([new DeviceStatsEntry(other, 4, 400, Sample)], null, new FlowStats([new LinkFlow("d_bad", 5_000, 0)], [])));
+        h.Server.Current!.Events.OnStatsUpdate(new StatsUpdate([new DeviceStatsEntry(other, 5, 400, Sample)], null, new FlowStats([], [new PeerFlow(other, other, 1, "x")])));
+        await CommandEngineTests.WaitUntilAsync(() => port.Updates.Count == 3, "資料流不合格的也交出");
+        port.Updates.Skip(1).Select(u => u.Devices.Single().Seq).Should().Equal(4, 5);
+        port.Updates.Skip(1).Should().OnlyContain(u => u.Flows == null);
+    }
+
+    [Fact]
     public async Task 伺服器沒有stat1_不送()
     {
         await using var h = new EngineHarness();

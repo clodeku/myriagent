@@ -434,3 +434,241 @@ test('sparkPaths 的前導：視窗左緣外多畫一段（x 是負的），不�
   // 右緣（最新一點）的位置不變
   assert.equal(lead.line.split('L').pop(), plain.line.split('L').pop());
 });
+
+// ───── 資料流（2026-12-18：脈衝光束） ─────
+
+const flowsOf = (links, peers = []) => M.normalizeFlows({ links, peers });
+const keyOfAll = (id) => (id === 'd_SELF' ? 'self' : id);
+
+test('資料流：整理宿主送的 flows（形狀不對的丟掉、重複的只留第一筆、都沒有是 null）', () => {
+  assert.equal(M.normalizeFlows(null), null);
+  assert.equal(M.normalizeFlows([]), null);
+  assert.equal(M.normalizeFlows({ links: [], peers: [] }), null);
+  assert.equal(M.normalizeFlows({ links: [{ id: 'd_A', up: 0, down: 0 }] }), null, '兩個方向都是 0 的不算');
+  assert.deepEqual(M.normalizeFlows({ links: [{ id: 'd_A', up: 1000, down: 'x' }, { id: 'd_A', up: 5, down: 5 }, { id: '', up: 9 }, null, { id: 'd_B', up: -4, down: 7 }] }),
+    { links: [{ id: 'd_A', up: 1000, down: 0 }, { id: 'd_B', up: 0, down: 7 }], peers: [] });
+  assert.deepEqual(M.normalizeFlows({ peers: [{ from: 'd_A', to: 'd_B', rate: 800, kind: 'desk' }, { from: 'd_A', to: 'd_B', rate: 1, kind: 'desk' },
+    { from: 'd_A', to: 'd_A', rate: 9, kind: 'media' }, { from: 'd_A', to: 'd_B', rate: 0, kind: 'media' }, { from: 'd_B', to: 'd_A', rate: 5, kind: '<img>' }, 'x'] }),
+    { links: [], peers: [{ from: 'd_A', to: 'd_B', rate: 800, kind: 'desk' }, { from: 'd_B', to: 'd_A', rate: 5, kind: 'media' }] });
+  assert.deepEqual(M.normalizeFlows({ links: 'x', peers: { a: 1 } }), null);
+  // 各最多收 FLOW_MAX_ITEMS 筆
+  const big = M.normalizeFlows({ links: Array.from({ length: 200 }, (_, i) => ({ id: 'd_' + i, up: 1000 + i, down: 0 })),
+    peers: Array.from({ length: 200 }, (_, i) => ({ from: 'd_' + i, to: 'd_x', rate: 5000, kind: 'media' })) });
+  assert.ok(big.links.length === M.FLOW_MAX_ITEMS && big.peers.length === M.FLOW_MAX_ITEMS && big.links[63].id === 'd_63');
+});
+
+test('資料流：強度是對數刻度，門檻以下不畫', () => {
+  assert.equal(M.flowLevel(M.FLOW_MIN_RATE - 1), -1);
+  assert.equal(M.flowLevel(0), -1);
+  assert.equal(M.flowLevel(null), -1);
+  assert.equal(M.flowLevel(-5), -1);
+  assert.equal(M.flowLevel(M.FLOW_MIN_RATE), 0);
+  assert.equal(M.flowLevel(M.FLOW_MAX_RATE), 1);
+  assert.equal(M.flowLevel(M.FLOW_MAX_RATE * 50), 1);
+  const a = M.flowLevel(10 * KB), b = M.flowLevel(1 * MB), c = M.flowLevel(10 * MB);
+  assert.ok(a > 0.2 && a < b && b < c && c < 1, [a, b, c].join(' '));
+  // 剛過門檻約每兩秒 1 發、最大約每秒 7 發；量越大抵達得越頻繁
+  assert.ok(Math.abs(M.flowShotsPerSec(0) - 420 / 720) < 1e-9 && Math.abs(M.flowShotsPerSec(1) - 4 * 1300 / 720) < 1e-9 && M.flowShotsPerSec(5) === M.flowShotsPerSec(1));
+  for (let i = 1; i <= 100; i++) assert.ok(M.flowShotsPerSec(i / 100) >= M.flowShotsPerSec((i - 1) / 100), String(i));
+});
+
+test('資料流：線道——電腦↔Hub 的量扣掉經過它的轉送，電腦之間是來源→Hub→目的兩段', () => {
+  const flows = flowsOf([{ id: 'd_SELF', up: 50 * KB, down: 2 * MB + 3000 }, { id: 'd_LAB', up: 2 * MB + 100, down: 900 }, { id: 'd_GONE', up: 9 * MB, down: 0 }],
+    [{ from: 'd_LAB', to: 'd_SELF', rate: 2 * MB, kind: 'media' }]);
+  const keyOf = (id) => (id === 'd_GONE' ? null : keyOfAll(id));
+  const lanes = M.flowLanes(flows, keyOf);
+  assert.deepEqual(lanes.map((l) => [l.id, l.tone, l.rate, l.legs]), [
+    ['peer:d_LAB>d_SELF', 'peer', 2 * MB, [['d_LAB', 'hub'], ['hub', 'self']]],
+    ['tx:d_SELF', 'tx', 50 * KB, [['self', 'hub']]],
+    ['rx:d_SELF', 'rx', 3000, [['hub', 'self']]],
+    ['rx:d_LAB', 'rx', 900, [['hub', 'd_LAB']]],
+  ], 'LAB 上行扣掉轉送剩 100 B/s（不到門檻）不畫；沒有卡片的那台不畫；依量排序');
+  assert.ok(lanes.every((l) => l.level >= 0 && l.level <= 1));
+  // 同一對不同種類的轉送合成一條；只有一端有卡片時只畫那一段；量不到門檻的不畫
+  const two = M.flowLanes(flowsOf([], [{ from: 'd_A', to: 'd_B', rate: 400, kind: 'media' }, { from: 'd_A', to: 'd_B', rate: 400, kind: 'desk' },
+    { from: 'd_A', to: 'd_GONE', rate: 5000, kind: 'exec' }, { from: 'd_C', to: 'd_A', rate: 100, kind: 'exec' }]), keyOf);
+  assert.deepEqual(two.map((l) => [l.id, l.rate, l.legs]), [['peer:d_A>d_GONE', 5000, [['d_A', 'hub']]], ['peer:d_A>d_B', 800, [['d_A', 'hub'], ['hub', 'd_B']]]]);
+  assert.deepEqual(M.flowLanes(null, keyOf), []);
+  // 很多台同時在傳：量大的先畫，合計最多 FLOW_MAX_LEGS 段（電腦之間的一條算兩段；放不下的那條與之後的都不畫）
+  const crowd = M.flowLanes(flowsOf(Array.from({ length: 30 }, (_, i) => ({ id: 'd_' + i, up: (i + 1) * 10 * KB, down: 0 })), [{ from: 'd_A', to: 'd_B', rate: 150 * KB, kind: 'desk' }]), keyOf);
+  assert.equal(crowd.reduce((n, l) => n + l.legs.length, 0), M.FLOW_MAX_LEGS);
+  assert.deepEqual(crowd.slice(0, 17).map((l) => l.id), ['tx:d_29', 'tx:d_28', 'tx:d_27', 'tx:d_26', 'tx:d_25', 'tx:d_24', 'tx:d_23', 'tx:d_22', 'tx:d_21', 'tx:d_20', 'tx:d_19', 'tx:d_18'].slice(0, crowd.length));
+  const odd = M.flowLanes(flowsOf(Array.from({ length: 11 }, (_, i) => ({ id: 'd_' + i, up: 0, down: (i + 2) * MB })), [{ from: 'd_A', to: 'd_B', rate: 1 * MB, kind: 'desk' }, { from: 'd_C', to: 'd_D', rate: 900 * KB, kind: 'desk' }]), keyOf);
+  assert.deepEqual(odd.map((l) => l.legs.length), [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], '第 12、13 段是一條兩段的：放不下就整條不畫，後面的也不畫');
+  assert.deepEqual(M.flowLanes(flows, keyOf, null), [], '沒有 Hub 的卡片：不畫');
+  assert.deepEqual(M.flowLanes(flows, null), []);
+});
+
+test('資料流：量越大帶子走得越快、光束越密；密度在交界附近不來回跳', () => {
+  assert.equal(M.FLOW_LOOP_MS, 1200);
+  assert.equal(M.flowSpeed(0), 420);
+  assert.equal(M.flowSpeed(1), 1300);
+  assert.equal(M.flowSpeed(-3), 420);
+  assert.equal(M.flowSpeed(9), 1300);
+  assert.equal(M.flowPlayback(0), 0.7);
+  assert.equal(M.flowPlayback(1), 2.167);
+  assert.equal(M.flowPlayback(0.5), Math.round((420 + 440) / 600 * 1000) / 1000);
+  assert.deepEqual([0, 0.25, 0.27, 0.5, 0.53, 0.77, 0.8, 1, 7].map((v) => M.flowDensity(v)), [1, 1, 2, 2, 3, 3, 4, 4, 4]);
+  assert.equal(M.flowDensity(null), 1);
+  // 交界（約 0.26）附近：差不到 0.03 維持原樣，過了才換；一次差兩級的直接換
+  assert.equal(M.flowDensity(0.27, 1), 1);
+  assert.equal(M.flowDensity(0.3, 1), 2);
+  assert.equal(M.flowDensity(0.25, 2), 2);
+  assert.equal(M.flowDensity(0.22, 2), 1);
+  assert.equal(M.flowDensity(0.6, 1), 3);
+  assert.equal(M.flowDensity(0.27, 9), 2, '不認得的目前值當成沒有');
+  for (let d = 2; d <= M.FLOW_BEAMS.length; d++) {
+    assert.ok(M.flowBrightness(d) > M.flowBrightness(d - 1) && M.flowHitPeak(d) > M.flowHitPeak(d - 1));
+  }
+  assert.ok(M.flowBrightness(1) > 0.5 && M.flowBrightness(4) === 1 && M.flowHitPeak(4) < 1 && M.flowBrightness(0) === M.flowBrightness(1) && M.flowHitPeak(9) === M.flowHitPeak(4));
+});
+
+test('資料流：線道的範圍——裁切框在兩個接點之間，帶子多一個週期、往前走一個週期', () => {
+  const P = M.FLOW_PERIOD;
+  // 往上（電腦→Hub）
+  assert.deepEqual(M.flowLaneBox(400, 20), { up: true, top: 20, height: 380, stripTop: 0, stripHeight: 380 + P, shift: -P });
+  // 往下（Hub→電腦）：帶子往上多出一個週期、往下走
+  assert.deepEqual(M.flowLaneBox(20, 400), { up: false, top: 20, height: 380, stripTop: -P, stripHeight: 380 + P, shift: P });
+  assert.equal(M.flowLaneBox(20, 24), null);
+  assert.equal(M.flowLaneBox(null, 20), null);
+  assert.equal(M.flowLaneBox(20, NaN), null);
+});
+
+/** 帶子走到一圈的比例 f 時，第 o 發的頭在裁切框裡的位置（照 flowLaneBox 的擺法自己算一次；每個週期一個） */
+const headsAt = (up, o, f, length) => {
+  const P = M.FLOW_PERIOD, out = [];
+  for (let k = -4; k <= 4; k++) {
+    // 帶子上的位置 s → 裁切框裡的位置 c = s + stripTop + f × shift
+    const s = (up ? o : P - o) + k * P;
+    out.push(s + (up ? 0 : -P) + f * (up ? -P : P));
+  }
+  return out;
+};
+
+test('資料流：帶子的圖樣——幾發光束、頭亮尾淡、每個週期重複，往下的上下顛倒', () => {
+  const P = M.FLOW_PERIOD;
+  for (const up of [true, false]) {
+    for (let d = 1; d <= M.FLOW_BEAMS.length; d++) {
+      const s = M.flowStripStyle(up, d);
+      const layers = s.image.split(/, (?=radial-gradient|linear-gradient)/);
+      assert.equal(layers.length, d + 1);
+      assert.equal(layers.filter((l) => l.startsWith('radial-gradient')).length, d);
+      assert.ok(layers[d].startsWith('linear-gradient(to bottom, transparent 0, '), layers[d]);
+      assert.equal(s.size.split(', ').length, d + 1);
+      assert.equal(s.position.split(', ').length, d + 1);
+      assert.ok(s.size.endsWith(M.FLOW_BEAM_WIDTH + 'px ' + P + 'px') && s.size.startsWith(M.FLOW_GLOW + 'px ' + P + 'px'));
+      assert.ok(s.position.endsWith((M.FLOW_GLOW - M.FLOW_BEAM_WIDTH) / 2 + 'px 0'));
+      // 色標的位置由小到大、都在一個週期裡
+      const at = [...layers[d].matchAll(/ (\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
+      assert.ok(at.length === d * 5 + 1 && at.every((v, i) => v >= 0 && v <= P && (i === 0 || v >= at[i - 1])), layers[d]);
+      assert.ok(!/[<>"']/.test(s.image + s.size + s.position));
+    }
+  }
+  // 往上：頭在上（位置 8）、拖尾往下到 54；往下：整個顛倒，頭在下（720 − 8）
+  assert.ok(M.flowStripStyle(true, 1).image.includes('transparent 8px, var(--head) 8px, var(--head) 11px, var(--c) 11px, transparent 54px, transparent 720px'));
+  assert.ok(M.flowStripStyle(false, 1).image.includes('transparent 666px, var(--c) 709px, var(--head) 709px, var(--head) 712px, transparent 712px, transparent 720px'));
+  assert.ok(M.flowStripStyle(true, 1).image.startsWith('radial-gradient(circle at 4.5px 9.5px, var(--c) 0, transparent 4.5px), '));
+  assert.ok(M.flowStripStyle(false, 1).image.startsWith('radial-gradient(circle at 4.5px 710.5px, var(--c) 0, transparent 4.5px), '));
+  // 光束之間不重疊（含接回下一個週期的地方），頭上的光點不被週期的邊切掉
+  const bars = M.FLOW_BEAMS.map(([o, len]) => [o, o + len]).sort((x, y) => x[0] - y[0]);
+  bars.forEach((b, i) => {
+    assert.ok(b[0] - M.FLOW_GLOW / 2 + 1.5 >= 0 && b[1] <= P - 8, JSON.stringify(b));
+    if (i) assert.ok(b[0] - bars[i - 1][1] >= 40, '兩發之間要有空隙：' + JSON.stringify(bars));
+  });
+  assert.equal(M.flowStripStyle(true, 0).image, M.flowStripStyle(true, 1).image);
+  assert.equal(M.flowStripStyle(true, 99).image, M.flowStripStyle(true, M.FLOW_BEAMS.length).image);
+});
+
+test('資料流：抵達的時刻——光束的頭到終點（往上是上緣、往下是下緣）的那一刻', () => {
+  for (const up of [true, false]) {
+    for (const length of [40, 133, 380, 720, 1999]) {
+      for (let d = 1; d <= M.FLOW_BEAMS.length; d++) {
+        const at = M.flowArrivals(up, length, d);
+        assert.equal(at.length, d);
+        assert.ok(at.every((v, i) => v >= 0 && v < 1 && (i === 0 || v >= at[i - 1])), JSON.stringify(at));
+        const goal = up ? 0 : length;
+        // 每一發在某個抵達的時刻剛好到終點；每個抵達的時刻都有一發到
+        for (const [o] of M.FLOW_BEAMS.slice(0, d)) {
+          assert.ok(at.some((f) => headsAt(up, o, f, length).some((c) => Math.abs(c - goal) < 0.2)), [up, length, d, o, at].join(' '));
+        }
+        for (const f of at) {
+          assert.ok(M.FLOW_BEAMS.slice(0, d).some(([o]) => headsAt(up, o, f, length).some((c) => Math.abs(c - goal) < 0.2)), [up, length, d, f].join(' '));
+        }
+      }
+    }
+  }
+  // 電腦之間的兩段同一個時間：上一段的光束到 Hub（上緣）的那一刻，下一段的同一發剛好從 Hub（上緣）出發
+  for (const [o] of M.FLOW_BEAMS) {
+    const f = M.flowArrivals(true, 300, M.FLOW_BEAMS.length).find((v) => headsAt(true, o, v, 300).some((c) => Math.abs(c) < 0.2));
+    assert.ok(headsAt(false, o, f, 500).some((c) => Math.abs(c) < 0.2), String(o));
+  }
+});
+
+test('資料流：抵達的閃光——到的那一刻最亮、之後直線變暗，頭尾接得起來', () => {
+  const lerp = (frames, t) => {
+    for (let i = 1; i < frames.length; i++) {
+      const a = frames[i - 1], b = frames[i];
+      if (t <= b.offset) return a.offset === b.offset ? b.v : a.v + (b.v - a.v) * (t - a.offset) / (b.offset - a.offset);
+    }
+    return frames[frames.length - 1].v;
+  };
+  const exact = (at, w, t) => Math.max(0, ...at.map((x) => { const d = (((t - x) % 1) + 1) % 1; return d < w ? 1 - d / w : 0; }));
+  assert.deepEqual(M.flowPulse([]), [{ offset: 0, v: 0 }, { offset: 1, v: 0 }]);
+  assert.deepEqual(M.flowPulse(null), [{ offset: 0, v: 0 }, { offset: 1, v: 0 }]);
+  for (const [at, w] of [[[0.25], 0.2], [[0.9], 0.3], [[0.1, 0.2], 0.3], [[0, 0.5], 0.34], [[0.0111, 0.2194, 0.5528, 0.7333], 0.34], [[0.98, 0.99], 0.5]]) {
+    const frames = M.flowPulse(at, w);
+    assert.ok(frames[0].offset === 0 && frames[frames.length - 1].offset === 1 && frames[0].v === frames[frames.length - 1].v, JSON.stringify(frames));
+    assert.ok(frames.every((f, i) => f.v >= 0 && f.v <= 1 && f.offset >= 0 && f.offset <= 1 && (i === 0 || f.offset >= frames[i - 1].offset)), JSON.stringify(frames));
+    for (const x of at) assert.equal(lerp(frames, x), 1, '抵達的那一刻最亮');
+    // 關鍵影格之間直線內插出來的就是原本的曲線（亮起來的那 0.002 圈除外）
+    for (let i = 0; i < 500; i++) {
+      const t = i / 500;
+      if (at.some((x) => { const d = (((x - t) % 1) + 1) % 1; return d > 0 && d < 0.004; })) continue;
+      assert.ok(Math.abs(lerp(frames, t) - exact(at, w, t)) < 0.02, [JSON.stringify(at), w, t, lerp(frames, t), exact(at, w, t)].join(' '));
+    }
+  }
+  // 預設的長度；太長、太短的收進範圍
+  assert.deepEqual(M.flowPulse([0.5]), M.flowPulse([0.5], M.FLOW_HIT_SPAN));
+  assert.deepEqual(M.flowPulse([0.5], 5), M.flowPulse([0.5], 0.9));
+  assert.deepEqual(M.flowPulse([0.5], 0), M.flowPulse([0.5], 0.02));
+});
+
+test('資料流：每條線道從帶子上固定的地方開始，各條不一樣', () => {
+  const a = M.flowPhase('tx:d_A'), b = M.flowPhase('rx:d_A'), c = M.flowPhase('peer:d_A>d_B');
+  assert.ok([a, b, c].every((v) => v >= 0 && v < 1));
+  assert.ok(a !== b && b !== c && a !== c);
+  assert.equal(M.flowPhase('tx:d_A'), a);
+});
+
+test('資料流：兩端與中間的卡片都捲出面板才不發', () => {
+  assert.equal(M.flowSegmentSeen([true, false, false], 0, 2), true);
+  assert.equal(M.flowSegmentSeen([false, false, false], 0, 2), false);
+  assert.equal(M.flowSegmentSeen([false, undefined, false], 2, 0), true, '還沒量到的當成看得到');
+  assert.equal(M.flowSegmentSeen([false, true, false, false], 2, 3), false);
+  assert.equal(M.flowSegmentSeen([true], 0, 5), false, '位置不在軌上');
+  assert.equal(M.flowSegmentSeen(null, 0, 1), true);
+});
+
+test('資料流：樣式和規則一致，monitorflow.js 不讀版面、不輪詢、循環的動畫只有帶子與閃光', () => {
+  const css = readFileSync(path.join(webDir, 'monitor.css'), 'utf8');
+  const rule = (sel) => { const m = new RegExp('\\n' + sel.replace(/[.:]/g, '\\$&') + ' \\{([^}]*)\\}').exec(css); assert.ok(m, sel); return m[1]; };
+  assert.ok(new RegExp('width: ' + M.FLOW_GLOW + 'px;').test(rule('.mon-lane')) && /overflow: clip; visibility: hidden;/.test(rule('.mon-lane')), '裁切框自己不畫、不佔圖層');
+  assert.ok(new RegExp('width: ' + M.FLOW_GLOW + 'px;').test(rule('.mon-strip')) && /background-repeat: repeat-y; visibility: visible;/.test(rule('.mon-strip')));
+  assert.ok(/opacity: 0;/.test(rule('.mon-hitbox')), '閃光平常看不到');
+  for (const sel of ['.mon-lane', '.mon-strip', '.mon-hitbox', '.mon-hitbox::before', '.mon-hitbox::after']) {
+    assert.ok(!/will-change|filter|animation|transition|translate3d|translateZ/.test(rule(sel)), sel + '：圖層只在動畫播的時候才有、不用濾鏡');
+  }
+  const js = readFileSync(path.join(webDir, 'monitorflow.js'), 'utf8');
+  const code = js.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(code));
+  assert.ok(!/setInterval|setTimeout|onfinish|addEventListener|getAnimations|getBoundingClientRect|getComputedStyle|scrollHeight|clientHeight/.test(code), '不輪詢、不聽事件、對帳時不讀版面');
+  // 接點方框的位置跟著 PORT_DY（方框 9px、中心對準接點）
+  const dy = Number(/const PORT_DY = (\d+);/.exec(code)[1]);
+  assert.equal(Number(/top: (\d+)px/.exec(rule('.mon-hitbox::after'))[1]), dy - 4);
+  // 無限循環的動畫只有兩個：帶子（transform）與閃光（opacity）；其餘是有限長度的淡入淡出（opacity）
+  assert.equal((code.match(/iterations: Infinity/g) || []).length, 2);
+  assert.equal((code.match(/\.animate\(/g) || []).length, 4);
+  const props = [...code.matchAll(/\.animate\(\[\{ (\w+):/g)].map((m) => m[1]).sort();
+  assert.deepEqual(props, ['opacity', 'opacity', 'transform']);
+  assert.ok(/\(\{ offset: f\.offset, opacity: /.test(code), '閃光的關鍵影格只有 opacity');
+});

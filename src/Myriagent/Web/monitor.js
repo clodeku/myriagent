@@ -4,12 +4,14 @@
 // 面板看得到（顯示中、對話檢視、頁面沒有被藏起來）時送 monitor {on:true}，否則 {on:false}；每則 init 之後依目前狀態再送一次（宿主在 ready、重連時會忘掉）。
 // 規則在 monitorrules.js；這裡只建 DOM 與更新：卡片、量表、走勢圖都只建一次，之後每秒的更新只改有變的節點（滑鼠停在走勢圖上時提示不閃）。
 // 文字一律 textContent、SVG 一律 createElementNS（CSP 與 live-rules.test.mjs 的 HTML 寫入點掃描）。
+// 清單左邊的資料流（電腦之間、電腦與 Hub 之間有傳輸時的脈衝光束）在 monitorflow.js，資料是 deviceStats 的 flows。
 import { h, setHidden } from './util.js';
 import { icon } from './icons.js';
 import { state, post, isHub, isStandalone } from './store.js';
 import { showTip, hideTip } from './ui.js';
-import { calmMotion, onMotionChange } from './theme.js';
+import { calmMotion, onMotionChange, onWindowActiveChange } from './theme.js';
 import * as R from './monitorrules.js';
+import * as flow from './monitorflow.js';
 import { openCardMenu } from './devicefiles.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -34,6 +36,8 @@ const history = new Map();
 /** 鍵（'self' 或 deviceId）→ 卡片 */
 const cards = new Map();
 let shown = false;
+/** 清單左邊有沒有留資料流的溝槽（root 的 mon-flow） */
+let hasGutter = false;
 /** 上一次送出的 monitor.on（null＝這次 init 之後還沒送過） */
 let sentOn = null;
 let uid = 0;
@@ -88,7 +92,9 @@ export function initMonitor(anchor, onClose) {
   root = h('aside', { id: 'monitor', class: 'mon', 'aria-label': '電腦狀態' }, head, listEl, footEl);
   root.hidden = true;
   anchor.after(root);
-  onMotionChange(() => { for (const c of cards.values()) resetSpin(c); });
+  flow.initFlow({ list: listEl, canTween, shown: () => shown });
+  onMotionChange(() => { for (const c of cards.values()) resetSpin(c); flow.refresh(); });
+  onWindowActiveChange(() => flow.refresh());
   render(Date.now());
   return root;
 }
@@ -101,6 +107,7 @@ export function setShown(v) {
   if (!shown) hideTip();
   syncMonitor();
   if (shown) render(Date.now());
+  flow.refresh();
 }
 
 /**
@@ -130,6 +137,8 @@ export function applyStats(m) {
   hub = R.normalizeHub(m && m.hub);
   const changed = R.mergeHistory(history, hub ? entries.concat([hub]) : entries, receivedAt);
   render(receivedAt, new Set(changed));
+  // 資料流：這一秒誰和誰之間有傳輸（render 之後——線道要對到卡片）
+  flow.setFlows(R.normalizeFlows(m && m.flows), performance.now());
 }
 
 /** remote 變了（init、devices、sync）：名稱、在線、這台的 id 可能都變了 */
@@ -176,6 +185,11 @@ function render(now, changedKeys = null) {
   else if (isHub && !rows.length) foot = state.ready ? '還沒有已配對的電腦。' : '';
   setText(footEl, foot);
   setHidden(footEl, !foot);
+  // 資料流的溝槽：已配對（瀏覽器版一律）才留——看有沒有配對、不看 Hub 的卡片在不在，連線斷斷續續時面板的寬度不跟著變
+  const ownId = !isHub && state.remote ? state.remote.deviceId || null : null;
+  const gutter = !isStandalone() && (isHub || !!ownId);
+  if (gutter !== hasGutter) { hasGutter = gutter; root.classList.toggle('mon-flow', gutter); }
+  flow.syncRows(gutter ? rows : [], (key) => { const c = cards.get(key); return c ? c.el : null; }, ownId);
 }
 
 // ───── 卡片 ─────

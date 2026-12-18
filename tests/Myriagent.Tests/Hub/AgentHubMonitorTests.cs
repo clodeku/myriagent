@@ -102,6 +102,50 @@ public sealed class AgentHubMonitorTests
     }
 
     [Fact]
+    public async Task 資料流_照同步給的交給網頁_沒有或太舊就是null()
+    {
+        using var h = new HubHarness();
+        var monitor = new FakeMonitor();
+        var self = SyncIds.NewDeviceId();
+        var bridge = new StatsBridge { DeviceId = self };
+        h.Ui.Invoke(() =>
+        {
+            h.Hub.AttachSync(bridge);
+            h.Hub.AttachSystemMonitor(monitor);
+        });
+        var mark = h.Main.Mark();
+        h.Command(h.Main, "monitor", new { on = true });
+        var first = await h.Main.WaitForAsync("deviceStats", since: mark);
+        first.Should().ContainKey("flows");
+        first["flows"]!.Type.Should().Be(JTokenType.Null, "還沒有同步給的資料流");
+
+        var other = SyncIds.NewDeviceId();
+        mark = h.Main.Mark();
+        h.Ui.Invoke(() => h.Hub.OnRemoteStats(
+            [new DeviceStatsEntry(other, 4, 100, Sample)],
+            new HubStatsEntry("HUB-PC", 3, 100, Sample, Devices: 2, Browsers: 0),
+            new FlowStats([new LinkFlow(self, 40_000, 1_200_000)], [new PeerFlow(other, self, 900_000, DeviceFlowRules.KindMedia)])));
+        var busy = await h.Main.WaitForAsync("deviceStats", m => m["flows"] is JObject, mark, timeoutMs: 4000);
+        busy["flows"]!.ToString(Newtonsoft.Json.Formatting.None).Should().Be(
+            $$"""{"links":[{"id":"{{self}}","up":40000,"down":1200000}],"peers":[{"from":"{{other}}","to":"{{self}}","rate":900000,"kind":"media"}]}""");
+
+        // 這台自己的取樣照樣每秒送：同步沒有再給新的一份，隔了幾秒就不再帶（連線卡住時不讓光束一直打）
+        await Task.Delay(4_200);
+        mark = h.Main.Mark();
+        monitor.Raise(Sample with { Cpu = 61 });
+        var stale = await h.Main.WaitForAsync("deviceStats", m => m["devices"]![0]!.Value<double>("cpu") == 61, mark, timeoutMs: 4000);
+        stale["flows"]!.Type.Should().Be(JTokenType.Null, "太舊的資料流不帶");
+
+        // 伺服器說有、接著說沒有了（或斷線）
+        mark = h.Main.Mark();
+        h.Ui.Invoke(() => h.Hub.OnRemoteStats([new DeviceStatsEntry(other, 5, 100, Sample)], null, new FlowStats([new LinkFlow(other, 9_000, 0)], [])));
+        (await h.Main.WaitForAsync("deviceStats", m => m["flows"] is JObject, mark, timeoutMs: 4000))["flows"]!["links"]![0]!.Value<string>("id").Should().Be(other);
+        mark = h.Main.Mark();
+        h.Ui.Invoke(() => h.Hub.OnRemoteStats([new DeviceStatsEntry(other, 6, 100, Sample)], null));
+        await h.Main.WaitForAsync("deviceStats", m => m["flows"]!.Type == JTokenType.Null && ((JArray)m["devices"]!).Count == 2, mark, timeoutMs: 4000);
+    }
+
+    [Fact]
     public void 視窗關閉或重新載入就不算開著()
     {
         using var h = new HubHarness();

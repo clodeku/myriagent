@@ -57,6 +57,8 @@ internal sealed partial class BrowserGateway
             ["type"] = DeviceStatsType,
             ["devices"] = new JArray(snapshot.Entries.Select(e => DeviceStatsRules.WebView(e.DeviceId, self: false, name: null, e.Seq, e.AgeMs, e.Stats))),
             ["hub"] = snapshot.Hub is { } hub ? DeviceStatsRules.HubWebView(hub, hub.AgeMs) : null,
+            // 這一刻的資料流（電腦和伺服器之間、電腦之間；沒有傳輸是 null）
+            ["flows"] = DeviceFlowRules.WebView(snapshot.Flows),
         };
         var built = new ClientOutboxMessage(DeviceStatsType, message.ToString(Formatting.None), Key: DeviceStatsType);
         statsMessage = (snapshot.Version, built);

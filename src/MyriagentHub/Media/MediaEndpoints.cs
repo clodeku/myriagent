@@ -5,6 +5,7 @@ using Myriagent.Media;
 using Myriagent.Sync;
 using MyriagentHub.Auth;
 using MyriagentHub.Hosting;
+using MyriagentHub.Realtime;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 
@@ -74,7 +75,7 @@ internal sealed record ThumbImage(byte[] Data, string ContentType, string? ETag)
 /// </list>
 /// </summary>
 internal sealed class MediaResponder(MediaLookup lookup, MediaRelay relay, ThumbCache cache, BlobStore blobs, IOptions<HubOptions> options, TimeProvider time,
-    ILogger<MediaResponder> log, CollaboratorDirectory? collaborators = null)
+    ILogger<MediaResponder> log, CollaboratorDirectory? collaborators = null, PeerFlowMeter? peerFlows = null)
 {
     private const int CopyBufferBytes = 64 * 1024;
 
@@ -436,6 +437,8 @@ internal sealed class MediaResponder(MediaLookup lookup, MediaRelay relay, Thumb
     /// </summary>
     private async Task<bool> RelayBodyAsync(HttpContext http, Stream body, long count, MediaTarget target)
     {
+        // 要這份內容的是另一台電腦時（E9、E11），記成電腦之間的轉送（電腦狀態面板的資料流）；瀏覽器要的不記
+        var requester = peerFlows is null ? null : http.User.FindFirst(HubClaims.DeviceId)?.Value;
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferBytes);
         try
         {
@@ -460,6 +463,8 @@ internal sealed class MediaResponder(MediaLookup lookup, MediaRelay relay, Thumb
                 if (copied > count)
                     break;
                 await http.Response.Body.WriteAsync(buffer.AsMemory(0, read), http.RequestAborted);
+                if (requester is not null)
+                    peerFlows!.Add(target.DeviceId, requester, DeviceFlowRules.KindMedia, read);
             }
 
             if (copied == count)

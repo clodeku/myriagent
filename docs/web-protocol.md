@@ -565,13 +565,14 @@ app 更新排空完成、要換版之前，宿主向每個視窗要輸入框裡�
 ### `deviceStats`〔電腦狀態〕
 右側「電腦狀態」面板的資料：整份取代，只送給 `monitor` 開著的視窗（桌面，每個 view 各自）或連線（瀏覽器，每條連線各自），最多約每秒一則；收到 `monitor {on:true}` 時有資料就立刻送一則。
 ```jsonc
-{ "type": "deviceStats", "devices": [DeviceStatsView], "hub": HubStatsView | null }
+{ "type": "deviceStats", "devices": [DeviceStatsView], "hub": HubStatsView | null, "flows": FlowsView | null }
 ```
 - 桌面：`devices` 第一筆是這台（`self:true`、`name` 是電腦名稱；未配對時 `id` 是 null，已配對時是這台的 deviceId），之後是伺服器轉來的其他電腦（`self:false`、`name:null`；名稱、在線與否網頁照 `id` 從 `remote.devices` 查）。瀏覽器：全部來自伺服器，沒有 `self:true` 的項目。
 - `seq`：每台各自遞增。同一筆樣本會因為別台更新而重送，`seq` 沒變就不是新樣本（走勢圖不加點）；變小（那台重開）也算新樣本。
 - `ageMs`：宿主送出當下這筆樣本已經多舊（毫秒）。網頁以「收到的時間 − `ageMs`」當樣本時間，只拿來顯示「幾秒前」與走勢圖的橫軸、不拿來排序；超過 20 秒標「資料過時」（數字照樣顯示、變淡）。
 - `hub`：MyriagentHub 主機（伺服器）自己的負載，網頁畫成清單最上面一張「MyriagentHub 主機」卡片（第三格是連線數，沒有延遲）。拿不到（桌面未配對、伺服器較舊、還沒取樣）時是 null 或省略，網頁不顯示那張卡片。
 - 網頁的清單（`monitorrules.js` 的 `buildRows`）：MyriagentHub 主機 → 這台 → `remote.devices` 裡在線的電腦（照 `remote.devices` 的順序；在線卻沒有統計的顯示「沒有狀態資料（版本較舊或剛連上）」）→ 有統計卻還不在 `remote.devices` 裡的 → 離線的電腦（顯示最後上線時間，不看統計）。已撤銷的不列。未配對的桌面只有這台，面板底部提示配對之後能看到其他電腦。
+- `flows`（2026-12-18，資料流）：這一刻每台電腦和伺服器之間、電腦和電腦之間（經伺服器轉送）實際在傳的量（第三節 FlowsView）；沒有傳輸、未配對、伺服器較舊時是 null 或省略。網頁在清單左邊的溝槽畫一條軌、每張在線的卡片一個接點，有傳輸時一發一發的光束沿著軌飛、抵達時那張卡片的外框閃一下（`Web/monitorflow.js`、規則在 `monitorrules.js` 的「資料流」）：電腦 → 伺服器是粉紅（同上傳）、伺服器 → 電腦是藍（同下載）、電腦之間是琥珀（來源 → 伺服器 → 目的兩段接著飛）；量愈大愈密、愈快（對數刻度：每秒 600 位元組起畫、20 MB 以上最快），量最大的 12 段才畫。不再有量的線道留 1.3 秒才淡出（一陣一陣的傳輸看起來是連續的）。有傳輸時伺服器每秒送一份；網頁超過 3.5 秒沒收到新的 `deviceStats` 就停下（桌面的宿主另外在同步 4 秒沒給新的一份時改送 null）。面板藏起來、減少動態、關掉動態效果、視窗沒有焦點時不畫光束，接點的燈照樣亮著。只有已配對的桌面與瀏覽器版有溝槽；單機版、未配對的桌面沒有。
 - 數值欄位缺漏、不是有限的數字時網頁當成沒有值；不合格的項目略過（第三節 DeviceStatsView）。
 
 ### `copyFallback`〔遠端〕
@@ -1706,6 +1707,16 @@ MyriagentHub 主機（伺服器）自己的負載（`deviceStats` 的 `hub`）�
   "browsers": 2,                        // 目前連著的瀏覽器連線數
   "desk": true }                        // 伺服器那台可以遠端桌面（2026-12-03：裝了 MyriagentDesk 的伺服器模式；不行時省略）。有它時伺服器卡片的右鍵選單有「遠端桌面…」，開的 deskOpen 的 deviceId 是 d_00000000000000000000000000（保留給伺服器）
 ```
+
+### FlowsView〔電腦狀態〕
+這一刻的資料流（`deviceStats` 的 `flows`；2026-12-18）。數字是伺服器在每條連線上量到的實際位元組（含 TLS），不是各電腦網卡的合計（那是 DeviceStatsView 的 `netRx`／`netTx`）；面板自己的狀態往來已經扣掉，所以沒有別的傳輸時是 null。
+```jsonc
+{ "links": [ { "id": "d_…", "up": 40000, "down": 1200000 } ],   // 每台電腦和伺服器之間的每秒位元組：up＝電腦 → 伺服器、down＝伺服器 → 電腦；不到每秒 500 的方向是 0，兩個方向都不到的電腦不列
+  "peers": [ { "from": "d_…", "to": "d_…", "rate": 900000, "kind": "media" } ] }   // 經伺服器轉送、從一台到另一台的每秒位元組（這些量也算在兩台各自的 links 裡，網頁畫的時候扣掉）
+```
+- `kind`：`media`（媒體與檔案：其他電腦看圖片與影片、下載檔案、檔案傳輸）、`desk`（遠端桌面）、`exec`（遠端執行指令的輸出）；不認得的種類網頁當成一般的轉送照畫。
+- `id`、`from`、`to` 是 deviceId（桌面的這台是 `devices[0].id`）。網頁只畫清單上在線的電腦；對不上的略過。看的一方是瀏覽器的轉送沒有 `peers`（只看得到那台電腦 `up` 的量）。
+- 網頁容忍缺欄位與不合格的值：不是陣列當成空的、速率不是有限的正數當成 0、最多各取 64 筆。
 
 ### Settings
 〔同步〕瀏覽器模式只有 `theme`、`fontSize`、`enterToSend`、`notifications` 四個鍵。瀏覽器模式的設定頁只顯示這四個鍵（`settings.js` 的 `ROAMING_KEYS`），外加這個瀏覽器自己的語音通知開關與它底下的語速、音調（`data-setting="voiceLocal"`，存在 `localStorage`、不送 `setting`，見 `speak`），以及輸入區「繼續」鈕的指令（`data-setting="continueLocal"`，存在 `localStorage` 的 `myriagent.continueText`、不送 `setting`；沒存過＝預設）。手機、平板（`sendrules.enterHandheld`：看使用者代理，Android、iPhone、iPad 與 iPadOS 的 Safari；不看觸控指標，Windows 二合一照電腦）的「Enter 送出」開關改的是這個瀏覽器的 `localStorage` 的 `myriagent.handheldEnterToSend`（`'1'`＝開，沒存過＝關：Enter 換行），不送 `setting`、不看漫遊的 `enterToSend`：沒有列的區塊、沒有區塊的分頁不建；對話框開著時模式變了就重建。

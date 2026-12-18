@@ -47,6 +47,9 @@ internal sealed partial class SyncEngine : ISyncEngineStats
     /// <summary>這條連線已經記過「狀態不合格」（每條連線只記一次）</summary>
     private bool statsInvalidLogged;
 
+    /// <summary>這條連線已經記過「資料流不合格」（每條連線只記一次）</summary>
+    private bool statsFlowsInvalidLogged;
+
     public void StatsWatchChanged() => thread.Post(() =>
     {
         // 面板剛打開：立刻送一次（watch=true），伺服器下一份就會送過來；正在送的那一次結束後照常排下一次
@@ -69,6 +72,7 @@ internal sealed partial class SyncEngine : ISyncEngineStats
         statsConn = conn;
         statsSending = false;
         statsInvalidLogged = false;
+        statsFlowsInvalidLogged = false;
         ScheduleStats(conn, TimeSpan.Zero);
     }
 
@@ -187,6 +191,14 @@ internal sealed partial class SyncEngine : ISyncEngineStats
         {
             Log.Warn($"伺服器送來格式不合格的 StatsUpdate：略過（{problem}）");
             return;
+        }
+        // 資料流（2026-12-18）不合格時只丟掉資料流，其餘照收
+        if (DeviceFlowRules.Check(update.Flows) is { } flowProblem)
+        {
+            if (!statsFlowsInvalidLogged)
+                Log.Warn($"伺服器送來格式不合格的資料流：略過（{flowProblem}；這條連線之後不再記錄）");
+            statsFlowsInvalidLogged = true;
+            update = update with { Flows = null };
         }
         try
         {

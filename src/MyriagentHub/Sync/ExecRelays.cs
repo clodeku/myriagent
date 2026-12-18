@@ -16,7 +16,7 @@ namespace MyriagentHub.Sync;
 /// </list>
 /// 只在記憶體（伺服器重啟後全部忘掉，被操作的電腦下一段就收到 keep false）；最多 <see cref="MaxEntries"/> 筆，滿了先丟最舊的。任何執行緒都能呼叫（一把鎖）
 /// </summary>
-internal sealed class ExecRelays(ConnectionRegistry registry, IDeviceMessageSender sender, TimeProvider time, ILogger<ExecRelays> log)
+internal sealed class ExecRelays(ConnectionRegistry registry, IDeviceMessageSender sender, TimeProvider time, ILogger<ExecRelays> log, PeerFlowMeter? peerFlows = null)
 {
     public const int MaxEntries = 1024;
 
@@ -120,6 +120,8 @@ internal sealed class ExecRelays(ConnectionRegistry registry, IDeviceMessageSend
                 entries.Remove(entry.Cid);
         }
 
+        // 輸出從被操作的電腦轉給發起的電腦（電腦狀態面板的資料流）
+        peerFlows?.Add(entry.TargetDeviceId, entry.OriginDeviceId, DeviceFlowRules.KindExec, (chunk.Text?.Length ?? 0) + 96);
         try
         {
             await sender.SendAsync(replyConnection, DeviceHubMethods.ExecReply, chunk with { CommandId = entry.OriginCommandId }, cancellationToken);

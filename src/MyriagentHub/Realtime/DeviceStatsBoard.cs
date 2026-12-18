@@ -6,9 +6,10 @@ namespace MyriagentHub.Realtime;
 internal readonly record struct StatsPublishOutcome(bool Accepted, bool Watched);
 
 /// <summary>
-/// 一份看板（每台一筆、依 deviceId 排序）與 MyriagentHub 主機的負載（還沒取樣是 null）；<paramref name="Version"/> 每次發布＋1，同一份內容的版本相同
+/// 一份看板（每台一筆、依 deviceId 排序）與 MyriagentHub 主機的負載（還沒取樣是 null）；<paramref name="Version"/> 每次發布＋1，同一份內容的版本相同。
+/// <paramref name="Flows"/> 是這一刻的資料流（沒有傳輸、沒在量是 null）
 /// </summary>
-internal sealed record DeviceStatsSnapshot(long Version, IReadOnlyList<DeviceStatsEntry> Entries, HubStatsEntry? Hub = null);
+internal sealed record DeviceStatsSnapshot(long Version, IReadOnlyList<DeviceStatsEntry> Entries, HubStatsEntry? Hub = null, FlowStats? Flows = null);
 
 /// <summary>
 /// 各電腦即時狀態的看板（stat1；docs/sync-protocol.md 14.8）：每條已證明的裝置連線最新的一筆，只在記憶體（伺服器重啟就沒了，裝置 2～10 秒內會再送）。

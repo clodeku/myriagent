@@ -65,6 +65,25 @@ internal sealed record HubStatsEntry(string Name, long Seq, long AgeMs, DeviceSt
 
 /// <summary>
 /// 伺服器 → 裝置（Send，<c>stat1</c>）：在線的電腦的最新狀態，整份取代（含收件的這台自己，裝置自己略過）；<c>hub</c> 是 MyriagentHub 主機的負載
-/// （還沒取樣是 null、線上省略）。只送給最後一次 <c>watch</c> 是 true 的連線
+/// （還沒取樣是 null、線上省略）。只送給最後一次 <c>watch</c> 是 true 的連線。<c>flows</c> 是這一刻的資料流（2026-12-18；沒有傳輸、舊版伺服器是 null；
+/// 舊版的桌面不認得這一欄、略過）
 /// </summary>
-internal sealed record StatsUpdate(IReadOnlyList<DeviceStatsEntry> Devices, HubStatsEntry? Hub = null);
+internal sealed record StatsUpdate(IReadOnlyList<DeviceStatsEntry> Devices, HubStatsEntry? Hub = null, FlowStats? Flows = null);
+
+/// <summary>
+/// 這一刻的資料流（電腦狀態面板的資料流特效；<see cref="DeviceFlowRules"/>）：伺服器量到的每台電腦和它之間的傳輸量，與經它轉送的電腦之間的傳輸。
+/// 給人看的即時資料：只在記憶體、可丟。<c>links</c> 每台最多一筆、<c>peers</c> 每組（來源、目的、種類）最多一筆；兩個都空的時候整份省略
+/// </summary>
+internal sealed record FlowStats(IReadOnlyList<LinkFlow> Links, IReadOnlyList<PeerFlow> Peers);
+
+/// <summary>
+/// 一台電腦和伺服器之間的傳輸量（每秒位元組；伺服器在連線上量的實際位元組，含同步、媒體、轉送，面板自己的狀態回報已扣掉）：
+/// <c>up</c> 是電腦 → 伺服器，<c>down</c> 是伺服器 → 電腦。電腦之間的轉送（<see cref="PeerFlow"/>）也算在兩端各自的這一筆裡
+/// </summary>
+internal sealed record LinkFlow(string DeviceId, long Up, long Down);
+
+/// <summary>
+/// 經伺服器轉送、從一台電腦到另一台的傳輸（每秒位元組）：<c>kind</c> 是 <see cref="DeviceFlowRules.Kinds"/> 之一
+/// （<c>media</c> 媒體與檔案、<c>desk</c> 遠端桌面、<c>exec</c> 遠端指令的輸出；不認得的網頁當成一般的）
+/// </summary>
+internal sealed record PeerFlow(string From, string To, long Rate, string Kind);

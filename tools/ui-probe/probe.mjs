@@ -20,7 +20,7 @@
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import * as F from './fixtures.mjs';
 import { runSyncSettings } from './sync-settings.mjs';
@@ -51,6 +51,8 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inl
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 const ONLY = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? process.argv[i + 1] : null; })();
 const HOT_ONLY = process.argv.includes('--hot');
+// 只跑外部的情境檔（--scenario <檔案>：匯出 run(ctx, vp)，沿用這裡的假宿主與 openApp；錄影、原型用）
+const SCENARIO = (() => { const i = process.argv.indexOf('--scenario'); return i > 0 ? process.argv[i + 1] : null; })();
 const BANNER_GUARD_WAIT = 1300;   // app 更新橫幅的按鈕剛換上的 1.2 秒內不收點擊（appupdate.js 的 BANNER_GUARD_MS）
 const SYNC_ONLY = process.argv.includes('--sync'); // 〔同步〕只跑設定頁「多電腦同步」的檢查（sync-settings.mjs）
 const MONITOR_ONLY = process.argv.includes('--monitor'); // 只跑電腦狀態面板的檢查（monitor-probe.mjs）
@@ -738,7 +740,7 @@ async function shot(page, name) {
 let browser;
 async function openApp(name, o) {
   const log = { errors: [], xss: [], phase: 'normal' };
-  const context = await browser.newContext({ viewport: { width: o.vp.w, height: o.vp.h }, deviceScaleFactor: 1, colorScheme: o.colorScheme || 'dark', locale: 'zh-TW',
+  const context = await browser.newContext({ viewport: { width: o.vp.w, height: o.vp.h }, deviceScaleFactor: o.dsf || 1, colorScheme: o.colorScheme || 'dark', locale: 'zh-TW',
     ...(o.reducedMotion ? { reducedMotion: o.reducedMotion } : {}) });
   const page = await context.newPage();
   const host = new FakeHost(o, log);
@@ -7085,6 +7087,7 @@ try {
   report.chrome = browser.version();
   for (const vp of VIEWPORTS) {
     const full = vp.w === VIEWPORTS[0].w;
+    if (SCENARIO) { if (full) { const mod = await import(pathToFileURL(path.resolve(SCENARIO)).href); await mod.run({ openApp, closeApp, check, until, settle, NOW }, vp); } continue; }
     if (AGY_ONLY) { if (full) await runAgyAll8(vp); continue; }
     if (FIXES_ONLY) { if (full) await runConversationFixes(vp); continue; }
     if (COMPOSER_ONLY) { if (full) await runComposerFixes(vp); continue; }
