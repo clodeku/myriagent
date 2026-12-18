@@ -59,37 +59,31 @@
 .mon-close .ic { width: 14px; height: 14px; }
 
 .mon-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
-/* ───── 資料流（monitorflow.js 的脈衝光束）：清單左邊的溝槽裡一條軌，每張在線的卡片一個接點；有傳輸時一發一發的光束沿著軌飛。
-   一條線道＝兩個接點之間的裁切框（.mon-lane）裡一條畫了幾發光束的帶子（.mon-strip），帶子以只動 transform 的無限循環往前走（合成器在跑）；
-   抵達的閃光是蓋在目的卡片上的 .mon-hitbox，只動 opacity、和帶子同一個時間。沒有傳輸、不能播時這些元素都不在。
-   面板因此寬 14px（已配對才有溝槽）。顏色：電腦→Hub 用上傳的粉紅、Hub→電腦用下載的藍、電腦之間用琥珀 ───── */
-.mon.mon-flow { --mon-w: 226px; }
-.mon-flow .mon-list { position: relative; padding-left: 20px; }
-.mon-flows { position: absolute; left: 0; top: 0; width: 20px; height: 0; pointer-events: none; }
-.mon-rail { position: absolute; left: 9px; top: 0; width: 1px; height: 0; background: var(--hud-line); }
-.mon-port { --c: var(--mon-ok); position: absolute; left: 9px; top: 0; width: 10px; height: 1px; background: var(--hud-line); }
-.mon-port[data-hub] { --c: var(--tone-edit); }
-/* 接點的燈：亮暗的光暈一樣大（暗著時是透明的）——每秒可能切換，光暈改變繪製範圍的話整頁要重新分配合成圖層 */
-.mon-port::before {
-  content: ""; position: absolute; left: -2px; top: -2px; width: 5px; height: 5px; border-radius: 1px; background: var(--bg-app);
-  box-shadow: inset 0 0 0 1px var(--border-3), 0 0 6px transparent;
+/* ───── 資料流（monitorflow.js 的連線列）：每張在線的卡片在標題下面一列——左邊是這張卡片（Hub 的卡片是「電腦」）、右邊是對象，中間上下兩條線道
+   （上：電腦→Hub、往右流；下：Hub→電腦、往左流）。線道（.mon-link-lane）是裁切框，平常只有一條細線；有傳輸時細線換成那個顏色（.on），
+   能播動畫時裡面再放一條畫了幾顆彗星的帶子（.mon-link-strip；背景、長度與位移由 monitorflow.js 給），以只動 transform 的無限循環往前走（合成器在跑）。
+   沒有傳輸、不能播時帶子不在。顏色：電腦→Hub 用上傳的粉紅、Hub→電腦用下載的藍、電腦之間（經 Hub 轉送）用琥珀 ───── */
+.mon-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 5px; height: 11px; margin: 5px 0 0; font-size: 8px; line-height: 11px; color: var(--text-2); }
+.mon-link-k { white-space: nowrap; }
+.mon-link-peer { max-width: 92px; font-weight: 600; color: var(--text-hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mon-dev[data-state="stale"] .mon-link { opacity: .5; }
+/* 線道的容器排在卡片的角框（.mon-dev::after，z-index 1）上面：角框蓋著整張卡片，畫在帶子（合成圖層）後面又疊到它的話，每張有傳輸的卡片多一個圖層 */
+.mon-link-lanes { position: relative; z-index: 2; height: 9px; min-width: 0; }
+.mon-link-lane {
+  --c: var(--mon-tx); --head: color-mix(in srgb, var(--c) 30%, #fff); position: absolute; left: 0; right: 0; height: 3px; overflow: clip;
+  background: linear-gradient(var(--hud-line) 0 0) 0 1px / 100% 1px no-repeat;
 }
-.mon-port.on::before { background: var(--c); box-shadow: inset 0 0 0 1px var(--c), 0 0 6px color-mix(in srgb, var(--c) var(--fx-glow), transparent); }
-:is(.mon-lane, .mon-hitbox)[data-tone="tx"] { --c: var(--mon-tx); }
-:is(.mon-lane, .mon-hitbox)[data-tone="rx"] { --c: var(--mon-rx); }
-:is(.mon-lane, .mon-hitbox)[data-tone="peer"] { --c: var(--amber); }
-/* 線道：左右各比光束寬 3px（頭部的光點）；帶子的背景（幾發光束：頭是亮的、拖尾漸漸透明）、位置與長度由 monitorflow.js 給，寬度要和 monitorrules.FLOW_GLOW 一樣。
-   裁切框自己 visibility: hidden（帶子設回 visible，裁切照樣有效）：看得到的框各有一份點擊測試的資料，疊在別條線道的帶子上會多佔一個合成圖層 */
-.mon-lane { --head: #fff; position: absolute; left: 5px; top: 0; width: 9px; height: 0; overflow: clip; visibility: hidden; }
-:root[data-theme="light"] .mon-lane { --head: var(--c); }
-.mon-strip { position: absolute; left: 0; top: 0; width: 9px; height: 0; background-repeat: repeat-y; visibility: visible; }
-/* 抵達：卡片的外框與左緣（::before）、接點外面的方框（::after，上緣對齊 monitorflow.js 的 PORT_DY）一起閃；平常是 opacity 0 */
-.mon-hitbox { position: absolute; left: 0; top: 0; width: calc(20px + var(--card-w, 0px)); height: 0; opacity: 0; }
-.mon-hitbox::before { content: ""; position: absolute; left: 20px; right: 0; top: 0; bottom: 0; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--c), inset 14px 0 16px -9px var(--c); }
-.mon-hitbox::after {
-  content: ""; position: absolute; left: 5px; top: 10px; width: 9px; height: 9px; box-sizing: border-box; border: 1px solid var(--c); border-radius: 2px;
-  box-shadow: 0 0 5px color-mix(in srgb, var(--c) var(--fx-glow), transparent);
-}
+.mon-link-lane[data-dir="up"] { top: 0; }
+.mon-link-lane[data-dir="down"] { top: 6px; --c: var(--mon-rx); }
+.mon-link-lane[data-tone="tx"] { --c: var(--mon-tx); }
+.mon-link-lane[data-tone="rx"] { --c: var(--mon-rx); }
+.mon-link-lane[data-tone="peer"] { --c: var(--amber); }
+.mon-link-lane.on { background-image: linear-gradient(color-mix(in srgb, var(--c) 46%, transparent) 0 0); }
+:root[data-theme="light"] .mon-link-lane { --head: color-mix(in srgb, var(--c) 72%, #000); }
+:root[data-theme="light"] .mon-link-lane.on { background-image: linear-gradient(color-mix(in srgb, var(--c) 38%, transparent) 0 0); }
+/* 帶子只在流動時存在（沒有傳輸、不能播時 monitorflow.js 把它移除），所以 will-change 不是常駐的圖層：它讓帶子的圖層不必靠動畫的旗標或「剛好疊到別的圖層」才有——
+   倍速每秒在改（updatePlaybackRate 讓合成器重新接手一次），那之後 Chrome 回報的圖層原因只剩 Overlap；沒有圖層的話動畫會退回主執行緒每一格推進 */
+.mon-link-strip { position: absolute; top: 0; bottom: 0; left: 0; background-repeat: repeat-x; will-change: transform; }
 
 .mon-foot { flex: none; padding: 6px 10px 7px; font-size: 9px; line-height: 1.5; color: var(--text-2); border-top: 1px solid var(--border); }
 

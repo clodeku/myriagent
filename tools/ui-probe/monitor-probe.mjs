@@ -74,15 +74,16 @@ function hubSample(k, ageMs = 600) {
 }
 
 /**
- * 資料流（deviceStats.flows）：這台上傳一點、下載很多，LAB 上傳很多（其中 2 MB/s 是轉送給這台的媒體），RENDER 的量不到門檻（不畫）。
- * 探針以 flowCtl.mode 切換：busy（預設）、none（沒有傳輸）；效能探針以 MYRIAGENT_PERF_FLOWS=none 量沒有傳輸時的成本
+ * 資料流（deviceStats.flows）：這台上傳一點、下載很多，LAB 上傳很多（其中 2 MB/s 是轉送給這台的媒體：一直佔它上傳的一半以上），
+ * RENDER 的量不到門檻（線道不亮）。
+ * 探針以 flowCtl.mode 切換：busy（預設：量每秒都在變）、steady（量固定不變）、none（沒有傳輸）；效能探針以 MYRIAGENT_PERF_FLOWS=none 量沒有傳輸時的成本
  */
 export const flowCtl = { mode: process.env.MYRIAGENT_PERF_FLOWS || 'busy' };
 function flowsOf(k) {
-  if (flowCtl.mode !== 'busy') return null;
-  const w = (a, b, p) => Math.round(a + (b - a) * (0.5 + 0.5 * Math.sin(k / p)));
+  if (flowCtl.mode !== 'busy' && flowCtl.mode !== 'steady') return null;
+  const w = (a, b, p) => Math.round(a + (b - a) * (0.5 + 0.5 * (flowCtl.mode === 'steady' ? 0 : Math.sin(k / p))));
   return {
-    links: [{ id: SELF, up: w(40_000, 90_000, 2), down: 2_000_000 + w(150_000, 400_000, 3) }, { id: LAB, up: 2_000_000 + w(600_000, 3_000_000, 2.5), down: w(20_000, 60_000, 2) },
+    links: [{ id: SELF, up: w(40_000, 90_000, 2), down: 2_000_000 + w(150_000, 400_000, 3) }, { id: LAB, up: 2_000_000 + w(200_000, 1_400_000, 2.5), down: w(20_000, 60_000, 2) },
       { id: RENDER, up: 300, down: 200 }],
     peers: [{ from: LAB, to: SELF, rate: 2_000_000, kind: 'media' }],
   };
@@ -97,83 +98,103 @@ const statsMsg = (k, o, extraAge = 0) => ({
 });
 
 /**
- * 資料流的動畫（線道的光束帶、抵達的閃光）：取樣 ms 毫秒，每個影格看一次——帶子的進度有沒有跳或倒退（倍速改變時也要連續）、
- * 畫面上的位置是不是照進度走、閃光和同色的線道是不是同一個時間
+ * 資料流的動畫（連線列線道上的光束帶）：取樣 ms 毫秒，每個影格看一次——帶子的進度有沒有跳或倒退（倍速改變時也要連續）、
+ * 畫面上的位置是不是照進度走（往右流的從左邊多出的一個週期走進來、往左流的反過來）；最後回每一列的樣子（哪幾條線道亮著、有沒有帶子、兩邊的字、提示）
  */
 const sampleFlow = (page, ms) => page.evaluate((ms) => new Promise((resolve) => {
+  const PERIOD = 90;
   const kinds = new Set(), loopProps = new Set(), fadeProps = new Set(), rates = new Set();
-  let frames = 0, withAnim = 0, css = 0, wrong = 0, backwards = 0, maxJump = 0, posErr = 0, maxDrift = 0, flashes = 0, maxLanes = 0;
+  let frames = 0, withAnim = 0, css = 0, wrong = 0, backwards = 0, maxJump = 0, posErr = 0, maxStrips = 0;
   const last = new Map();
-  let worst = null;
-  const circ = (x, y) => { const d = Math.abs(x - y) % 1; return Math.min(d, 1 - d); };
   const t0 = performance.now();
   const step = () => {
     frames++;
     const now = document.timeline.currentTime;
-    const strips = [], hitAnims = [];
-    let any = 0;
+    let any = 0, strips = 0;
     for (const a of document.getAnimations()) {
       const el = a.effect && a.effect.target;
-      if (!el || !el.classList) continue;
-      const kind = el.classList.contains('mon-strip') ? 'strip' : el.classList.contains('mon-lane') ? 'lane' : el.classList.contains('mon-hitbox') ? 'hit' : null;
-      if (!kind) continue;
+      if (!el || !el.closest || !el.closest('.mon-link')) continue;
       any++;
       if (a instanceof CSSAnimation || a instanceof CSSTransition) css++;
+      // 會動的只有帶子：列、線道、兩邊的字都沒有動畫
+      if (!el.classList.contains('mon-link-strip')) { wrong++; continue; }
       const timing = a.effect.getComputedTiming();
       const loop = !Number.isFinite(timing.endTime);
-      // 裁切框沒有動畫；閃光只有循環的；帶子是循環的 transform 加上有限長度的淡入淡出
-      if (kind === 'lane' || (kind === 'hit' && !loop)) wrong++;
       const frameList = a.effect.getKeyframes();
-      for (const f of frameList) for (const p of Object.keys(f)) if (!['offset', 'easing', 'composite', 'computedOffset'].includes(p)) (loop ? loopProps : fadeProps).add(kind + ':' + p);
-      if (kind === 'strip' && loop) {
-        const lane = el.parentElement, up = /-\d/.test(frameList[frameList.length - 1].transform);
-        kinds.add((up ? 'up' : 'down') + ':' + lane.dataset.tone);
-        rates.add(a.playbackRate);
-        strips.push({ tone: lane.dataset.tone, p: timing.progress });
-        // 畫面上的位置照進度走：往上的從裁切框上緣往上走一個週期，往下的從上面一個週期走下來
-        const at = el.getBoundingClientRect().top - lane.getBoundingClientRect().top;
-        posErr = Math.max(posErr, Math.abs(at - (up ? -720 * timing.progress : -720 + 720 * timing.progress)));
-        const prev = last.get(el);
-        if (prev) {
-          let d = timing.progress - prev.p;
-          if (d < -0.5) d += 1;
-          if (d < -0.001) backwards++;
-          maxJump = Math.max(maxJump, Math.abs(d - (now - prev.t) * a.playbackRate / timing.duration));
-        }
-        last.set(el, { p: timing.progress, t: now });
-      } else if (kind === 'hit') {
-        hitAnims.push({ tone: el.dataset.tone, p: timing.progress, opacity: Number(getComputedStyle(el).opacity) });
+      for (const f of frameList) for (const p of Object.keys(f)) if (!['offset', 'easing', 'composite', 'computedOffset'].includes(p)) (loop ? loopProps : fadeProps).add(p);
+      if (!loop) continue;
+      strips++;
+      const lane = el.parentElement, up = !/-\d/.test(frameList[frameList.length - 1].transform);
+      // 上道往右、下道往左
+      if ((lane.dataset.dir === 'up') !== up) wrong++;
+      kinds.add(lane.dataset.dir + ':' + lane.dataset.tone);
+      rates.add(a.playbackRate);
+      const at = el.getBoundingClientRect().left - lane.getBoundingClientRect().left;
+      posErr = Math.max(posErr, Math.abs(at - (up ? -PERIOD + PERIOD * timing.progress : -PERIOD * timing.progress)));
+      const prev = last.get(el);
+      if (prev) {
+        let d = timing.progress - prev.p;
+        if (d < -0.5) d += 1;
+        if (d < -0.001) backwards++;
+        maxJump = Math.max(maxJump, Math.abs(d - (now - prev.t) * a.playbackRate / timing.duration));
       }
-    }
-    for (const hit of hitAnims) {
-      const same = strips.filter((x) => x.tone === hit.tone);
-      if (!same.length) { wrong++; continue; }
-      const drift = hit.p === null ? 1 : Math.min(...same.map((x) => (x.p === null ? 1 : circ(x.p, hit.p))));
-      if (drift > maxDrift) { maxDrift = drift; worst = { frame: frames, tone: hit.tone, hit: hit.p, strips: same.map((x) => x.p) }; }
-      if (hit.opacity > 0.3) flashes++;
+      last.set(el, { p: timing.progress, t: now });
     }
     if (any) withAnim++;
-    maxLanes = Math.max(maxLanes, strips.length);
+    maxStrips = Math.max(maxStrips, strips);
     if (performance.now() - t0 < ms) { requestAnimationFrame(step); return; }
-    const list = document.querySelector('#monitor .mon-list'), layer = list && list.querySelector(':scope > .mon-flows');
-    const box = list.getBoundingClientRect();
-    const rectOf = (el) => { const r = el.getBoundingClientRect(); return [Math.round(r.left - box.left), Math.round(r.top - box.top), Math.round(r.width), Math.round(r.height)]; };
-    const lanes = layer ? Array.from(layer.querySelectorAll('.mon-lane')) : [], hitEls = layer ? Array.from(layer.querySelectorAll('.mon-hitbox')) : [];
-    const cards = Array.from(list.querySelectorAll(':scope > .mon-dev')).map(rectOf);
+    const rows = Array.from(document.querySelectorAll('#monitor .mon-dev')).map((card) => {
+      const link = card.querySelector('.mon-link');
+      if (!link) return null;
+      const lane = (dir) => { const el = link.querySelector('.mon-link-lane[data-dir="' + dir + '"]'); return (el.classList.contains('on') ? el.dataset.tone : '-') + (el.querySelector('.mon-link-strip') ? '*' : ''); };
+      return { shown: !link.hidden, k: link.querySelector('.mon-link-k').textContent, peer: link.querySelector('.mon-link-peer').textContent, up: lane('up'), down: lane('down'), tip: link.title };
+    });
+    const stripEls = Array.from(document.querySelectorAll('#monitor .mon-link-strip'));
     resolve({ frames, withAnim, kinds: [...kinds].sort(), loopProps: [...loopProps].sort(), fadeProps: [...fadeProps].sort(), css, wrong, backwards,
-      maxJump: Math.round(maxJump * 10000) / 10000, posErr: Math.round(posErr * 100) / 100, maxDrift: Math.round(maxDrift * 10000) / 10000, worst, flashes, maxLanes, rates: rates.size,
-      lanes: lanes.length, hitEls: hitEls.length,
-      // 線道都在溝槽裡（不蓋到卡片、不超出面板）；閃光剛好蓋住某一張卡片加上溝槽
-      lanesInGutter: lanes.map(rectOf).every((r) => r[0] >= 0 && r[0] + r[2] <= 20 && r[3] >= 8),
-      hitsOnCards: hitEls.map(rectOf).every((r) => r[0] === 0 && cards.some((c) => c[1] === r[1] && c[3] === r[3] && c[0] + c[2] === r[0] + r[2])),
-      // 靜態的軌與接點排在會動的元素前面（排在後面會被升成合成圖層）
-      staticFirst: !layer || Array.from(layer.children).findIndex((el) => /mon-lane|mon-hitbox/.test(el.className)) === -1
-        || Array.from(layer.children).every((el, i, all) => /mon-lane|mon-hitbox/.test(el.className) || i < all.findIndex((x) => /mon-lane|mon-hitbox/.test(x.className))),
-      on: layer ? Array.from(layer.querySelectorAll('.mon-port')).map((p) => p.classList.contains('on')) : null,
-      inactive: document.documentElement.dataset.window || null });
+      maxJump: Math.round(maxJump * 10000) / 10000, posErr: Math.round(posErr * 100) / 100, maxStrips, rates: rates.size,
+      strips: stripEls.length, on: document.querySelectorAll('#monitor .mon-link-lane.on').length,
+      // 一條線道最多一條帶子；帶子比線道長剛好一個週期（被線道裁掉）
+      oneEach: Array.from(document.querySelectorAll('#monitor .mon-link-lane')).every((l) => l.childElementCount <= 1),
+      stripFits: stripEls.every((s) => Math.abs(s.getBoundingClientRect().width - s.parentElement.getBoundingClientRect().width - PERIOD) < 1),
+      rows, inactive: document.documentElement.dataset.window || null });
   };
   requestAnimationFrame(step);
 }), ms);
+
+/**
+ * 連線列裡的合成圖層（CDP 的 LayerTree）：每個圖層是哪個元素的、為什麼建立。帶子在合成器上跑才不佔主執行緒——
+ * 每條在流的線道剛好一層（帶子自己的），列、線道、兩邊的字都不佔圖層
+ */
+async function flowLayers(page) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+    const inLink = new Map();
+    const clsOf = (n) => { const a = n.attributes || []; for (let i = 0; i < a.length; i += 2) if (a[i] === 'class') return a[i + 1]; return ''; };
+    const walk = (n, link) => {
+      const cls = clsOf(n);
+      const inside = link || /(^| )mon-link( |$)/.test(cls);
+      if (inside && n.backendNodeId) inLink.set(n.backendNodeId, cls.split(/\s+/)[0] || (n.nodeName || '').toLowerCase());
+      for (const c of n.children || []) walk(c, inside);
+      for (const c of n.pseudoElements || []) walk(c, inside);
+    };
+    walk(root, false);
+    const tree = new Promise((resolve) => cdp.once('LayerTree.layerTreeDidChange', resolve));
+    await cdp.send('LayerTree.enable');
+    const { layers } = await tree;
+    const out = [];
+    for (const l of layers || []) {
+      if (!inLink.has(l.backendNodeId)) continue;
+      let reasons = [];
+      try { reasons = (await cdp.send('LayerTree.compositingReasons', { layerId: l.layerId })).compositingReasonIds || []; } catch { /* 沒有原因 */ }
+      out.push({ node: inLink.get(l.backendNodeId), size: Math.round(l.width) + 'x' + Math.round(l.height), reasons });
+    }
+    await cdp.send('LayerTree.disable').catch(() => {});
+    return out;
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
 
 /** 假宿主：monitor on 時先補 40 筆歷史、之後每秒一筆；off 就停 */
 export function pumpSetup(o) {
@@ -204,7 +225,8 @@ const overflowOf = (page) => page.evaluate(() => {
   const pr = panel.getBoundingClientRect();
   const label = (el) => (typeof el.className === 'string' && el.className) || el.tagName;
   for (const el of panel.querySelectorAll('*')) {
-    if (el.closest('svg') || el.closest('[hidden]')) continue;
+    // 資料流的帶子比線道長一個週期，由線道（overflow: clip）裁掉
+    if (el.closest('svg') || el.closest('[hidden]') || el.classList.contains('mon-link-strip')) continue;
     const r = el.getBoundingClientRect();
     if (!r.width) continue;
     if (r.right > pr.right + 0.5 || r.left < pr.left - 0.5) { bad.push(label(el) + ' 超出面板'); continue; }
@@ -373,49 +395,77 @@ export async function runMonitor(ctx, vp) {
   });
   check('monitorNumbersPlain', plain.n >= 3 && /^\d+$/.test(plain.text) && /\d/.test(plain.leg) && plain.kids === 0 && plain.rolls === 0 && plain.moving === 0, plain);
 
-  // 資料流（2026-12-18 使用者要求：電腦之間、電腦與 Hub 之間有傳輸時畫出流向，樣式是脈衝光束；monitorflow.js）
-  // 軌與接點：圖層在清單的最後（卡片照舊以 children[i] 對位）、面板寬 226、每張在線的卡片（含沒資料的）一個接點對齊卡片標題、離線的沒有；
-  // 軌從 Hub 的接點到最後一個接點；有傳輸的接點亮著（RENDER 的量不到門檻、NAS 沒有傳輸：不亮）
+  // 資料流（2026-12-18 使用者要求：電腦之間、電腦與 Hub 之間有傳輸時畫出流向，樣式是卡片內的連線列；monitorflow.js）
+  // 連線列：每張卡片一列、在副標的下面，在線的（含沒資料的）看得到、離線的藏起來；面板不為它加寬（212）、清單裡沒有另外的圖層；
+  // 上道在下道的上面、兩條一樣長，列不超出卡片；Hub 的卡片左邊寫「電腦」、其他寫「傳輸」
   const flowGeo = await page.evaluate(() => {
-    const mon = document.getElementById('monitor'), list = mon.querySelector('.mon-list'), layer = list.querySelector(':scope > .mon-flows');
-    if (!layer) return null;
-    const top = (el) => Math.round(el.getBoundingClientRect().top - list.getBoundingClientRect().top);
+    const mon = document.getElementById('monitor'), list = mon.querySelector('.mon-list');
     const cards = Array.from(list.querySelectorAll(':scope > .mon-dev'));
-    const rail = layer.querySelector('.mon-rail').getBoundingClientRect();
-    return { last: list.lastElementChild === layer, gutter: mon.classList.contains('mon-flow'), width: Math.round(mon.getBoundingClientRect().width),
-      ports: Array.from(layer.querySelectorAll('.mon-port')).map(top), cards: cards.filter((c) => c.dataset.state !== 'offline').map((c) => top(c) + 14),
-      on: Array.from(layer.querySelectorAll('.mon-port')).map((p) => p.classList.contains('on')),
-      rail: [Math.round(rail.top - list.getBoundingClientRect().top), Math.round(rail.bottom - list.getBoundingClientRect().top)],
-      inset: Math.round(cards[0].getBoundingClientRect().left - list.getBoundingClientRect().left), hidden: layer.getAttribute('aria-hidden') };
+    const rows = cards.map((card) => {
+      const links = card.querySelectorAll('.mon-link'), link = links[0];
+      if (!link) return null;
+      const c = card.getBoundingClientRect(), r = link.getBoundingClientRect();
+      const up = link.querySelector('.mon-link-lane[data-dir="up"]').getBoundingClientRect(), down = link.querySelector('.mon-link-lane[data-dir="down"]').getBoundingClientRect();
+      return { n: links.length, state: card.dataset.state, shown: !link.hidden, afterSub: link.previousElementSibling === card.querySelector('.mon-sub'),
+        beforeMsg: link.nextElementSibling === card.querySelector('.mon-msg'), k: link.querySelector('.mon-link-k').textContent,
+        inside: link.hidden || (r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom),
+        lanes: link.hidden ? null : [Math.round(up.width), Math.round(down.width), Math.round(up.height), Math.round(down.top - up.top)],
+        role: link.getAttribute('role'), label: link.getAttribute('aria-label'), lanesHidden: link.querySelector('.mon-link-lanes').getAttribute('aria-hidden') };
+    });
+    return { width: Math.round(mon.getBoundingClientRect().width), gutter: mon.classList.contains('mon-flow'), layer: !!list.querySelector('.mon-flows, .mon-rail, .mon-port'),
+      onlyCards: Array.from(list.children).every((el) => el.classList.contains('mon-dev')), inset: Math.round(cards[0].getBoundingClientRect().left - list.getBoundingClientRect().left), rows };
   });
-  check('monitorFlowRail', !!flowGeo && flowGeo.last && flowGeo.gutter && flowGeo.width === 226 && flowGeo.inset === 20 && flowGeo.hidden === 'true'
-    && flowGeo.ports.length === 5 && JSON.stringify(flowGeo.ports) === JSON.stringify(flowGeo.cards) && flowGeo.rail[0] === flowGeo.ports[0] && flowGeo.rail[1] === flowGeo.ports[4]
-    && JSON.stringify(flowGeo.on) === JSON.stringify([true, true, true, false, false]), flowGeo);
-  // 有傳輸：四種光束都看得到（這台與 LAB→Hub 粉紅、Hub→這台與 LAB 藍、LAB→Hub→這台琥珀兩段）——六條線道、三張卡片（Hub、這台、LAB）有抵達的閃光。
-  // 帶子是只動 transform 的循環、閃光是只動 opacity 的循環（都是 Web Animations）；進度不跳、不倒退（量在變、倍速跟著改時也是），
-  // 畫面上的位置照進度走，閃光和同色的線道同一個時間
-  await until(async () => (await sampleFlow(page, 200)).lanes === 6, 5000);
+  check('monitorFlowLinks', flowGeo.width === 212 && !flowGeo.gutter && !flowGeo.layer && flowGeo.onlyCards && flowGeo.inset === 6 && flowGeo.rows.length === 6
+    && flowGeo.rows.every((r) => !!r && r.n === 1 && r.afterSub && r.beforeMsg && r.inside && r.role === 'img' && (!r.shown || !!r.label) && r.lanesHidden === 'true' && r.shown === (r.state !== 'offline'))
+    && JSON.stringify(flowGeo.rows.map((r) => r.k)) === JSON.stringify(['電腦', '傳輸', '傳輸', '傳輸', '傳輸', '傳輸'])
+    && flowGeo.rows.filter((r) => r.shown).length === 5 && flowGeo.rows.filter((r) => r.shown).every((r) => r.lanes[0] >= 60 && r.lanes[0] === r.lanes[1] && r.lanes[2] === 3 && r.lanes[3] === 6), flowGeo);
+  // 有傳輸：Hub（兩道都是各台的合計，轉送佔大半：琥珀）、這台（上道粉紅送到 Hub、下道琥珀從 LAB 收：右邊寫「← LAB」）、
+  // LAB（上道琥珀送給這台：右邊寫「→ 這台」、下道藍）各兩條線道在流；RENDER 的量不到門檻、NAS 沒有傳輸：只有兩條細線、右邊寫 Hub。
+  // 帶子是只動 transform 的循環（Web Animations），其餘只有淡入淡出；進度不跳、不倒退（量在變、倍速跟著改時也是），畫面上的位置照進度走
+  const rowsOf = (s) => s.rows.map((r) => (r.shown ? r.up + ' ' + r.down + ' ' + r.peer : 'hidden'));
+  await until(async () => (await sampleFlow(page, 200)).strips === 6, 5000);
   await sleep(400);
   const flowRun = await sampleFlow(page, 4200);
-  check('monitorFlowBeams', JSON.stringify(flowRun.kinds) === JSON.stringify(['down:peer', 'down:rx', 'up:peer', 'up:tx'])
-    && JSON.stringify(flowRun.loopProps) === JSON.stringify(['hit:opacity', 'strip:transform']) && flowRun.fadeProps.every((p) => p === 'strip:opacity')
-    && flowRun.css === 0 && flowRun.wrong === 0 && flowRun.lanes === 6 && flowRun.maxLanes === 6 && flowRun.hitEls === 3 && flowRun.backwards === 0 && flowRun.maxJump < 0.03
-    && flowRun.posErr < 2 && flowRun.maxDrift < 0.05 && flowRun.flashes > 0 && flowRun.lanesInGutter && flowRun.hitsOnCards && flowRun.staticFirst, flowRun);
+  check('monitorFlowStreams', JSON.stringify(flowRun.kinds) === JSON.stringify(['down:peer', 'down:rx', 'up:peer', 'up:tx'])
+    && JSON.stringify(flowRun.loopProps) === JSON.stringify(['transform']) && flowRun.fadeProps.every((p) => p === 'opacity')
+    && flowRun.css === 0 && flowRun.wrong === 0 && flowRun.strips === 6 && flowRun.maxStrips === 6 && flowRun.on === 6 && flowRun.backwards === 0 && flowRun.maxJump < 0.03
+    && flowRun.posErr < 1.5 && flowRun.oneEach && flowRun.stripFits
+    && JSON.stringify(rowsOf(flowRun)) === JSON.stringify(['peer* peer* Hub', 'tx* peer* ← LAB-WORKSTATION', 'peer* rx* → 這台', '- - Hub', '- - Hub', 'hidden'])
+    && /^各台電腦 → Hub [\d.]+ MB\/s、Hub → 各台電腦 [\d.]+ MB\/s\n其中電腦之間的轉送 1\.9 MB\/s$/.test(flowRun.rows[0].tip)
+    && /^送到 Hub \d+ KB\/s、從 Hub 收到 [\d.]+ MB\/s\n← LAB-WORKSTATION：1\.9 MB\/s（媒體與檔案，經 Hub 轉送）$/.test(flowRun.rows[1].tip)
+    && /^送到 Hub [\d.]+ MB\/s、從 Hub 收到 \d+ KB\/s\n→ 這台：1\.9 MB\/s（媒體與檔案，經 Hub 轉送）$/.test(flowRun.rows[2].tip)
+    && flowRun.rows[3].tip === '送到 Hub 300 B/s、從 Hub 收到 200 B/s' && flowRun.rows[4].tip === '目前沒有和 Hub 之間的傳輸', flowRun);
   await page.locator('#monitor').screenshot({ path: ctx.outFile(`monitor-flow-dark-${vp.w}.png`) });
-  // 沒有傳輸：線道留一下、淡出、移除之後完全靜止——沒有動畫、沒有線道與閃光的元素、接點都暗著
+  // 帶子在合成器上跑：每條在流的線道剛好一個合成圖層（帶子自己的，不高過線道），列、線道、字都不佔圖層。量每秒在變（倍速每秒改）也一樣——
+  // 圖層的原因帶 will-change（不必靠「剛好疊到別的圖層」才留著；沒有圖層的動畫會退回主執行緒每一格推進）
+  const flowLayerList = await flowLayers(page);
+  check('monitorFlowLayers', flowLayerList.length === 6 && flowLayerList.every((l) => l.node === 'mon-link-strip' && /x[34]$/.test(l.size)
+    && l.reasons.some((r) => /willChangeTransform/i.test(r))), flowLayerList);
+  // 捲出面板的卡片不流：清單捲到最底（Hub 的卡片看不到了）它的帶子收掉、細線照樣亮著；捲回來接著流
+  const hubStrips = () => page.evaluate(() => { const c = document.querySelector('#monitor .mon-dev[data-kind="hub"]'); return [c.querySelectorAll('.mon-link-strip').length, c.querySelectorAll('.mon-link-lane.on').length]; });
+  await page.evaluate(() => { const l = document.querySelector('#monitor .mon-list'); l.scrollTop = l.scrollHeight; });
+  const flowScrolled = await until(async () => { const v = await hubStrips(); return v[0] === 0 ? v : null; }, 3000);
+  await page.evaluate(() => { document.querySelector('#monitor .mon-list').scrollTop = 0; });
+  const flowScrollBack = await until(async () => { const v = await hubStrips(); return v[0] === 2 ? v : null; }, 3000);
+  check('monitorFlowScrolledOut', JSON.stringify(flowScrolled) === JSON.stringify([0, 2]) && JSON.stringify(flowScrollBack) === JSON.stringify([2, 2]), { flowScrolled, flowScrollBack });
+  // 沒有傳輸：線道留一下、淡出、移除之後完全靜止——沒有動畫、沒有帶子、連線列不佔任何合成圖層、細線都暗著、右邊都寫回 Hub
   flowCtl.mode = 'none';
   await sleep(3400);
   const flowQuiet = await sampleFlow(page, 1500);
-  check('monitorFlowQuiet', flowQuiet.withAnim === 0 && flowQuiet.lanes === 0 && flowQuiet.hitEls === 0 && flowQuiet.on.every((v) => !v), flowQuiet);
-  // 視窗沒有焦點：線道與閃光都收掉（沒有循環的動畫在跑），接點照樣亮著當狀態指示；焦點回來接著播
+  flowQuiet.layers = (await flowLayers(page)).length;
+  check('monitorFlowQuiet', flowQuiet.withAnim === 0 && flowQuiet.strips === 0 && flowQuiet.on === 0 && flowQuiet.layers === 0
+    && JSON.stringify(rowsOf(flowQuiet)) === JSON.stringify(['- - Hub', '- - Hub', '- - Hub', '- - Hub', '- - Hub', 'hidden'])
+    && flowQuiet.rows[0].tip === '目前沒有電腦在和 Hub 傳輸' && flowQuiet.rows[1].tip === '目前沒有和 Hub 之間的傳輸', flowQuiet);
+  // 視窗沒有焦點：帶子都收掉（沒有循環的動畫在跑），細線照樣亮著那個顏色當狀態指示、右邊的字照舊；焦點回來接著流
   flowCtl.mode = 'busy';
-  await until(async () => (await sampleFlow(page, 200)).lanes > 0, 4000);
+  await until(async () => (await sampleFlow(page, 200)).strips > 0, 4000);
   await page.evaluate(() => { document.documentElement.dataset.window = 'inactive'; });
   await sleep(1300);
   const flowAway = await sampleFlow(page, 1500);
   await page.evaluate(() => { delete document.documentElement.dataset.window; });
-  const flowBack = await until(async () => (await sampleFlow(page, 200)).lanes > 0, 4000);
-  check('monitorFlowInactive', flowAway.withAnim === 0 && flowAway.lanes === 0 && flowAway.hitEls === 0 && JSON.stringify(flowAway.on) === JSON.stringify([true, true, true, false, false]) && !!flowBack,
+  const flowBack = await until(async () => (await sampleFlow(page, 200)).strips === 6, 4000);
+  check('monitorFlowInactive', flowAway.withAnim === 0 && flowAway.strips === 0 && flowAway.on === 6
+    && JSON.stringify(rowsOf(flowAway)) === JSON.stringify(['peer peer Hub', 'tx peer ← LAB-WORKSTATION', 'peer rx → 這台', '- - Hub', '- - Hub', 'hidden']) && !!flowBack,
     { flowAway, flowBack });
   await shot(page, `monitor-dark-${vp.w}`);
   await page.locator('#monitor').screenshot({ path: ctx.outFile(`monitor-panel-dark-${vp.w}.png`) });
@@ -455,6 +505,8 @@ export async function runMonitor(ctx, vp) {
   await until(() => light.page.evaluate(() => document.querySelectorAll('#monitor .mon-dev[data-state="live"]').length >= 3), 5000);
   await sleep(2600);
   check('monitorNoOverflowLight', (await overflowOf(light.page)).length === 0, await overflowOf(light.page));
+  const lightFlow = await sampleFlow(light.page, 600);
+  check('monitorFlowLight', lightFlow.strips === 6 && lightFlow.on === 6 && lightFlow.wrong === 0 && lightFlow.posErr < 1.5, lightFlow);
   await shot(light.page, `monitor-light-${vp.w}`);
   await light.page.locator('#monitor').screenshot({ path: ctx.outFile(`monitor-panel-light-${vp.w}.png`) });
   clearInterval(light.host.statsTimer);
@@ -469,7 +521,10 @@ export async function runMonitor(ctx, vp) {
   await sleep(1200);
   const unCards = await cardsOf(un.page);
   const foot = await un.page.evaluate(() => { const f = document.querySelector('#monitor .mon-foot'); return f.hidden ? '' : f.textContent; });
-  check('monitorUnpaired', startHidden && !!offFirst && unCards.length === 1 && unCards[0].kind === 'device' && unCards[0].lat === '未配對' && /配對之後/.test(foot), { startHidden, offFirst, unCards, foot });
+  // 未配對：沒有 Hub 可以傳，連線列不顯示
+  const unLinks = await un.page.evaluate(() => Array.from(document.querySelectorAll('#monitor .mon-link')).map((l) => l.hidden));
+  check('monitorUnpaired', startHidden && !!offFirst && unCards.length === 1 && unCards[0].kind === 'device' && unCards[0].lat === '未配對' && /配對之後/.test(foot)
+    && JSON.stringify(unLinks) === '[true]', { startHidden, offFirst, unCards, foot, unLinks });
   check('monitorNoOverflowUnpaired', (await overflowOf(un.page)).length === 0, await overflowOf(un.page));
   await shot(un.page, 'monitor-unpaired-1100');
   clearInterval(un.host.statsTimer);
@@ -492,10 +547,11 @@ export async function runMonitor(ctx, vp) {
       rtt: Array.from(document.querySelectorAll('#monitor .mon-chart-title')).some((n) => n.textContent === '延遲走勢' && seen(n)),
       two: g.classList.contains('two'), gauges: cells.length, fills: cells.length === 2 && Math.abs(cells[1].right - g.getBoundingClientRect().right) < 2,
       foot: f.hidden ? '' : f.textContent, text: document.getElementById('monitor').innerText,
+      links: Array.from(document.querySelectorAll('#monitor .mon-link')).map((l) => l.hidden),
     };
   });
   check('monitorStandalone', soloView.cards === 1 && !soloView.lat && !soloView.rtt && soloView.two && soloView.gauges === 2 && soloView.fills
-    && soloView.foot === '' && !/配對|延遲/.test(soloView.text), soloView);
+    && soloView.foot === '' && !/配對|延遲|傳輸|Hub/.test(soloView.text) && JSON.stringify(soloView.links) === '[true]', soloView);
   // 藏起來的延遲走勢不補間（monitor.js 的 drawChart）：沒有版面的元素上的動畫合成器接不了，要主執行緒每一格推進——
   // 一筆接一筆，主執行緒就一直每秒 60 格。看得到的網路走勢照樣滑動（不是因為根本沒有補間才通過）
   const hiddenTween = await solo.page.evaluate(async () => {
