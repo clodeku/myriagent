@@ -4,7 +4,7 @@
 // 面板看得到（顯示中、對話檢視、頁面沒有被藏起來）時送 monitor {on:true}，否則 {on:false}；每則 init 之後依目前狀態再送一次（宿主在 ready、重連時會忘掉）。
 // 規則在 monitorrules.js；這裡只建 DOM 與更新：卡片、量表、走勢圖都只建一次，之後每秒的更新只改有變的節點（滑鼠停在走勢圖上時提示不閃）。
 // 文字一律 textContent、SVG 一律 createElementNS（CSP 與 live-rules.test.mjs 的 HTML 寫入點掃描）。
-// 每張卡片標題下面的連線列（電腦之間、電腦與 Hub 之間有傳輸時線道上的資料流）在 monitorflow.js，資料是 deviceStats 的 flows。
+// 清單最右邊的資料流（電腦之間、電腦與 Hub 之間有傳輸時的脈衝光束）在 monitorflow.js，資料是 deviceStats 的 flows。
 import { h, setHidden } from './util.js';
 import { icon } from './icons.js';
 import { state, post, isHub, isStandalone } from './store.js';
@@ -36,6 +36,8 @@ const history = new Map();
 /** 鍵（'self' 或 deviceId）→ 卡片 */
 const cards = new Map();
 let shown = false;
+/** 清單最右邊有沒有留資料流的溝槽（root 的 mon-flow） */
+let hasGutter = false;
 /** 上一次送出的 monitor.on（null＝這次 init 之後還沒送過） */
 let sentOn = null;
 let uid = 0;
@@ -65,8 +67,7 @@ const canTween = () => shown && !calmMotion() && document.visibilityState === 'v
 let seenObs = null;
 function watchSeen(el) {
   if (typeof IntersectionObserver !== 'function') return;
-  // 捲進捲出面板時資料流跟著收放（捲出去的卡片不留帶子的圖層；捲回來馬上接著流，不必等下一筆資料）
-  if (!seenObs) seenObs = new IntersectionObserver((entries) => { for (const e of entries) e.target._monSeen = e.isIntersecting; flow.refresh(); }, { root: listEl });
+  if (!seenObs) seenObs = new IntersectionObserver((entries) => { for (const e of entries) e.target._monSeen = e.isIntersecting; }, { root: listEl });
   seenObs.observe(el);
 }
 const cancelAnim = (a) => { if (a) { try { a.cancel(); } catch { /* 忽略 */ } } };
@@ -91,7 +92,7 @@ export function initMonitor(anchor, onClose) {
   root = h('aside', { id: 'monitor', class: 'mon', 'aria-label': '電腦狀態' }, head, listEl, footEl);
   root.hidden = true;
   anchor.after(root);
-  flow.initFlow({ canTween });
+  flow.initFlow({ list: listEl, canTween, shown: () => shown });
   onMotionChange(() => { for (const c of cards.values()) resetSpin(c); flow.refresh(); });
   onWindowActiveChange(() => flow.refresh());
   render(Date.now());
@@ -163,15 +164,12 @@ export function tick(now) {
 function render(now, changedKeys = null) {
   if (!root) return;
   const rows = R.buildRows({ remote: state.remote, entries, hub, receivedAt, now, isHub });
-  // 資料流的連線列：已配對（瀏覽器版一律）才有——看有沒有配對、不看 Hub 的卡片在不在，連線斷斷續續時卡片的高度不跟著變
-  const ownId = !isHub && state.remote ? state.remote.deviceId || null : null;
-  const linked = !isStandalone() && (isHub || !!ownId);
   const keep = new Set();
   rows.forEach((row, i) => {
     let c = cards.get(row.key);
     if (!c) { c = createCard(!!row.hub); cards.set(row.key, c); watchSeen(c.el); }
     keep.add(row.key);
-    updateCard(c, row, now, !!(changedKeys && changedKeys.has(row.key)), linked);
+    updateCard(c, row, now, !!(changedKeys && changedKeys.has(row.key)));
     if (listEl.children[i] !== c.el) listEl.insertBefore(c.el, listEl.children[i] || null);
   });
   for (const [key, c] of cards) {
@@ -187,7 +185,11 @@ function render(now, changedKeys = null) {
   else if (isHub && !rows.length) foot = state.ready ? '還沒有已配對的電腦。' : '';
   setText(footEl, foot);
   setHidden(footEl, !foot);
-  flow.syncRows(rows, (key) => { const c = cards.get(key); return c && c.linkShown ? c.link : null; }, ownId);
+  // 資料流的溝槽：已配對（瀏覽器版一律）才留——看有沒有配對、不看 Hub 的卡片在不在，連線斷斷續續時面板的寬度不跟著變
+  const ownId = !isHub && state.remote ? state.remote.deviceId || null : null;
+  const gutter = !isStandalone() && (isHub || !!ownId);
+  if (gutter !== hasGutter) { hasGutter = gutter; root.classList.toggle('mon-flow', gutter); }
+  flow.syncRows(gutter ? rows : [], (key) => { const c = cards.get(key); return c ? c.el : null; }, ownId);
 }
 
 // ───── 卡片 ─────
@@ -200,9 +202,6 @@ function createCard(hubCard) {
   c.badge = h('span', { class: 'mon-badge', text: '這台' });
   c.meta = h('span', { class: 'mon-meta' });
   c.sub = h('div', { class: 'mon-sub' });
-  // 連線列（monitorflow.js）：和 Hub、和其他電腦之間的資料流；離線、未配對的卡片藏起來（updateCard）
-  c.link = flow.createLink(hubCard);
-  c.linkShown = false;
   c.msg = h('div', { class: 'mon-msg' });
   c.cpu = gauge('CPU', 'cpu');
   c.mem = gauge('記憶體', 'mem');
@@ -217,8 +216,7 @@ function createCard(hubCard) {
   c.gauges = h('div', { class: 'mon-gauges' }, c.cpu.el, c.mem.el, (c.lat || c.conn).el);
   c.body = h('div', { class: 'mon-body' }, c.gauges, c.hw, c.net.el, c.rtt && c.rtt.el, c.disks);
   c.el = h('section', { class: 'mon-dev', role: 'listitem', dataset: { kind: hubCard ? 'hub' : 'device' } },
-    h('div', { class: 'mon-dev-head' }, c.led, hubCard ? icon('server', 'mon-kind') : null, c.name, c.badge, c.meta), c.sub, c.link.el, c.msg, c.body);
-  c.link.card = c.el;
+    h('div', { class: 'mon-dev-head' }, c.led, hubCard ? icon('server', 'mon-kind') : null, c.name, c.badge, c.meta), c.sub, c.msg, c.body);
   // 電腦狀態面板的檔案傳輸（devicefiles.js）：其他電腦的卡片按右鍵（觸控長按）開「瀏覽與下載檔案」「上傳檔案到這台」
   // Hub 主機的卡片也有選單（伺服器那台可以遠端桌面時；2026-12-03）：沒有項目時照瀏覽器原本的選單
   c.el.addEventListener('contextmenu', (e) => { if (c.row) openCardMenu(e, c.row); });
@@ -231,10 +229,8 @@ const STATE_TEXT = {
   offline: '離線',
 };
 
-function updateCard(c, row, now, redrawCharts, linked) {
+function updateCard(c, row, now, redrawCharts) {
   c.row = row;
-  c.linkShown = !!linked && (!!row.hub || row.state !== 'offline');
-  setHidden(c.link.el, !c.linkShown);
   setData(c.el, 'state', row.state);
   setData(c.el, 'self', String(!!row.self));
   // MyriagentHub 主機：名稱是「Hub 主機」（伺服器圖示），伺服器的電腦名稱在副標
