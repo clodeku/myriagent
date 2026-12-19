@@ -388,12 +388,37 @@ test('backgroundLine_背景工作健檢_全是伺服器不寫等回報_可疑的
     + '\n・node preview-server.mjs（已執行 14 小時）〔伺服器・監聽 18736〕\n・node review-server.mjs（已執行 14 小時）〔伺服器・監聽 18737〕');
   assert.equal(L.backgroundLine(hd([server('npm run dev', 5173)]), T).text, '背景伺服器執行中：npm run dev');
 
-  // 有一個不是伺服器、清單沒列全（count 比較大）：照舊寫等回報
-  const mixed = L.backgroundLine(hd([server('npm run dev', 5173), { tool: '執行指令', title: 'npm test', health: { state: 'active', since: T } }]), T);
-  assert.equal(mixed.text, '等 2 個背景工作回報：npm run dev 等');
+  assert.equal(both.startedAt, T - 14 * 3600000, '全是伺服器：計時照舊是最早開始的那一個');
+  assert.equal(both.servers, 2);
+
+  // 伺服器和別的背景工作混在一起：伺服器不算進「等回報」，寫出來的名稱與計時只看不是伺服器的
+  const mixed = L.backgroundLine(hd([server('npm run dev', 5173), { tool: '執行指令', title: 'npm test', startedAt: T - 40 * 60000, health: { state: 'active', since: T } }]), T);
+  assert.equal(mixed.text, '等背景工作回報（另有 1 個背景伺服器）：npm test');
+  assert.equal(mixed.startedAt, T - 40 * 60000, '計時不拿伺服器的 14 小時');
+  assert.equal(mixed.count, 2, '總數照舊（停止選單、詳細都還是列全部）');
+  assert.equal(mixed.servers, 1);
   assert.equal(mixed.health, null, '有在跑的不提醒');
-  assert.match(mixed.title, /・npm test〔程序有在跑〕$/);
-  assert.equal(L.backgroundLine(hd([server('npm run dev', 5173)], 2), T).text, '等 2 個背景工作回報：npm run dev 等', '有對不到工具的：不能說全是伺服器');
+  assert.match(mixed.title, /^代理這一輪已結束，背景工作完成後會自動接著處理；背景的伺服器會一直執行、不會自己結束\n・npm run dev（已執行 14 小時）〔伺服器・監聽 5173〕\n/);
+  assert.match(mixed.title, /・npm test（已執行 40 分）〔程序有在跑〕$/);
+  // 使用者回報的那個情況（2026-12-19「為什麼還是有一個跑了 33 小時的背景工作」）：兩個開了一兩天的預覽伺服器排在最前面，後面是當晚才開始的五個批次指令
+  const shop = L.backgroundLine({ running: false, background: { count: 7, startedAt: T - 33.5 * 3600000, tasks: [
+    { ...server('node tools/preview/preview-server.mjs', 18736), startedAt: T - 33.5 * 3600000 },
+    { ...server('node tools/preview/review-server.mjs', 18737), startedAt: T - 14 * 3600000 },
+    { tool: '執行指令', title: 'python queue.py submit a', startedAt: T - 45 * 60000, health: { state: 'active', since: T } },
+    { tool: '執行指令', title: 'python queue.py submit b', startedAt: T - 42 * 60000, health: { state: 'active', since: T } },
+    { tool: '執行指令', title: 'python queue.py collect', startedAt: T - 39 * 60000 },
+    { tool: '執行指令', title: 'python queue.py submit a --retake', startedAt: T - 20 * 60000, health: { state: 'active', since: T } },
+    { tool: '執行指令', title: 'python queue.py submit b --retake', startedAt: T - 17 * 60000, health: { state: 'active', since: T } }] } }, T);
+  assert.equal(shop.text, '等 5 個背景工作回報（另有 2 個背景伺服器）：python queue.py submit a 等');
+  assert.equal(shop.startedAt, T - 45 * 60000, '計時是最早開始、不是伺服器的那一個（45 分），不是 33 小時');
+  // 清單沒列全（count 比較大）：沒列到的不知道是什麼，只有列出來的伺服器不算等回報；沒有名稱可寫、沒有開始時間可算就都不寫
+  const partial = L.backgroundLine(hd([server('npm run dev', 5173)], 2), T);
+  assert.equal(partial.text, '等背景工作回報（另有 1 個背景伺服器）', '有對不到工具的：不能說全是伺服器，也不拿伺服器的名稱當標題');
+  assert.equal(partial.startedAt, null, '在等的那一個不知道什麼時候開始的：不計時（不拿伺服器的時間）');
+  assert.equal(L.backgroundLine(hd([server('a', 1), server('b', 2), { tool: '子代理', title: null }]), T).text, '等背景工作回報（另有 2 個背景伺服器）：子代理');
+  // 沒有任何伺服器的：名稱、數量、計時都照舊（整份清單的第一個、標頭給的最早開始時間）
+  const plain = L.backgroundLine(hd([{ tool: '執行指令', title: 'a', startedAt: T - 60000 }, { tool: '執行指令', title: 'b', startedAt: T - 30000 }]), T);
+  assert.deepEqual({ text: plain.text, startedAt: plain.startedAt, servers: plain.servers }, { text: '等 2 個背景工作回報：a 等', startedAt: T - 14 * 3600000, servers: 0 });
   assert.equal(L.backgroundLine(hd([{ tool: '子代理', title: null }]), T).health, null, '沒有健康狀態的照舊');
 
   // 沒有動靜：琥珀；程序已經不在了：紅，而且先講

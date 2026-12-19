@@ -243,6 +243,18 @@ export async function runClaudeOpt(ctx, vp) {
   check('claudeOptTaskHealthServer', srv.text === '背景伺服器執行中：node preview-server.mjs' && !srv.shown && srv.title.includes('〔伺服器・監聽 18736〕')
     && srv.title.startsWith('代理這一輪已結束。背景的伺服器會一直執行'), srv);
   await page.locator(`${sel} .runline`).screenshot({ path: outFile('claudeopt-taskhealth-server-dark.png') });
+  // 伺服器和別的背景工作混在一起（2026-12-19 使用者回報「為什麼還是有一個跑了 33 小時的背景工作」）：
+  // 狀態列的名稱與計時只看不是伺服器的——不拿開了 33 小時的預覽伺服器當標題
+  await push({ background: { count: 3, startedAt: hNow - 33.5 * 3600e3, tasks: [
+    { key: 'tsrv', tool: '執行指令', title: 'node preview-server.mjs', startedAt: hNow - 33.5 * 3600e3, stopId: 's1', health: { state: 'server', since: hNow - 33.5 * 3600e3, ports: [18736], pid: 96252 } },
+    { key: 'tq1', tool: '執行指令', title: 'python queue.py submit a', startedAt: hNow - 45 * 60e3, stopId: 'q1', health: { state: 'active', since: hNow - 60e3, pid: 100756 } },
+    { key: 'tq2', tool: '執行指令', title: 'python queue.py submit b', startedAt: hNow - 20 * 60e3, stopId: 'q2', health: { state: 'active', since: hNow - 60e3, pid: 45708 } }] } });
+  await settle(page, 1200);
+  const mix = await page.evaluate((s) => ({ text: document.querySelector(s + ' .run-text').textContent, time: document.querySelector(s + ' .run-time').textContent,
+    title: document.querySelector(s + ' .runline').title, badge: !document.querySelector(s + ' .run-health').hidden }), sel);
+  check('claudeOptTaskHealthMixed', mix.text === '等 2 個背景工作回報（另有 1 個背景伺服器）：python queue.py submit a 等' && /^45:\d\d$/.test(mix.time) && !mix.badge
+    && mix.title.includes('背景的伺服器會一直執行、不會自己結束') && /・node preview-server\.mjs（已執行[^）]+）〔伺服器・監聽 18736〕/.test(mix.title), mix);
+  await page.locator(`${sel} .runline`).screenshot({ path: outFile('claudeopt-taskhealth-mixed-dark.png') });
   const quietTask = { key: 'tquiet', tool: '執行指令', title: 'node tools/build-all.mjs', startedAt: hNow - 3 * 3600e3, stopId: 'q1',
     health: { state: 'quiet', since: hNow - 52 * 60e3, pid: 4321 } };
   await push({ background: { count: 1, startedAt: hNow - 3 * 3600e3, tasks: [quietTask] } });

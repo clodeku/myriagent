@@ -2442,7 +2442,8 @@ export class ConvView {
   // ───── 每秒更新（只在可見時呼叫） ─────
   tick(now) {
     const hd = this.header;
-    // 執行中：這一輪已經多久；等背景工作回報：最早開始、還在跑的那個背景工作已經跑了多久（滑過的清單也寫每一個的）
+    // 執行中：這一輪已經多久；等背景工作回報：最早開始、還在跑的那個背景工作已經跑了多久（滑過的清單也寫每一個的；
+    // 伺服器和別的背景工作混在一起時不算伺服器的——liverules.backgroundLine）
     const bg = this.root.classList.contains('bg-wait') ? backgroundLine(hd, now) : null;
     if (hd && hd.running && hd.startedAt) this.runTime.textContent = fmtElapsed(now - hd.startedAt);
     else if (bg && bg.startedAt) this.runTime.textContent = fmtElapsed(now - bg.startedAt);

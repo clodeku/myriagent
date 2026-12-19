@@ -345,11 +345,15 @@ export function statusLine(header, mode) {
 /**
  * 等背景工作回報（Header.background，只有桌面這台的對話）：代理這一輪結束了、它開始的背景工作（背景指令、背景子代理）還在跑——
  * 還算在進行，只是樣貌和執行中不同（虛線圈、不跑掃描光）。執行中照執行中顯示（回 null）。
- * 回 {count, text, title, startedAt}：text 是狀態列的一行（「等背景工作回報：npm test」「等 3 個背景工作回報：npm test 等」），title 是滑過看的完整說明
- * （給了 now 時每一個後面寫已執行多久），startedAt 是最早開始、還在跑的那一個的開始時間（Unix 毫秒；狀態列後面的計時器，不明是 null）。
+ * 回 {count, servers, text, title, startedAt}：text 是狀態列的一行（「等背景工作回報：npm test」「等 3 個背景工作回報：npm test 等」），title 是滑過看的完整說明
+ * （給了 now 時每一個後面寫已執行多久），startedAt 是狀態列後面的計時器從什麼時候算（Unix 毫秒；不明是 null）。
  * 換帳戶時留在原帳戶的程序繼續跑的（tasks[].carried 是原帳戶的名稱，2026-12-06）在滑過的說明標出來。
- * 背景工作健檢（tasks[].health，2026-12-19；taskHealth）：每一個都是伺服器時不寫「等…回報」（它們不會回報）、改寫「背景伺服器執行中」；
- * 回的 health 是要提醒的那一格（{tone, text}：程序已經不在了＝bad、沒有動靜＝warn），沒有要提醒的是 null；滑過的清單每一個後面標出狀態
+ * 背景工作健檢（tasks[].health，2026-12-19；taskHealth）：伺服器不會回報，看得出是伺服器的不算進「等回報」——
+ * 每一個都是時寫「背景伺服器執行中」（計時是最早開始的那一個）；和別的背景工作混在一起時寫「等 5 個背景工作回報（另有 2 個背景伺服器）：…」，
+ * 寫出來的名稱與計時都只看不是伺服器的（最早開始的那一個；都沒有開始時間就不計時）。同日使用者回報「為什麼還是有一個跑了 33 小時的背景工作」：
+ * 以前混在一起時照舊拿整份清單的第一個與最早的開始時間，那常常就是開了一兩天的預覽伺服器，看起來像有工作卡了幾十個小時。
+ * 回的 servers 是伺服器有幾個，health 是要提醒的那一格（{tone, text}：程序已經不在了＝bad、沒有動靜＝warn），沒有要提醒的是 null；
+ * 滑過的清單每一個後面標出狀態
  */
 export function backgroundLine(header, now) {
   if (!isObj(header) || header.running === true || !isObj(header.background)) return null;
@@ -357,22 +361,31 @@ export function backgroundLine(header, now) {
   if (count === null || count < 1) return null;
   const tasks = Array.isArray(header.background.tasks) ? header.background.tasks.filter(isObj) : [];
   const healths = tasks.map((t) => taskHealth(t, now));
+  const isServer = (x) => x !== null && x.state === 'server';
   const listed = tasks.map((t, i) => ({ name: str(t.title) || str(t.tool), at: num(t.startedAt), carried: carriedNote(t), health: healths[i] })).filter((t) => t.name !== null);
-  const servers = tasks.length === count && healths.every((x) => x !== null && x.state === 'server');
+  // 清單沒列全（count 比較大）時，沒列到的不知道是什麼：只有列出來、看得出是伺服器的才不算等回報
+  const serverCount = Math.min(count, healths.filter(isServer).length);
+  const waiting = count - serverCount;
+  const servers = waiting === 0;
+  const mixed = !servers && serverCount > 0;
   const head = servers ? (count === 1 ? '背景伺服器執行中' : count + ' 個背景伺服器執行中')
-    : count === 1 ? '等背景工作回報' : '等 ' + count + ' 個背景工作回報';
-  const text = listed.length ? head + '：' + listed[0].name + (count > 1 ? ' 等' : '') : head;
+    : (waiting === 1 ? '等背景工作回報' : '等 ' + waiting + ' 個背景工作回報') + (mixed ? '（另有 ' + serverCount + ' 個背景伺服器）' : '');
+  const lead = mixed ? listed.find((t) => !isServer(t.health)) : listed[0];
+  const text = lead ? head + '：' + lead.name + ((servers ? count : waiting) > 1 ? ' 等' : '') : head;
   const more = count - listed.length;
   const ran = (at) => {
     if (at === null || at <= 0 || num(now) === null) return '';
     const span = runningFor(at, now);
     return '（已執行' + (span.startsWith('不到') ? '' : ' ') + span + '）';
   };
-  const title = (servers ? '代理這一輪已結束。背景的伺服器會一直執行、不會自己結束，不需要了就按「停止」' : '代理這一輪已結束，背景工作完成後會自動接著處理')
+  const title = (servers ? '代理這一輪已結束。背景的伺服器會一直執行、不會自己結束，不需要了就按「停止」'
+    : '代理這一輪已結束，背景工作完成後會自動接著處理' + (mixed ? '；背景的伺服器會一直執行、不會自己結束' : ''))
     + listed.map((t) => '\n・' + t.name + ran(t.at) + (t.carried ? '〔' + t.carried + '〕' : '') + (t.health ? '〔' + t.health.short + '〕' : '')).join('')
     + (listed.length && more > 0 ? '\n・另外 ' + more + ' 個' : '');
-  const startedAt = num(header.background.startedAt);
-  return { count, text, title, startedAt: startedAt !== null && startedAt > 0 ? startedAt : null, health: healthBadge(healths, count) };
+  const whole = num(header.background.startedAt);
+  const waitingStarts = tasks.filter((t, i) => !isServer(healths[i])).map((t) => num(t.startedAt)).filter((at) => at !== null && at > 0);
+  const startedAt = mixed ? (waitingStarts.length ? Math.min(...waitingStarts) : null) : whole !== null && whole > 0 ? whole : null;
+  return { count, servers: serverCount, text, title, startedAt, health: healthBadge(healths, count) };
 }
 
 /**
