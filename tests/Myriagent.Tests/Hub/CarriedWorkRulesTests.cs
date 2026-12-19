@@ -109,7 +109,7 @@ public sealed class CarriedWorkRulesTests
         CarriedWorkRules.NotContinuedNotice(results, queuePaused: true).Should()
             .Be("背景工作已結束：執行指令：npm test（已完成）、子代理：掃描競業（失敗）。排隊的訊息暫停中，這次沒有讓代理自動接著處理；結果會附在下一則送出的訊息交給代理。");
         CarriedWorkRules.NotContinuedNotice(results, queuePaused: false).Should()
-            .Contain($"代理已連續自動接著處理 {BackgroundWorkRules.MaxAutoContinues} 次").And.EndWith("結果會附在你的下一則訊息交給代理。");
+            .Contain($"代理在 1 小時內已經自動接著處理 {BackgroundWorkRules.MaxAutoContinues} 次").And.EndWith("結果會附在你的下一則訊息交給代理。");
         var many = Enumerable.Range(1, BackgroundWorkRules.MaxTasks + 2).Select(i => new CarriedResult("指令 " + i, CarriedOutcome.Completed)).ToList();
         CarriedWorkRules.ResultsNotice(many).Should().Contain($" 等 {many.Count} 個").And.NotContain("指令 " + many.Count + "（", "列不下的只寫總數");
 

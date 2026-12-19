@@ -51,7 +51,7 @@
 | `bg.count` | 清單沒變、只有數量變了（對不到工具卡的背景工作） | `count`、`before`、`listed` |
 | `bg.finished` | Codex 或 Grok 的背景指令跑完（中樞會接續） | `toolId`、`title`、`status`、`exitCode`、`sec`、`stoppedByUser` |
 | `bg.continue` | 背景指令跑完，中樞隱藏送出接續訊息 | `continues`（第幾次）、`finished`、`stillRunning` |
-| `bg.notContinued` | 背景指令跑完，但不接續 | `why`：`queuePaused` 或 `limit`（自動接續上限 10 次） |
+| `bg.notContinued` | 背景指令跑完，但不接續 | `why`：`queuePaused` 或 `limit`（自動接續上限：1 小時內 10 次；`continues` 是這 1 小時裡已經接續的次數。2026-12-19 以前是使用者兩次送出之間 10 次、不看時間） |
 | `bg.stop` | 使用者按了停止背景工作 | `all`、`tool`、`count`、`stopped`、`error`、`carried`（停的包含留在換帳戶之前的程序裡的） |
 | `bg.check` | CLI 換版停掉了等背景工作的對話的背景工作，之後請代理確認 | `phase`：`queued`／`sent`／`notChecked`（高風險操作不自動確認）、`risk`、`bg` |
 | `acct.defer` | 使用者選了要換的帳戶、還有背景工作在跑（2026-10-27：換帳戶會關掉程序），等背景工作結束才換 | `phase`：`waiting`（開始等，帶 `bgCount`、`bg`）／`applied`（背景工作都結束、換過去了）／`cancelled`（選回目前的帳戶）／`replaced`（執行中又選了帳戶）／`switched`（換成別的帳戶）／`unusable`（選的帳戶登出、移除）／`same`；`to`：選的帳戶 |
@@ -182,7 +182,7 @@ python -X utf8 tools/probes/bg_journal.py --dir <別的資料根目錄>\logs\bac
 
 各種問題該看哪些事件：
 
-- **換版為什麼一直沒開始**：看 `update.state` 的 `blocker` 怎麼變。
+- **換版為什麼一直沒開始**：看 `update.state` 的 `blocker` 怎麼變。`bgBlockers` 的 `why` 是 `carried`＝那個對話換帳戶前留下的程序還算有背景工作（`carry.start` 之後一直沒有 `carry.work`／結束）：先看那個程序底下還有沒有東西在跑；2026-12-19 查到一個是假的（接回之後沒有重新計時的「等 CLI 自己開一輪」，已修）。
 - **排空卡在哪個對話**：看 `restart.wait`、`restart.snapshot`（`subject` 是在等的工具或卡片）。
 - **哪些背景工作被強迫中止**：
   - 看 `restart.expired`，以及之後同一個 `conv` 的 `restart.call`，它的 `bg` 就是被停掉的。

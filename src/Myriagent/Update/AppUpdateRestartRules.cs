@@ -240,4 +240,37 @@ internal static class AppUpdateRestartRules
         AppRestartBlocker.BackgroundWork => "有對話的背景工作還在跑，全部結束後再重啟",
         _ => string.Empty,
     };
+
+    /// <summary>橫幅列出擋著更新的對話時最多列幾個</summary>
+    public const int BlockerTitleLimit = 3;
+
+    /// <summary>橫幅列出擋著更新的對話時，標題各取前幾個字</summary>
+    public const int BlockerTitleLength = 24;
+
+    /// <summary>
+    /// 被背景工作擋著時說出是哪幾個對話（2026-12-19 實機：一個對話換帳戶前留下的程序一直算有背景工作，更新被擋了 16 小時，
+    /// 橫幅只寫「有對話的背景工作還在跑」，看不出要去看哪一個）。一個對話一個標題（沒有標題的寫「未命名的對話」），
+    /// 最多列 <see cref="BlockerTitleLimit"/> 個、其餘只說總數；一個都沒有時照 <see cref="DescribeBlocker"/> 的說法。
+    /// 句子裡保留「背景工作」四個字：網頁以它判斷按鈕要寫「等背景工作結束再更新」（appupdate.js 的 restartAction）
+    /// </summary>
+    public static string DescribeBackgroundWork(IReadOnlyList<string?> titles)
+    {
+        ArgumentNullException.ThrowIfNull(titles);
+        if (titles.Count == 0)
+            return DescribeBlocker(AppRestartBlocker.BackgroundWork);
+        var shown = string.Join("、", titles.Take(BlockerTitleLimit).Select(t => "「" + ClipTitle(t) + "」"));
+        return titles.Count > BlockerTitleLimit
+            ? $"{shown}等 {titles.Count} 個對話的背景工作還在跑，全部結束後再重啟"
+            : $"{shown}的背景工作還在跑，全部結束後再重啟";
+    }
+
+    private static string ClipTitle(string? title)
+    {
+        var text = title?.Trim();
+        if (string.IsNullOrEmpty(text))
+            return "未命名的對話";
+        // 以文字元素算（不把一個表情符號或組合字切成兩半）
+        var info = new System.Globalization.StringInfo(text);
+        return info.LengthInTextElements <= BlockerTitleLength ? text : info.SubstringByTextElements(0, BlockerTitleLength) + "…";
+    }
 }

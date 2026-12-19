@@ -174,6 +174,56 @@ public sealed class ClaudeSessionTurnDetachTests : ClaudeSessionFakeCliTestsBase
         await second.CloseAsync();
     }
 
+    /// <summary>
+    /// 2026-12-18 實機：背景指令結束的通知到了之後 8 秒 app 換版。會話這時還在等「CLI 自己開一輪告訴模型」（30 秒內都算有背景工作），
+    /// 這個狀態跟著放開、接回——接回的會話卻沒有重新計時；通知其實併進了使用者的這一輪、CLI 不會另外開一輪，
+    /// 這個對話就一直算有背景工作（清單是空的）。隔天換帳戶時它被當成有背景工作的留守程序，擋著 app 更新 16 小時
+    /// </summary>
+    [Fact]
+    public async Task 背景工作的完成通知剛到就放開_通知併進使用者這一輪_接回後不會一直算有背景工作()
+    {
+        var env = new Dictionary<string, string> { ["FAKE_GATE"] = Gates };
+        var host1 = NewHost();
+        var first = new ClaudeAgentSession();
+        using var log1 = new EventLog(first);
+        await first.SendAsync(Input("發佈"), Settings("h2notify", env: env) with { ProcessHost = host1 });
+        await log1.UntilAsync(e => e is AgentToolStartedEvent { Title: "tail release.log" });
+        first.HasLiveBackgroundWork.Should().BeTrue("背景指令在跑");
+
+        Open("end");
+        await log1.UntilAsync(e => e is AgentBackgroundWorkEvent { Count: 0 });
+        first.IsRunning.Should().BeTrue("使用者的這一輪還在進行（前景的指令還沒結束）");
+        first.HasLiveBackgroundWork.Should().BeTrue("完成的通知剛到：等 CLI 自己開一輪的這段時間照樣算");
+        await WaitDetachableAsync(first);
+        log1.Drain(200);
+
+        var state = await first.DetachProcessAsync();
+
+        state.Should().NotBeNull();
+        state!["Turn"]!.Value<bool>("NotificationTurn").Should().BeTrue("放開時還在等那一輪");
+        host1.Handoff(TimeSpan.FromSeconds(60)).Should().BeTrue();
+        first.Dispose();
+
+        using var host2 = NewHost();
+        using var second = new ClaudeAgentSession { NotificationTurnTimeout = TimeSpan.FromSeconds(1) };
+        using var log2 = new EventLog(second);
+        (await second.AttachProcessAsync(JObject.Parse(state.ToString()), Settings("h2notify", started: true, env: env) with { ProcessHost = host2 })).Should().BeTrue();
+        second.IsRunning.Should().BeTrue("使用者的這一輪還在進行");
+
+        Open("tool");
+        var rest = await log2.UntilAsync(e => e is AgentTurnCompletedEvent, seconds: 20);
+        rest.OfType<AgentTurnCompletedEvent>().Single().Outcome.Should().Be(AgentTurnOutcome.Completed);
+        await Task.Delay(1500);   // 超過 NotificationTurnTimeout
+        log2.Drain(200);
+
+        second.IsRunning.Should().BeFalse();
+        second.HasLiveBackgroundWork.Should().BeFalse(
+            "通知已經併進使用者的那一輪、CLI 不會另外開一輪：等過了就不再算（不然這個對話一直「等背景工作回報」，換帳戶之後還擋著 app 更新）");
+        second.IsAtSafePoint.Should().BeTrue();
+        log2.All.OfType<AgentSafePointChangedEvent>().Last().HasLiveBackgroundWork.Should().BeFalse("中樞以這個事件知道背景工作已經沒了");
+        await second.CloseAsync();
+    }
+
     [Fact]
     public async Task 放開之後放棄_同一個會話接回_這一輪接著進行()
     {

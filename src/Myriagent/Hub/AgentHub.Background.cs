@@ -31,8 +31,11 @@ internal sealed partial class AgentHub
         /// <summary>跑完、還沒接續的背景指令（執行中跑完的等這一輪結束再接續）</summary>
         public readonly List<AgentBackgroundCommandFinishedEvent> PendingBackgroundFinished = new();
 
-        /// <summary>從使用者上一次送出起，背景指令跑完自動接續了幾次（上限 BackgroundWorkRules.MaxAutoContinues）</summary>
-        public int BackgroundContinues;
+        /// <summary>
+        /// 背景工作跑完自動接續的時刻（UTC；上限 BackgroundWorkRules.CanAutoContinue：一段時間內最多幾次）。使用者送出就清空；
+        /// 只在記憶體（app 重開後從頭算）
+        /// </summary>
+        public readonly List<DateTime> BackgroundContinueTimes = new();
 
         /// <summary>
         /// CLI 換版停掉了這個對話的背景工作、還沒送出的確認訊息（AgentHub.Restart.cs 的 QueueBackgroundCheck）：CLI 更新完、對話閒置時送；
@@ -147,9 +150,12 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 有跑完、還沒接續的背景指令就隱藏送出接續訊息（提示「背景指令已結束：…，代理接著處理」）；回傳有沒有送出。
-    /// 排隊的訊息暫停中（停止或失敗之後）、或從使用者上一次送出起已自動接續 MaxAutoContinues 次時不送，只加提示說明；
+    /// 排隊的訊息暫停中（停止或失敗之後）、或短時間內已自動接續太多次（BackgroundWorkRules.CanAutoContinue）時不送，只加提示說明；
     /// 為了等提問的回答而停下、還沒回答時不送也不加提示（跑完的留著，之後再接續）
     /// </summary>
+    /// <summary>自動接續的上限用的時鐘（UTC；測試換掉）</summary>
+    internal Func<DateTime> BackgroundContinueClock { get; set; } = () => DateTime.UtcNow;
+
     private bool ContinueAfterBackground(ConversationState c)
     {
         if (c.PendingBackgroundFinished.Count == 0)
@@ -163,24 +169,25 @@ internal sealed partial class AgentHub
         var finished = c.PendingBackgroundFinished.ToList();
         c.PendingBackgroundFinished.Clear();
         bool queuePaused = c.Queue.Count > 0;
-        if (queuePaused || c.BackgroundContinues >= BackgroundWorkRules.MaxAutoContinues)
+        var now = BackgroundContinueClock();
+        if (queuePaused || !BackgroundWorkRules.CanAutoContinue(c.BackgroundContinueTimes, now))
         {
             Journal("bg.notContinued", c, new JObject
             {
                 ["why"] = queuePaused ? "queuePaused" : "limit",
-                ["continues"] = c.BackgroundContinues,
+                ["continues"] = BackgroundWorkRules.RecentAutoContinues(c.BackgroundContinueTimes, now),
                 ["finished"] = new JArray(finished.Select(f => BackgroundJournalRules.Clip(f.Title))),
             });
             AddItem(c, new AgentChatItem { Kind = AgentItemKind.Notice, Text = BackgroundWorkRules.NotContinuedNotice(finished, queuePaused), NoticeKind = AgentNoticeKind.BackgroundTask });
             SaveConversation(c, saveItems: true);
             return false;
         }
-        c.BackgroundContinues++;
+        int continues = BackgroundWorkRules.NoteAutoContinue(c.BackgroundContinueTimes, now);
         var stillRunning = BackgroundOf(c)?.Tools ?? Array.Empty<AgentBackgroundTool>();
-        Log.Info($"對話 {c.Meta.Id} 的背景指令結束（{finished.Count} 個），隱藏送出接續訊息（第 {c.BackgroundContinues} 次）");
+        Log.Info($"對話 {c.Meta.Id} 的背景指令結束（{finished.Count} 個），隱藏送出接續訊息（近 1 小時第 {continues} 次）");
         Journal("bg.continue", c, new JObject
         {
-            ["continues"] = c.BackgroundContinues,
+            ["continues"] = continues,
             ["finished"] = new JArray(finished.Select(f => BackgroundJournalRules.Clip(f.Title))),
             ["stillRunning"] = stillRunning.Count > 0 ? BackgroundJournalRules.Tools(stillRunning) : null,
         });

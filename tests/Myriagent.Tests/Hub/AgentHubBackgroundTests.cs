@@ -272,27 +272,69 @@ public sealed class AgentHubBackgroundTests
     }
 
     [Fact]
-    public void Codex背景指令_連續自動接續有上限_使用者送出後重新計算()
+    public void Codex背景指令_短時間內自動接續有上限_過了這段時間照常接續_使用者送出後重新計算()
     {
         using var h = new HubHarness();
+        var now = new DateTime(2026, 12, 19, 3, 34, 0, DateTimeKind.Utc);
+        h.Hub.BackgroundContinueClock = () => now;
         var (id, s) = CodexTurnWithBackground(h);
         h.CompleteTurn(s);
         for (int i = 0; i < BackgroundWorkRules.MaxAutoContinues; i++)
         {
+            now = now.AddMinutes(1);
             h.Raise(s, new AgentBackgroundCommandFinishedEvent("bg" + i, "npm test", AgentItemStatus.Done, 0, null));
             h.IsRunning(id).Should().BeTrue();
             h.CompleteTurn(s);
         }
         s.Sent.Count.Should().Be(1 + BackgroundWorkRules.MaxAutoContinues);
 
+        now = now.AddMinutes(1);
         h.Raise(s, new AgentBackgroundCommandFinishedEvent("bgx", "npm test", AgentItemStatus.Done, 0, null));
         s.Sent.Count.Should().Be(1 + BackgroundWorkRules.MaxAutoContinues, "代理每次接續又開新的背景指令時不能無限循環");
-        h.Items(id).Last().Text.Should().Contain("代理已連續自動接著處理 10 次");
+        h.Items(id).Last().Text.Should().Contain("代理在 1 小時內已經自動接著處理 10 次");
+
+        // 密集的那一串過了一小時：之後跑完的背景指令照常接續（循環已經被上面那一次打斷了）
+        now = now.AddMinutes(61);
+        h.Raise(s, new AgentBackgroundCommandFinishedEvent("bgz", "npm test", AgentItemStatus.Done, 0, null));
+        s.Sent.Count.Should().Be(2 + BackgroundWorkRules.MaxAutoContinues, "上限擋的是短時間內的密集循環，不是從此不再接續");
+        h.CompleteTurn(s);
+
+        for (int i = 1; i < BackgroundWorkRules.MaxAutoContinues; i++)
+        {
+            h.Raise(s, new AgentBackgroundCommandFinishedEvent("bgq" + i, "npm test", AgentItemStatus.Done, 0, null));
+            h.CompleteTurn(s);
+        }
+        s.Sent.Count.Should().Be(1 + 2 * BackgroundWorkRules.MaxAutoContinues);
+        h.Raise(s, new AgentBackgroundCommandFinishedEvent("bgr", "npm test", AgentItemStatus.Done, 0, null));
+        s.Sent.Count.Should().Be(1 + 2 * BackgroundWorkRules.MaxAutoContinues, "又是一小時內的第 11 次");
 
         h.Send(h.Main, id, "繼續");
         h.CompleteTurn(s);
         h.Raise(s, new AgentBackgroundCommandFinishedEvent("bgy", "npm test", AgentItemStatus.Done, 0, null));
-        s.Sent.Count.Should().Be(3 + BackgroundWorkRules.MaxAutoContinues, "使用者送出之後重新計算");
+        s.Sent.Count.Should().Be(3 + 2 * BackgroundWorkRules.MaxAutoContinues, "使用者送出之後重新計算");
+    }
+
+    /// <summary>
+    /// 2026-12-19 實機：製片的對話每一批背景指令跑 16 分鐘～4 小時，使用者送出一次之後自動接續 10 次（6.5 小時），
+    /// 之後跑完的三批都沒有人接著處理、停了十幾個小時——以前的上限不看時間
+    /// </summary>
+    [Fact]
+    public void Codex背景指令_每一批都跑很久的長時間工作_不受自動接續上限影響()
+    {
+        using var h = new HubHarness();
+        var now = new DateTime(2026, 12, 19, 3, 34, 0, DateTimeKind.Utc);
+        h.Hub.BackgroundContinueClock = () => now;
+        var (id, s) = CodexTurnWithBackground(h);
+        h.CompleteTurn(s);
+        for (int i = 0; i < 3 * BackgroundWorkRules.MaxAutoContinues; i++)
+        {
+            now = now.AddMinutes(16);
+            h.Raise(s, new AgentBackgroundCommandFinishedEvent("bg" + i, "node make-videos.mjs", AgentItemStatus.Done, 0, TimeSpan.FromMinutes(16)));
+            h.IsRunning(id).Should().BeTrue("第 " + (i + 1) + " 批跑完也要接著處理");
+            h.CompleteTurn(s);
+        }
+        s.Sent.Count.Should().Be(1 + 3 * BackgroundWorkRules.MaxAutoContinues);
+        h.Items(id).Should().NotContain(i => i.Text != null && i.Text.Contains("這次沒有自動接續"));
     }
 
     [Fact]

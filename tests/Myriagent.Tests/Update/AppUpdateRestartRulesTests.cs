@@ -79,6 +79,33 @@ public sealed class AppUpdateRestartRulesTests
     }
 
     /// <summary>
+    /// 2026-12-19 實機：一個對話換帳戶前留下的程序一直算有背景工作，更新被擋了 16 小時；橫幅只寫「有對話的背景工作還在跑」，
+    /// 看不出要去看哪一個。被背景工作擋著時說出是哪幾個對話
+    /// </summary>
+    [Fact]
+    public void 被背景工作擋著的說明_說出是哪幾個對話_太多只列前幾個_沒有標題與太長的標題()
+    {
+        var generic = AppUpdateRestartRules.DescribeBlocker(AppRestartBlocker.BackgroundWork);
+        AppUpdateRestartRules.DescribeBackgroundWork([]).Should().Be(generic, "一個都列不出來：照原本的說法");
+        AppUpdateRestartRules.DescribeBackgroundWork(["商品圖"]).Should().Be("「商品圖」的背景工作還在跑，全部結束後再重啟");
+        AppUpdateRestartRules.DescribeBackgroundWork(["甲", "乙", "丙"]).Should().Be("「甲」、「乙」、「丙」的背景工作還在跑，全部結束後再重啟");
+        AppUpdateRestartRules.DescribeBackgroundWork(["甲", "乙", "丙", "丁", "戊"]).Should()
+            .Be("「甲」、「乙」、「丙」等 5 個對話的背景工作還在跑，全部結束後再重啟");
+        AppUpdateRestartRules.DescribeBackgroundWork([null, "  "]).Should()
+            .Be("「未命名的對話」、「未命名的對話」的背景工作還在跑，全部結束後再重啟");
+
+        var full = new string('長', AppUpdateRestartRules.BlockerTitleLength);
+        AppUpdateRestartRules.DescribeBackgroundWork([full]).Should().Be("「" + full + "」的背景工作還在跑，全部結束後再重啟", "剛好那麼長的不截");
+        AppUpdateRestartRules.DescribeBackgroundWork([full + "尾巴"]).Should().Be("「" + full + "…」的背景工作還在跑，全部結束後再重啟");
+        var faces = string.Concat(Enumerable.Repeat("\U0001F600", AppUpdateRestartRules.BlockerTitleLength));
+        AppUpdateRestartRules.DescribeBackgroundWork([faces + "\U0001F600"]).Should().StartWith("「" + faces + "…」", "不把一個表情符號切成兩半");
+
+        // 網頁以「背景工作」四個字判斷按鈕要寫「等背景工作結束再更新」（appupdate.js 的 restartAction）
+        foreach (var text in new[] { generic, AppUpdateRestartRules.DescribeBackgroundWork(["甲"]), AppUpdateRestartRules.DescribeBackgroundWork(["甲", "乙", "丙", "丁"]) })
+            text.Should().Contain("背景工作").And.EndWith("全部結束後再重啟");
+    }
+
+    /// <summary>
     /// 2026-10-28 使用者要求桌面版換版一直等到背景工作都完成（以前排空最多等 30 分鐘就停掉，先停下的對話這段時間一直停著）：
     /// 有對話的背景工作還在跑就不開始，按「立即重啟」也等（重啟會停掉它們）；系統工作與冷卻照舊優先說明
     /// </summary>

@@ -152,11 +152,50 @@ public sealed class BackgroundWorkRulesTests
     }
 
     [Fact]
+    public void 自動接續的上限_只算一小時內的次數_過了就不算_時刻比現在晚的照算()
+    {
+        var now = new DateTime(2026, 12, 19, 10, 0, 0, DateTimeKind.Utc);
+        var times = new List<DateTime>();
+        BackgroundWorkRules.CanAutoContinue(times, now).Should().BeTrue();
+        for (int i = 1; i <= BackgroundWorkRules.MaxAutoContinues; i++)
+        {
+            BackgroundWorkRules.CanAutoContinue(times, now).Should().BeTrue("第 " + i + " 次");
+            BackgroundWorkRules.NoteAutoContinue(times, now).Should().Be(i);
+            now = now.AddMinutes(1);
+        }
+        BackgroundWorkRules.CanAutoContinue(times, now).Should().BeFalse("一小時內已經 10 次");
+        BackgroundWorkRules.RecentAutoContinues(times, now).Should().Be(BackgroundWorkRules.MaxAutoContinues);
+
+        // 最早的那一次滿一小時：空出一次
+        var first = times[0];
+        BackgroundWorkRules.CanAutoContinue(times, first + BackgroundWorkRules.AutoContinueWindow - TimeSpan.FromSeconds(1)).Should().BeFalse();
+        var later = first + BackgroundWorkRules.AutoContinueWindow;
+        BackgroundWorkRules.CanAutoContinue(times, later).Should().BeTrue();
+        BackgroundWorkRules.NoteAutoContinue(times, later).Should().Be(BackgroundWorkRules.MaxAutoContinues, "記的時候順便丟掉已經不在這段時間裡的");
+        times.Should().NotContain(first).And.HaveCount(BackgroundWorkRules.MaxAutoContinues);
+
+        // 每一批都隔很久（實機：16 分鐘～4 小時一批）：永遠碰不到上限
+        var slow = new List<DateTime>();
+        var t = now;
+        for (int i = 0; i < 100; i++)
+        {
+            BackgroundWorkRules.CanAutoContinue(slow, t).Should().BeTrue();
+            BackgroundWorkRules.NoteAutoContinue(slow, t).Should().BeLessThanOrEqualTo(4);
+            t = t.AddMinutes(16);
+        }
+
+        // 系統時間被往回調：比現在晚的照算（寧可多算；使用者送出就清空）
+        var future = Enumerable.Range(0, BackgroundWorkRules.MaxAutoContinues).Select(i => now.AddHours(2)).ToList();
+        BackgroundWorkRules.CanAutoContinue(future, now).Should().BeFalse();
+        BackgroundWorkRules.AutoContinueLimitText.Should().Be("代理在 1 小時內已經自動接著處理 10 次");
+    }
+
+    [Fact]
     public void NotContinuedNotice_說明為什麼沒有自動接續()
     {
         var finished = new[] { Finished("a", AgentItemStatus.Done, 0, null) };
         BackgroundWorkRules.NotContinuedNotice(finished, queuePaused: true).Should().Be("背景指令已結束：`a`（結束碼 0）。排隊的訊息暫停中，這次沒有讓代理自動接著處理，按送出繼續。");
-        BackgroundWorkRules.NotContinuedNotice(finished, queuePaused: false).Should().Be($"背景指令已結束：`a`（結束碼 0）。代理已連續自動接著處理 {BackgroundWorkRules.MaxAutoContinues} 次，這次沒有自動接續；要它處理就送一則訊息。");
+        BackgroundWorkRules.NotContinuedNotice(finished, queuePaused: false).Should().Be($"背景指令已結束：`a`（結束碼 0）。代理在 1 小時內已經自動接著處理 {BackgroundWorkRules.MaxAutoContinues} 次，這次沒有自動接續；要它處理就送一則訊息。");
     }
 
     [Fact]

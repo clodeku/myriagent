@@ -460,6 +460,24 @@ public abstract class ClaudeSessionFakeCliTestsBase : IDisposable
                     Say 'watching again'
                     Emit ('{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"watching again","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"' + $sessionId + '"}')
                 }
+                'h2notify' {
+                    # agent host H2, field case 2026-12-18: a background command finishes while the host turn is still running a
+                    # foreground tool. The CLI folds the notification into that turn (it never opens a turn of its own). The test
+                    # detaches right after the notification and attaches from another session
+                    StartOwn $m
+                    Emit '{"type":"assistant","message":{"id":"m_nb","content":[{"type":"tool_use","id":"tu_nb","name":"Bash","input":{"command":"publish release","run_in_background":true}}]},"parent_tool_use_id":null}'
+                    Emit ('{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"nb","tool_use_id":"tu_nb","task_type":"local_bash","description":"publish release"}],"session_id":"' + $sessionId + '"}')
+                    Emit ('{"type":"system","subtype":"task_started","task_id":"nb","tool_use_id":"tu_nb","description":"publish release","is_backgrounded":true,"task_type":"local_bash","session_id":"' + $sessionId + '"}')
+                    Emit '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_nb","content":"Command running in background with ID: nb"}]},"parent_tool_use_id":null}'
+                    Emit '{"type":"assistant","message":{"id":"m_nf","content":[{"type":"tool_use","id":"tu_nf","name":"Bash","input":{"command":"tail release.log"}}]},"parent_tool_use_id":null}'
+                    while (-not (Test-Path (Join-Path $env:FAKE_GATE 'end'))) { Start-Sleep -Milliseconds 50 }
+                    Emit ('{"type":"system","subtype":"task_notification","task_id":"nb","tool_use_id":"tu_nb","status":"completed","summary":"publish release","session_id":"' + $sessionId + '"}')
+                    Emit ('{"type":"system","subtype":"background_tasks_changed","tasks":[],"session_id":"' + $sessionId + '"}')
+                    while (-not (Test-Path (Join-Path $env:FAKE_GATE 'tool'))) { Start-Sleep -Milliseconds 50 }
+                    Emit '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_nf","content":"published"}]},"parent_tool_use_id":null}'
+                    Say 'all done'
+                    DoneFor $m.uuid
+                }
                 'bgtask' {
                     # Measured E-11 (2.1.296): a run_in_background command lists itself in background_tasks_changed and
                     # task_started (tool_use_id), the tool result says it runs in the background and the turn ends; later it

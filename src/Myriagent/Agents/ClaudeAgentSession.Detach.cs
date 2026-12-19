@@ -523,6 +523,7 @@ internal sealed partial class ClaudeAgentSession
         };
         ReplayState? replaying = null;
         bool unwatched;
+        long notificationStamp;
         lock (gate)
         {
             if (disposed || process != null || running)
@@ -590,6 +591,7 @@ internal sealed partial class ClaudeAgentSession
             lastSafePoint = default;
             if (state.Turn is { } turn)
                 ApplyTurnLocked(turn);
+            notificationStamp = notificationTurnSince;
             if (replaying == null)
                 SyncFromParserLocked();
             unwatched = !watched;
@@ -613,6 +615,11 @@ internal sealed partial class ClaudeAgentSession
         }
         // CLI 記著上一個 app 最後說的「有沒有人看」：照現在的再說一次（沒人看時它每秒才送一行）
         _ = WriteQuietlyAsync(attached, ClaudeStreamRules.BuildSetWatchedRequest(NextRequestId("watch"), !unwatched));
+        // 放開時還在等「背景工作完成之後 CLI 自己開的那一輪」：接回之後重新計時。原本排的逾時認的是放開前的程序物件
+        // （換版的話跟著上一個 app 一起沒了），不重排的話，通知其實已經併進使用者的那一輪、CLI 不會另外開一輪時，
+        // 這個會話就一直算有背景工作——清單是空的，卻一直「等背景工作回報」，換帳戶之後還被當成留守的程序擋著 app 更新
+        if (notificationStamp != 0)
+            ScheduleNotificationTurnTimeout(attached, notificationStamp);
         return true;
     }
 

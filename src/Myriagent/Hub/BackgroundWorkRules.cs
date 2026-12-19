@@ -163,8 +163,36 @@ internal static class BackgroundWorkRules
 
     // ───── Codex 的背景指令跑完時接著做（Codex 不會自己開一輪；protocol-notes「Codex 的背景指令」） ─────
 
-    /// <summary>沒有使用者送出的訊息之間，最多連續自動接續幾次（代理每次接續又開新的背景指令時不會無限循環）</summary>
+    /// <summary>
+    /// 自動接續的上限：AutoContinueWindow 這段時間裡最多幾次。擋的是「代理每次接續又開一個馬上結束的背景指令」這種密集的循環；
+    /// 每個背景指令跑幾十分鐘、幾小時的長時間工作不受限（2026-12-19 以前是「使用者兩次送出之間最多 10 次」、不看時間：
+    /// 實機一個每批跑 1～4 小時的製片對話，第 10 次之後跑完的三批都沒有人接著處理，停了十幾個小時）
+    /// </summary>
     internal const int MaxAutoContinues = 10;
+
+    /// <summary>自動接續的上限看多久以內的次數</summary>
+    internal static readonly TimeSpan AutoContinueWindow = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// 這段時間裡已經自動接續了幾次（times：各次的時刻，UTC）。時刻比現在晚的（系統時間被往回調）照算：寧可多算，使用者送出就重新計算
+    /// </summary>
+    internal static int RecentAutoContinues(IReadOnlyList<DateTime> times, DateTime now)
+        => (times ?? throw new ArgumentNullException(nameof(times))).Count(t => now - t < AutoContinueWindow);
+
+    /// <summary>現在能不能再自動接續一次</summary>
+    internal static bool CanAutoContinue(IReadOnlyList<DateTime> times, DateTime now) => RecentAutoContinues(times, now) < MaxAutoContinues;
+
+    /// <summary>記下一次自動接續、丟掉已經不在這段時間裡的；回傳這段時間裡的次數（含這一次）</summary>
+    internal static int NoteAutoContinue(List<DateTime> times, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(times);
+        times.RemoveAll(t => now - t >= AutoContinueWindow);
+        times.Add(now);
+        return times.Count;
+    }
+
+    /// <summary>提示裡說明上限的那半句：「代理在 1 小時內已經自動接著處理 10 次」</summary>
+    internal static string AutoContinueLimitText => $"代理在 {(int)AutoContinueWindow.TotalHours} 小時內已經自動接著處理 {MaxAutoContinues} 次";
 
     /// <summary>一個背景指令的一行說明：「`npm test`（結束碼 1，執行了 2 分 5 秒）」；被拒絕的寫「沒有執行」</summary>
     public static string Describe(AgentBackgroundCommandFinishedEvent finished)
@@ -207,13 +235,13 @@ internal static class BackgroundWorkRules
     }
 
     /// <summary>
-    /// 背景指令跑完但沒有自動接續時的提示（排隊的訊息暫停中、或已連續自動接續太多次）：說明原因，要代理處理就自己送出
+    /// 背景指令跑完但沒有自動接續時的提示（排隊的訊息暫停中、或短時間內已自動接續太多次）：說明原因，要代理處理就自己送出
     /// </summary>
     public static string NotContinuedNotice(IReadOnlyList<AgentBackgroundCommandFinishedEvent> finished, bool queuePaused)
         => "背景指令已結束：" + string.Join("、", (finished ?? throw new ArgumentNullException(nameof(finished))).Select(Describe)) + "。"
            + (queuePaused
                ? "排隊的訊息暫停中，這次沒有讓代理自動接著處理，按送出繼續。"
-               : $"代理已連續自動接著處理 {MaxAutoContinues} 次，這次沒有自動接續；要它處理就送一則訊息。");
+               : AutoContinueLimitText + "，這次沒有自動接續；要它處理就送一則訊息。");
 
     private static string DurationText(TimeSpan d)
         => d.TotalHours >= 1 ? $"{(int)d.TotalHours} 小時 {d.Minutes} 分"

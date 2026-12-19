@@ -357,6 +357,14 @@ public sealed class AppUpdateCoordinatorTests
     }
 
     /// <summary>Codex 對話正在執行工具：排空要等它，不會馬上停下</summary>
+    /// <summary>被背景工作擋著時橫幅的說明：說出是哪幾個對話（AppUpdateRestartRules.DescribeBackgroundWork）</summary>
+    private static string BackgroundBlocker(Fixture f)
+    {
+        var titles = f.H.OnUi(() => f.H.Hub.BackgroundWorkBlockerTitles());
+        titles.Should().NotBeEmpty("有對話的背景工作擋著");
+        return AppUpdateRestartRules.DescribeBackgroundWork(titles);
+    }
+
     private static FakeSession StartBusyCodex(Fixture f)
     {
         var (_, s) = f.H.StartConversation(f.H.Main, f.H.Codex, "做事");
@@ -652,7 +660,7 @@ public sealed class AppUpdateCoordinatorTests
     public async Task 有對話的背景工作在跑_不開始排空_按立即重啟也等_背景工作結束就馬上開始()
     {
         using var f = await Fixture.CreateAsync();
-        var (_, scraper) = f.H.StartConversation(f.H.Main, f.H.Claude, "背景擷取");
+        var (scraperId, scraper) = f.H.StartConversation(f.H.Main, f.H.Claude, "背景擷取");
         f.H.ProcessStarted(scraper, "s1", ClaudeOld);
         f.H.CompleteTurn(scraper);
         scraper.HasLiveBackgroundWork = true;
@@ -661,7 +669,10 @@ public sealed class AppUpdateCoordinatorTests
         f.Tick();
         f.Coordinator.Draining.Should().BeFalse("重啟會停掉背景工作");
         f.H.OnUi(() => f.H.Hub.AppUpdateDraining).Should().BeFalse("沒有任何對話被停下");
-        f.LastState()!.Value<string>("blocker").Should().Be(AppUpdateRestartRules.DescribeBlocker(AppRestartBlocker.BackgroundWork));
+        // 說出是哪個對話擋著（2026-12-19：只寫「有對話」時，被一個對話擋了 16 小時也看不出要去看哪一個）；執行中、沒有背景工作的那個不列
+        var scraperTitle = f.H.OnUi(() => f.H.Hub.GetConversation(scraperId)!.Title);
+        f.LastState()!.Value<string>("blocker").Should().Be(AppUpdateRestartRules.DescribeBackgroundWork([scraperTitle]))
+            .And.StartWith("「").And.Contain("背景工作還在跑");
 
         f.H.Command(f.H.Main, "appUpdateRestartNow");
         await f.H.Ui.DrainAsync();
@@ -705,8 +716,7 @@ public sealed class AppUpdateCoordinatorTests
         held.Restarts.All[1].AutoContinue.Should().BeTrue();
         busy.Restarts.Count.Should().Be(0, "背景工作沒有被停掉");
         File.Exists(ResumeFileStore.PathFor(f.H.Temp.Root)).Should().BeFalse();
-        f.LastState()!.Value<string>("blocker").Should().Be(AppUpdateRestartRules.DescribeBlocker(AppRestartBlocker.BackgroundWork),
-            "說明在等背景工作，不是「稍後再試」");
+        f.LastState()!.Value<string>("blocker").Should().Be(BackgroundBlocker(f), "說明在等背景工作，不是「稍後再試」");
 
         busy.HasLiveBackgroundWork = false;
         f.Tick();
@@ -760,7 +770,7 @@ public sealed class AppUpdateCoordinatorTests
         f.Shell.AnyWindowForeground = false;
         f.Tick();
         f.Coordinator.Draining.Should().BeFalse("取消後回到一般：照樣等背景工作都結束");
-        f.LastState()!.Value<string>("blocker").Should().Be(AppUpdateRestartRules.DescribeBlocker(AppRestartBlocker.BackgroundWork));
+        f.LastState()!.Value<string>("blocker").Should().Be(BackgroundBlocker(f));
     }
 
     [Fact]

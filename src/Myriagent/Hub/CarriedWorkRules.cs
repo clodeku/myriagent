@@ -193,12 +193,12 @@ internal static class CarriedWorkRules
     public static string AttachedNotice(IReadOnlyList<CarriedResult> results)
         => "背景工作已結束：" + Listed(results) + "，結果已附在這則訊息交給代理。";
 
-    /// <summary>有結果但這次沒有讓代理自動接著處理（排隊的訊息暫停中、已連續自動接續太多次）：結果留著，下一則送出時附上</summary>
+    /// <summary>有結果但這次沒有讓代理自動接著處理（排隊的訊息暫停中、短時間內已自動接續太多次）：結果留著，下一則送出時附上</summary>
     public static string NotContinuedNotice(IReadOnlyList<CarriedResult> results, bool queuePaused)
         => "背景工作已結束：" + Listed(results) + "。"
            + (queuePaused
                ? "排隊的訊息暫停中，這次沒有讓代理自動接著處理；結果會附在下一則送出的訊息交給代理。"
-               : $"代理已連續自動接著處理 {BackgroundWorkRules.MaxAutoContinues} 次，這次沒有自動接續；結果會附在你的下一則訊息交給代理。");
+               : BackgroundWorkRules.AutoContinueLimitText + "，這次沒有自動接續；結果會附在你的下一則訊息交給代理。");
 
     /// <summary>留守的程序被收掉、背景工作跟著停了的提示（why：一句原因，例如「原本的程序意外結束」）</summary>
     public static string LostNotice(IReadOnlyList<string> labels, int count, string why)

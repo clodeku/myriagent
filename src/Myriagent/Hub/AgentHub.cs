@@ -1671,7 +1671,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 使用者送出（本機或遠端）：背景指令跑完的自動接續、API 過載的自動重試重新算次數（AgentHub.Background.cs、AgentHub.OverloadRetry.cs）
         if (hiddenNotice == null)
         {
-            c.BackgroundContinues = 0;
+            c.BackgroundContinueTimes.Clear();
             c.QuotaResumeAttempts = 0;
             c.OverloadRetries = 0;
         }

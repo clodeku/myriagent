@@ -341,6 +341,53 @@ public class AgentHubCarriedSessionTests
         await h.WaitUntilAsync(() => s1.Disposed, "都結束了：關掉舊程序");
     }
 
+    /// <summary>
+    /// 自動接續的上限看的是一小時內的次數（BackgroundWorkRules.CanAutoContinue）：留守的結果先留著、說明一次，
+    /// 過了這段時間維護時照常交給代理，不必等使用者送訊息
+    /// </summary>
+    [Fact]
+    public void 一小時內自動接續太多次_留守的結果先不交給代理_加提示_過了這段時間維護時交給代理()
+    {
+        using var h = Create(retireMs: 200);
+        var now = new DateTime(2026, 12, 19, 3, 34, 0, DateTimeKind.Utc);
+        h.Ui.Invoke(() => h.Hub.BackgroundContinueClock = () => now);
+        var (id, s1) = h.StartConversation(h.Main, h.Codex, "跑整合測試");
+        h.Raise(s1, new AgentToolStartedEvent("call-1", "執行指令", "bash", "npm run e2e", "npm run e2e"));
+        var e2e = new AgentBackgroundTool("執行指令", "bash", "npm run e2e", null, StopId: "call-1");
+        SetBackground(h, s1, [e2e], ["call-1"]);
+        h.CompleteTurn(s1);
+        // 這一小時的次數先用完：別的背景指令一個接一個跑完、每次都自動接續
+        for (int i = 0; i < BackgroundWorkRules.MaxAutoContinues; i++)
+        {
+            h.Raise(s1, new AgentBackgroundCommandFinishedEvent("x" + i, "npm test", AgentItemStatus.Done, 0, null));
+            h.IsRunning(id).Should().BeTrue();
+            h.CompleteTurn(s1);
+        }
+
+        Switch(h, id, h.Claude2);
+        s1.Disposed.Should().BeFalse();
+        h.Ui.Invoke(() =>
+        {
+            s1.HasLiveBackgroundWork = false;
+            s1.LiveBackgroundTools = [];
+            s1.Raise(new AgentToolCompletedEvent("call-1", AgentItemStatus.Done, "3 passed", []));
+            s1.Raise(new AgentBackgroundWorkEvent(0, []));
+            s1.Raise(new AgentBackgroundCommandFinishedEvent("call-1", "npm run e2e", AgentItemStatus.Done, 0, TimeSpan.FromSeconds(95)));
+        });
+
+        h.Sessions.Skip(1).SelectMany(s => s.Sent.All).Should().BeEmpty("一小時內已經自動接續 10 次：這次不自動交給代理");
+        h.Items(id)[^1].Text.Should().Contain("代理在 1 小時內已經自動接著處理 10 次").And.EndWith("結果會附在你的下一則訊息交給代理。");
+        Maintain(h);
+        h.Sessions.Skip(1).SelectMany(s => s.Sent.All).Should().BeEmpty("還在這一小時裡");
+        h.Items(id).Count(i => i.Text != null && i.Text.Contains("這次沒有自動接續")).Should().Be(1, "同一批結果只說明一次");
+
+        now = now.AddMinutes(61);
+        Maintain(h);
+        var sent = h.Sessions.Skip(1).SelectMany(s => s.Sent.All).Should().ContainSingle("過了這段時間：照常交給代理").Subject;
+        sent.Settings.AccountKey.Should().StartWith(h.Claude2.Id + "|");
+        sent.Input.Text.Should().Contain("1. 執行指令：npm run e2e——已完成");
+    }
+
     [Fact]
     public void 排隊的訊息暫停中_不自動叫代理_加提示_結果附在下一則送出的訊息()
     {

@@ -1788,7 +1788,7 @@ app 自我更新的狀態（`init.appUpdate`、`appUpdate` 訊息；設計 9.7�
 | `available`、`staged` | string | 有的新版、已備妥的版本（版本號） |
 | `downloaded`、`total` | number | 下載進度（位元組）：`downloaded` 是 zip 已下載的位元組（宿主最多每 300 毫秒更新一次），`total` 是解壓後的總大小（manifest 的 `totalBytes`）。兩者單位不同、不能相除，網頁只顯示已下載的 MB |
 | `detail` | string | blocked／failed／disabled 的原因。idle 時可能是檢查結果（已是最新版／沒有可用的發佈／已取消），網頁只顯示它、不和「已是最新版」重複；其他階段網頁不顯示（staged 時可能是較新版的檢查問題，以已備妥的版本為準） |
-| `blocker` | string | 已備妥但現在不會自動重啟的原因（CLI 正在更新、登入中、已取消 6 小時、開著 Claude Remote Control 的對話正在使用或等你回應…）；網頁只在 `staged` 時顯示 |
+| `blocker` | string | 已備妥但現在不會自動重啟的原因（CLI 正在更新、登入中、已取消 6 小時、開著 Claude Remote Control 的對話正在使用或等你回應…）；網頁只在 `staged` 時顯示。被背景工作擋著時說出是哪幾個對話（2026-12-19 起：「「標題」、「標題」的背景工作還在跑，全部結束後再重啟」，最多列 3 個、其餘只說總數；句子裡一定有「背景工作」，網頁以它把按鈕寫成「等背景工作結束再更新」） |
 | `waiting` | number | 排空中還沒停下的對話數 |
 | `forced`、`forceAt` | bool、number | 這次排空是「強制更新」（`appUpdateForce`）；`forceAt` 是還沒停下的對話會被強制停下的時間（Unix 毫秒，按下後 1 分鐘（2026-11-26 起，以前 10 分鐘））。排空中才有，其他為 null |
 | `handoverTo` | string | 新版自動接手舊版：使用者開了較新的版本，這一份正在排空、之後換成它（版本號）；`draining`／`restarting` 時才有，其他為 null。取消用同一個 `appUpdateCancel`（只放棄這次切換，不影響 app 自動更新） |

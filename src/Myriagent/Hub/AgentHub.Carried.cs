@@ -698,7 +698,7 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 有還沒交給代理的結果、對話閒置：隱藏送出（提示「背景工作已結束：…，代理接著處理」）；回傳有沒有送出。
-    /// 執行中、換版途中、CLI 更新中、在等提問的回答時先留著（一輪結束、維護時再試）；排隊的訊息暫停中、已連續自動接續太多次時不自動送，
+    /// 執行中、換版途中、CLI 更新中、在等提問的回答時先留著（一輪結束、維護時再試）；排隊的訊息暫停中、短時間內已自動接續太多次時不自動送，
     /// 加提示說明——結果照樣留著，附在下一則送出的訊息後面（TakeCarriedAppendix）。只有使用者自己停掉的（Quiet）不為它叫代理
     /// </summary>
     private bool ContinueAfterCarried(ConversationState c)
@@ -714,9 +714,10 @@ internal sealed partial class AgentHub
             return false;
         var results = c.CarriedResults.ToList();
         bool queuePaused = c.Queue.Count > 0;
-        if (queuePaused || c.BackgroundContinues >= BackgroundWorkRules.MaxAutoContinues)
+        var now = BackgroundContinueClock();
+        if (queuePaused || !BackgroundWorkRules.CanAutoContinue(c.BackgroundContinueTimes, now))
         {
-            // 同一批結果只說明一次
+            // 同一批結果只說明一次（結果留著：之後維護再來時次數降下來了就照常交給代理）
             if (c.CarriedNotContinued == results.Count)
                 return false;
             c.CarriedNotContinued = results.Count;
@@ -728,15 +729,15 @@ internal sealed partial class AgentHub
         }
         c.CarriedResults.Clear();
         c.CarriedNotContinued = 0;
-        c.BackgroundContinues++;
+        int continues = BackgroundWorkRules.NoteAutoContinue(c.BackgroundContinueTimes, now);
         var stillRunning = BackgroundWorkRules.Labels(CarriedTools(c));
         // 還在跑的已經寫在這則裡：送出時不必再附一次說明（TakeCarriedAppendix）
         foreach (var k in LiveCarried(c))
             k.Briefed = true;
-        Log.Info($"對話 {c.Meta.Id} 留守的背景工作結束（{results.Count} 個），隱藏送出交給代理（第 {c.BackgroundContinues} 次）");
+        Log.Info($"對話 {c.Meta.Id} 留守的背景工作結束（{results.Count} 個），隱藏送出交給代理（近 1 小時第 {continues} 次）");
         Journal("carry.continue", c, new JObject
         {
-            ["continues"] = c.BackgroundContinues,
+            ["continues"] = continues,
             ["results"] = new JArray(results.Select(r => BackgroundJournalRules.Clip(r.Label))),
             ["stillRunning"] = stillRunning.Count > 0 ? new JArray(stillRunning) : null,
         });

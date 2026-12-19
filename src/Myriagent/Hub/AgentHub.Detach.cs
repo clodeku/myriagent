@@ -171,6 +171,14 @@ internal sealed partial class AgentHub
         return blockers.Count > 0 ? blockers : null;
     }
 
+    /// <summary>
+    /// 擋著 app 更新的背景工作是哪些對話的標題（橫幅的說明，AppUpdateRestartRules.DescribeBackgroundWork；依標題排序，
+    /// 橫幅的字才不會因為列舉的順序變來變去）。只給這台的畫面與記錄：同步出去的 app.state 只有「被擋著」
+    /// </summary>
+    internal IReadOnlyList<string?> BackgroundWorkBlockerTitles()
+        => conversations.Values.Where(c => UpdateBlockReason(c) != null).Select(c => c.Meta.Title)
+            .OrderBy(t => t ?? string.Empty, StringComparer.Ordinal).ToList();
+
     /// <summary>排空時這個對話放不開：原因記進背景活動日誌（這次排空同一個原因只記一次）</summary>
     private void NoteDetachRefusal(ConversationState c, RestartPlan plan, CliRestartSituation situation)
     {

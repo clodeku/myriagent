@@ -874,7 +874,13 @@ internal sealed class AppUpdateCoordinator : IAppUpdateCommands, IDisposable
     private string? DisplayBlocker()
     {
         var blocker = AppUpdateRestartRules.Blocker(Situation(manager.Status, requested: false));
-        return blocker == AppRestartBlocker.None ? null : AppUpdateRestartRules.DescribeBlocker(blocker);
+        return blocker switch
+        {
+            AppRestartBlocker.None => null,
+            // 說出是哪幾個對話：只寫「有對話」的話，使用者看不出要去看哪一個（2026-12-19 被一個對話擋了 16 小時）
+            AppRestartBlocker.BackgroundWork => AppUpdateRestartRules.DescribeBackgroundWork(hub.BackgroundWorkBlockerTitles()),
+            _ => AppUpdateRestartRules.DescribeBlocker(blocker),
+        };
     }
 
     private void Post(Action action)
