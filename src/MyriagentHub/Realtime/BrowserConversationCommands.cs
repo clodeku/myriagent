@@ -36,7 +36,9 @@ internal sealed class BrowserConversationCommands(
     IBlobStore blobs,
     SnapshotRequester? snapshots = null,
     BrowserDrafts? drafts = null,
-    BrowserConversationSearch? search = null) : IBrowserConversationCommands
+    BrowserConversationSearch? search = null,
+    DeviceDirectory? devices = null,
+    IDevicePresence? presence = null) : IBrowserConversationCommands
 {
     public const string Open = "open";
 
@@ -55,7 +57,10 @@ internal sealed class BrowserConversationCommands(
     /// <summary>臨時對話（2026-11-11）：開一份 ephemeral 的伺服器草稿，嵌進網頁的浮動面板</summary>
     public const string QuickChat = "quickChat";
 
-    public bool Handles(string cmd) => cmd is Open or Close or LoadOlder or Visible or CopyItem || (cmd is NewConversation or QuickChat && drafts is not null)
+    /// <summary>臨時對話的歷史（2026-12-20）：最近的臨時對話（各台電腦留著的），<c>quickChatHistory</c> 只回給發起的連線</summary>
+    public const string QuickChatHistory = "quickChatHistory";
+
+    public bool Handles(string cmd) => cmd is Open or Close or LoadOlder or Visible or CopyItem or QuickChatHistory || (cmd is NewConversation or QuickChat && drafts is not null)
         || (cmd is SearchConversations && search is not null);
 
     public Task<string?> HandleAsync(BrowserConnection connection, string cmd, JObject body, CancellationToken cancellationToken)
@@ -72,6 +77,7 @@ internal sealed class BrowserConversationCommands(
             CopyItem => Copy(connection, body),
             NewConversation when drafts is not null => NewDraft(drafts, connection, body),
             QuickChat when drafts is not null => NewDraft(drafts, connection, body, ephemeral: true),
+            QuickChatHistory => QuickHistory(connection),
             SearchConversations when search is not null => Search(search, connection, body),
             _ => throw new ArgumentOutOfRangeException(nameof(cmd), cmd, "不是對話儲存處理的指令"),
         });
@@ -129,6 +135,21 @@ internal sealed class BrowserConversationCommands(
             return BrowserErrorCodes.NotAvailable;
         SendClosed(store, connection.SessionId, created.Evicted);
         gateway.SendAfterInit(connection, BrowserDraftRules.Message(created.Draft, BrowserDraftRules.PaneId(body["paneId"])));
+        return null;
+    }
+
+    /// <summary>
+    /// quickChatHistory（2026-12-20）：讀一次最近的臨時對話（短的唯讀交易，同 copyItem），只回給發起的連線。協作人送不到這裡（不在他的白名單）
+    /// </summary>
+    private string? QuickHistory(BrowserConnection connection)
+    {
+        var read = reader.ListEphemeral(ConversationViewRules.QuickHistoryMax);
+        // 裝置的名稱與在不在線同清單（ConversationViews.DeviceOf；裝置目錄與連線名冊都可以從這條執行緒讀）
+        ConversationDeviceInfo DeviceOf(string? owner) => owner is null
+            ? ConversationDeviceInfo.None
+            : ConversationViewRules.Device(owner, devices?.Get(owner), read.DeviceNames.TryGetValue(owner, out var name) ? name : null, presence?.IsOnline(owner) ?? false);
+        gateway.SendAfterInit(connection, ConversationGatewayRules.QuickHistoryMessage(
+            read.Rows.Select(row => ConversationViewRules.QuickHistoryItem(row, DeviceOf(row.OwnerDeviceId)))));
         return null;
     }
 

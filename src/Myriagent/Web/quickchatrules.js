@@ -92,3 +92,79 @@ export function speechChunks(text, max = 160) {
 
 /** 朗讀的文字（瀏覽器版從畫面上的回覆取）：程式碼區塊換成一句說明、空白合併（同 C# 的 QuickChatRules.SpeechText） */
 export const CODE_BLOCK_SPOKEN = '（這裡有一段程式碼，略過）';
+
+// ───── 歷史（2026-12-20 使用者要求：保留最近 10 則，開面板時可以回顧與接續） ─────
+
+/** 留最近幾則（同 C# 的 QuickChatRules.KeepRecent；宿主的 quickChatHistory 另帶 keep） */
+export const QUICK_KEEP = 10;
+
+/** 歷史清單裡標題最多顯示幾個字 */
+export const QUICK_TITLE_MAX = 60;
+
+const str = (v) => (typeof v === 'string' && v ? v : null);
+
+/**
+ * quickChatHistory 的 items → 歷史清單的列：新到舊（同時間的照原本的順序）、最多 keep 則、形狀不對與 id 重複的丟掉。
+ * 一列 { id, title, updatedAt, accountId, provider, deviceId, deviceName, offline, status }（offline＝瀏覽器版：留著它的那台電腦現在離線）；
+ * status 取最要緊的一個：'waiting'（等你回應）> 'running' > 'background' > 'unread'，都沒有是 null
+ */
+export function historyList(items, keep = QUICK_KEEP) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const rows = [];
+  items.forEach((it, i) => {
+    if (!it || typeof it !== 'object' || !str(it.id) || seen.has(it.id)) return;
+    seen.add(it.id);
+    rows.push({
+      id: it.id,
+      title: historyTitle(it.title),
+      updatedAt: typeof it.updatedAt === 'number' && Number.isFinite(it.updatedAt) ? it.updatedAt : 0,
+      accountId: str(it.accountId),
+      provider: str(it.provider),
+      deviceId: str(it.deviceId),
+      deviceName: str(it.deviceName),
+      offline: it.deviceOnline === false,
+      status: it.waiting === true ? 'waiting' : it.running === true ? 'running' : it.background === true ? 'background' : it.unread === true ? 'unread' : null,
+      i,
+    });
+  });
+  rows.sort((a, b) => (b.updatedAt - a.updatedAt) || (a.i - b.i));
+  const n = Number.isInteger(keep) && keep > 0 ? keep : QUICK_KEEP;
+  return rows.slice(0, n).map(({ i, ...row }) => row);
+}
+
+/** 歷史清單的標題：第一則問的話（宿主取的標題）；空的是「（沒有標題）」、太長截短 */
+export function historyTitle(title) {
+  const t = typeof title === 'string' ? title.replace(/\s+/g, ' ').trim() : '';
+  if (!t) return '（沒有標題）';
+  return t.length > QUICK_TITLE_MAX ? t.slice(0, QUICK_TITLE_MAX - 1) + '…' : t;
+}
+
+const STATUS_TEXT = { waiting: '等你回應', running: '執行中', background: '背景工作執行中', unread: '有新的回覆' };
+
+/**
+ * 一列下面的說明：「3 小時前 · 帳戶 · 電腦 · 執行中」——time 是呼叫端格式化好的時間、account 是帳戶的名稱（沒有就用代理種類）；空的略過。
+ * current＝面板上開著的就是這一則：最前面寫「目前這一則」
+ */
+export function historyDesc(row, time, account, current = false) {
+  if (!row) return '';
+  const parts = [];
+  if (current) parts.push('目前這一則');
+  if (time) parts.push(time);
+  const who = str(account) || row.provider;
+  if (who) parts.push(who);
+  if (row.deviceName) parts.push(row.offline ? row.deviceName + '（離線）' : row.deviceName);
+  if (row.status && STATUS_TEXT[row.status]) parts.push(STATUS_TEXT[row.status]);
+  return parts.join(' · ');
+}
+
+/** 從清單拿掉一則（刪掉之後先這樣畫，宿主或伺服器回的新清單到了再換）；all＝全部 */
+export function historyWithout(rows, id, all = false) {
+  if (!Array.isArray(rows) || all) return [];
+  return rows.filter((r) => r && r.id !== id);
+}
+
+/** 空白畫面（新的臨時對話）列的最近幾則：不含面板上這一則（草稿不在清單裡，一般用不到） */
+export function historyForEmpty(rows, currentId) {
+  return Array.isArray(rows) ? rows.filter((r) => r && r.id !== currentId) : [];
+}

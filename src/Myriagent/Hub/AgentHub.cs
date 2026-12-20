@@ -239,10 +239,12 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
         // 遠端刪除還沒搬進回收區的（WP4.4 計畫 D24）：先補搬，仍搬不動的不載入（不出現在清單）
         CompletePendingTrashMoves();
-        foreach (var meta in store.LoadConversations().Where(m => !IsTrashPending(m.Id)))
+        var loaded = store.LoadConversations().Where(m => !IsTrashPending(m.Id)).ToList();
+        // 臨時對話只留最近幾則（AgentHub.QuickChat.cs）：超過的不載入、刪掉
+        var prunedQuickChats = PruneQuickChatsAtLoad(loaded);
+        foreach (var meta in loaded)
         {
-            // 上次沒刪掉的臨時對話（AgentHub.QuickChat.cs）：不載入、刪掉
-            if (LoadEphemeralCleanup(meta))
+            if (prunedQuickChats.Contains(meta.Id))
                 continue;
             var state = new ConversationState(meta);
             conversations[meta.Id] = state;
@@ -702,12 +704,19 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                         CancelCliUpdate(cancelProvider);
                     break;
                 // app 自我更新（AgentHub.AppUpdate.cs）
-                // 臨時對話（AgentHub.QuickChat.cs）：開面板、關面板（刪掉）、朗讀一則回覆、停止朗讀
+                // 臨時對話（AgentHub.QuickChat.cs）：開面板（帶 conversationId＝開回留著的那一則）、面板放開（留著、只留最近幾則）、
+                // 歷史清單、刪掉一則或全部、朗讀一則回覆、停止朗讀
                 case "quickChat":
-                    QuickChat(view, Str("accountId"), Str("paneId"));
+                    QuickChat(view, Str("accountId"), Str("paneId"), Str("conversationId"));
                     break;
                 case "quickChatEnd":
-                    EndQuickChat(Conv());
+                    EndQuickChat(view, Conv());
+                    break;
+                case "quickChatHistory":
+                    PostQuickChatHistory(view);
+                    break;
+                case "quickChatDelete":
+                    DeleteQuickChats(view, Conv(), command["all"] is JValue { Type: JTokenType.Boolean } allQuick && allQuick.Value<bool>());
                     break;
                 case "speakItem":
                     SpeakItem(view, Conv(), Str("itemId"));
@@ -864,6 +873,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     private void OnReady(IAgentView view)
     {
+        // 啟動時刪掉的臨時對話留在 CLI 那邊的逐字稿（建構式裡還看不到帳戶，AgentHub.QuickChat.cs）
+        FlushQuickChatTraces();
         // 電腦狀態面板：網頁重新載入後收到 init 會再送一次 monitor
         ForgetMonitorView(view.Id);
         layoutReloadingViews.Remove(view.Id);
@@ -1649,6 +1660,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             c.IsDraft = false;
             c.Meta.Title = AgentHubRules.MakeTitle(shownText, attachments);
             c.Meta.CreatedAt = now;
+            // 新的一則臨時對話建立了：這台只留最近幾則（AgentHub.QuickChat.cs；這則送完再刪超過的）
+            if (QuickChatRules.IsEphemeral(c.Meta))
+                PruneQuickChatsLater();
         }
 
         // 新 session 但已有前文（換了帳戶、上一則沒建立成功、延伸出來的對話）：把前文節錄附在訊息前面

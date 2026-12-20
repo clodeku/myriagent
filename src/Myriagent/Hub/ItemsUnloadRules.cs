@@ -2,7 +2,7 @@ namespace Myriagent.Hub;
 
 /// <summary>判斷一個對話現在能不能把紀錄從記憶體放掉的事實（中樞在 UI 執行緒收集，<see cref="ItemsUnloadRules.Blocker"/> 判斷）</summary>
 /// <param name="Loaded">紀錄已經載入記憶體</param>
-/// <param name="Special">草稿、其他電腦的對話（複本）、臨時對話：不放（草稿沒有檔、複本的項目在同步資料庫、臨時對話關掉就刪）</param>
+/// <param name="Special">草稿、其他電腦的對話（複本）：不放（草稿沒有檔、複本的項目在同步資料庫）</param>
 /// <param name="Visible">顯示在某個視窗的畫面上</param>
 /// <param name="UnknownView">開著它的視窗裡有沒回報過自己顯示哪些對話的（不知道看不看得到，當成看得到）</param>
 /// <param name="Running">這一輪還在執行</param>

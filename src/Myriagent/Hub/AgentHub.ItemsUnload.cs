@@ -118,7 +118,7 @@ internal sealed partial class AgentHub
         var id = c.Meta.Id;
         return new ItemsUnloadFacts(
             Loaded: c.ItemsLoaded,
-            Special: c.IsDraft || c.IsReplica || c.Meta.Ephemeral == true,
+            Special: c.IsDraft || c.IsReplica,
             Visible: c.VisibleViewIds.Count > 0,
             UnknownView: c.ViewIds.Any(v => !viewsReportingVisibility.Contains(v)),
             Running: c.Running,

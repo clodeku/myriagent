@@ -246,6 +246,23 @@ class FakeHost {
     this.send({ type: 'conversation', conversationId: id, paneId: paneId || null, header: c.header, items: c.items, hasMore: c.hasMore, composer: c.composer });
   }
 
+  /** 留著的臨時對話（送出過的），新到舊 */
+  keptQuick() {
+    return Object.entries(this.data).filter(([, c]) => c && c.header && c.header.ephemeral && !c.header.isDraft)
+      .map(([id, c]) => ({ id, c })).sort((a, b) => (b.c.updatedAt || 0) - (a.c.updatedAt || 0));
+  }
+
+  /** 只留最近 10 則（同宿主的 QuickChatRules.KeepRecent） */
+  pruneQuick() {
+    for (const x of this.keptQuick().slice(10)) { delete this.data[x.id]; this.send({ type: 'conversationClosed', conversationId: x.id }); }
+  }
+
+  sendQuickHistory() {
+    this.send({ type: 'quickChatHistory', keep: 10, items: this.keptQuick().slice(0, 10).map(({ id, c }) => ({
+      id, title: c.header.title, updatedAt: c.updatedAt || 0, accountId: c.header.accountId, provider: c.header.provider,
+      running: !!c.header.running, waiting: false, background: false, unread: !!c.unread })) });
+  }
+
   pushHeader(id) { const c = this.conv(id); if (c) this.send({ type: 'header', conversationId: id, header: c.header }); }
   pushItem(id, item) { this.send({ type: 'item', conversationId: id, item }); }
   pushComposer(id) { const c = this.conv(id); if (c) this.send({ type: 'composer', conversationId: id, composer: c.composer }); }
@@ -315,8 +332,14 @@ class FakeHost {
         this.sendConversation(did, m.paneId);
         break;
       }
-      // 臨時對話（quickchat.js）：同新對話，標頭帶 ephemeral、標題「臨時對話」；送出後不進對話清單
+      // 臨時對話（quickchat.js）：同新對話，標頭帶 ephemeral、標題「臨時對話」；送出後不進對話清單。
+      // 帶 conversationId＝把留著的那一則開回面板（不在了回 conversationClosed，同宿主）
       case 'quickChat': {
+        if (typeof m.conversationId === 'string') {
+          if (this.keptQuick().some((x) => x.id === m.conversationId)) this.sendConversation(m.conversationId, m.paneId);
+          else this.send({ type: 'conversationClosed', conversationId: m.conversationId });
+          break;
+        }
         const acc = this.accounts.find((a) => a.id === m.accountId) || this.accounts[0];
         const qid = 'q' + (++this.seq);
         this.data[qid] = {
@@ -326,9 +349,18 @@ class FakeHost {
         this.sendConversation(qid, m.paneId);
         break;
       }
+      // 面板放開（同宿主，2026-12-20）：還沒送出的草稿丟掉，已建立的留著、只留最近 10 則
       case 'quickChatEnd':
-        if (c) { delete this.data[id]; this.send({ type: 'conversationClosed', conversationId: id }); }
+        if (c && c.header.ephemeral && c.header.isDraft) delete this.data[id];
+        else if (c && c.header.ephemeral) this.pruneQuick();
         break;
+      case 'quickChatHistory': this.sendQuickHistory(); break;
+      case 'quickChatDelete': {
+        const gone = m.all === true ? this.keptQuick().map((x) => x.id) : (c && c.header.ephemeral && !c.header.isDraft ? [id] : []);
+        for (const g of gone) { delete this.data[g]; this.send({ type: 'conversationClosed', conversationId: g }); }
+        this.sendQuickHistory();
+        break;
+      }
       case 'loadOlder':
         if (c && c.pagedOlder && typeof m.beforeId === 'string') {
           // 照 beforeId 給它前面的一頁（同宿主的 PageSize 80）：長時間開著的對話移出網頁的項目往上捲時補回來（fx-probe 的 fxTrimOld）
@@ -364,7 +396,10 @@ class FakeHost {
         c.items.push(user);
         c.composer.attachments = [];
         const wasDraft = c.header.isDraft;
-        c.header = Object.assign({}, c.header, { running: true, status: '思考中…', startedAt: Date.now(), isDraft: false, title: c.header.title || m.text.slice(0, 24) });
+        // 臨時對話的標題取第一則問的話（歷史清單靠它認，同宿主）
+        const firstTitle = wasDraft && c.header.ephemeral ? m.text.slice(0, 24) : (c.header.title || m.text.slice(0, 24));
+        c.header = Object.assign({}, c.header, { running: true, status: '思考中…', startedAt: Date.now(), isDraft: false, title: firstTitle });
+        c.updatedAt = Date.now();
         this.pushHeader(id); this.pushItem(id, user); this.pushComposer(id);
         if (wasDraft && !c.header.ephemeral) {
           this.conversations.unshift({ id, accountId: c.header.accountId, provider: c.header.provider, title: c.header.title, group: '今天', updatedAt: Date.now(), workingDirectory: c.header.workingDirectory, running: true, waiting: false, unread: false });
@@ -2230,7 +2265,9 @@ function paneZoomState() {
 // 輸入框草稿的同步（draftsync.js、web-protocol 的 composerDraft／composerDrafts）：打字停下會送；沒改過的換上別處的；
 // 正在打的不蓋掉、在輸入框上方提示，「換成它」換上；別處清掉了跟著清；送出之後送空字串
 // 臨時對話（quickchat.js）：右上角的對話鈕開浮動面板、嵌一個草稿（標頭 ephemeral）；送出後回覆下方一直看得到「朗讀」（一般對話沒有）、
-// 一輪結束自動朗讀（預設開，送 speakItem）、按了也送 speakItem；標題列的開關關掉自動朗讀（記在 localStorage）；關掉面板送 quickChatEnd；再開是新的一個
+// 一輪結束自動朗讀（預設開，送 speakItem）、按了也送 speakItem；標題列的開關關掉自動朗讀（記在 localStorage）；關掉面板送 quickChatEnd；再開是新的一個。
+// 留最近 10 則（2026-12-20）：關掉的那一則留在歷史——新的臨時對話的空白畫面列出最近的、標題列的「歷史」鈕開選單，點一則開回面板接著問、
+// 可以刪掉一則或全部；點系統通知（focusConversation 帶 quick）把留著的那一則開回面板；那一則不在了就說明並開新的
 async function runQuickChat(vp) {
   const app = await openApp('quick-chat', { vp, layout: { panes: [{ id: 'p1', tabs: ['c2'], active: 'c2' }], focusedPane: 'p1', sidebarCollapsed: false, view: 'chat' } });
   const { page, host } = app;
@@ -2306,6 +2343,136 @@ async function runQuickChat(vp) {
   await page.waitForSelector('.qc .conv:not(.loading)', { timeout: 4000 }).catch(() => {});
   const qid2 = await page.evaluate(() => { const c = document.querySelector('.qc .conv'); return c ? c.dataset.conv : null; });
   check('quickChatReopenFresh', sent('quickChat').length === 2 && !!qid2 && qid2 !== qid, { qid, qid2 });
+
+  // ── 歷史：剛才那一則留著。空白畫面列出最近的臨時對話
+  const quickId = () => page.evaluate(() => { const c = document.querySelector('.qc .conv'); return c ? c.dataset.conv : null; });
+  const waitQuick = (id) => page.waitForFunction((want) => { const c = document.querySelector('.qc .conv:not(.loading)'); return !!c && c.dataset.conv === want; }, id, { timeout: 4000 }).catch(() => {});
+  const waitFresh = (not) => page.waitForFunction((old) => { const c = document.querySelector('.qc .conv:not(.loading)'); return !!c && !old.includes(c.dataset.conv); }, not, { timeout: 4000 }).catch(() => {});
+  await page.waitForSelector('.qc [data-field="quickRecentRow"]', { timeout: 4000 }).catch(() => {});
+  await settle(page, 150);
+  const rec = await page.evaluate(() => {
+    const box = document.querySelector('.qc [data-field="quickRecent"]');
+    const rows = [...document.querySelectorAll('.qc [data-field="quickRecentRow"]')];
+    const r = box && box.getBoundingClientRect();
+    const qc = document.querySelector('.qc').getBoundingClientRect();
+    return { shown: !!box && !box.hidden && !!r && r.height > 0, inside: !!r && r.left >= qc.left && r.right <= qc.right + 1 && r.bottom <= qc.bottom + 1,
+      rows: rows.map((b) => ({ id: b.dataset.id, title: b.querySelector('.qc-recent-title').textContent, desc: b.querySelector('.qc-recent-desc').textContent })),
+      note: (document.querySelector('.qc .draft') || { textContent: '' }).textContent };
+  });
+  check('quickChatRecentList', rec.shown && rec.inside && rec.rows.length === 1 && rec.rows[0].id === qid && rec.rows[0].title === '今天適合穿什麼'
+    && rec.note.includes('最近 10 則') && sent('quickChatHistory').length >= 1, { rec, history: sent('quickChatHistory').length });
+  await shot(page, 'quick-chat-recent-' + vp.w);
+
+  // 「歷史」鈕：選單列出留著的（每一列旁邊有刪除）、新的臨時對話、全部刪除
+  const openHist = async () => {
+    await page.click('.qc [data-field="quickHistory"]');
+    await page.waitForSelector('.menu.qc-hist', { timeout: 4000 }).catch(() => {});
+    await settle(page, 120);
+  };
+  await openHist();
+  const menu = await page.evaluate(() => {
+    const m = document.querySelector('.menu.qc-hist');
+    if (!m) return null;
+    const r = m.getBoundingClientRect();
+    return { head: (m.querySelector('.menu-head') || {}).textContent || '', rows: [...m.querySelectorAll('.qc-hist-item')].map((b) => ({ label: b.querySelector('.mi-label').textContent,
+      desc: (b.querySelector('.mi-desc') || {}).textContent || '', checked: b.classList.contains('checked'), side: !!(b.parentElement.classList.contains('menu-row') && b.parentElement.querySelector('.mi-side')) })),
+      others: [...m.querySelectorAll('.menu-item:not(.qc-hist-item)')].map((b) => b.querySelector('.mi-label').textContent),
+      inView: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, expanded: document.querySelector('.qc [data-field="quickHistory"]').getAttribute('aria-expanded') };
+  });
+  check('quickChatHistoryMenu', !!menu && menu.head.includes('最近 10 則') && menu.rows.length === 1 && menu.rows[0].label === '今天適合穿什麼' && menu.rows[0].side && !menu.rows[0].checked
+    && menu.others.includes('新的臨時對話') && menu.others.includes('全部刪除…') && menu.inView && menu.expanded === 'true', { menu });
+  await shot(page, 'quick-chat-history-' + vp.w);
+
+  // 點那一則：面板上的草稿丟掉、開回留著的那一則（前面兩輪的問答都在），接著問還是同一個對話
+  await page.click('.menu.qc-hist .qc-hist-item');
+  await waitQuick(qid);
+  await settle(page, 200);
+  const back = await page.evaluate(() => ({ users: document.querySelectorAll('.qc .it-user').length, replies: document.querySelectorAll('.qc .it-assistant').length,
+    menu: !!document.querySelector('.menu.qc-hist'), recent: !!document.querySelector('.qc [data-field="quickRecentRow"]') }));
+  const resume = sent('quickChat').filter((m) => m.conversationId === qid);
+  check('quickChatResume', (await quickId()) === qid && back.users === 2 && back.replies === 2 && !back.menu && !back.recent && resume.length === 1 && resume[0].paneId === 'quick:dock'
+    && sent('quickChatEnd').some((m) => m.conversationId === qid2), { back, resume, ended: sent('quickChatEnd') });
+  await page.click('.qc .cinput');
+  await page.keyboard.type('後天呢');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.qc .it-assistant:not(.running)').length >= 3, null, { timeout: 4000 }).catch(() => {});
+  await settle(page, 200);
+  check('quickChatContinue', (await quickId()) === qid && sent('send').filter((m) => m.conversationId === qid).length === 3, { sends: sent('send').map((m) => m.conversationId) });
+  // 開著留著的那一則時，選單把它標成目前這一則
+  await openHist();
+  const cur = await page.evaluate(() => { const b = document.querySelector('.menu.qc-hist .qc-hist-item'); return b ? { checked: b.classList.contains('checked'), desc: b.querySelector('.mi-desc').textContent } : null; });
+  check('quickChatHistoryCurrent', !!cur && cur.checked && cur.desc.startsWith('目前這一則'), { cur });
+  await page.keyboard.press('Escape');
+  await settle(page, 100);
+
+  // 「新的臨時對話」：目前這一則留在歷史裡、面板換成新的草稿
+  await page.click('.qc [data-field="quickRestart"]');
+  await waitFresh([qid, qid2]);
+  await settle(page, 200);
+  const qid3 = await quickId();
+  check('quickChatNewKeepsCurrent', !!qid3 && qid3 !== qid && sent('quickChatEnd').filter((m) => m.conversationId === qid).length === 2
+    && (await page.evaluate((id) => !!document.querySelector('.qc [data-field="quickRecentRow"][data-id="' + id + '"]'), qid)), { qid3, ended: sent('quickChatEnd') });
+
+  // 點系統通知（宿主的 focusConversation 帶 quick）：面板關著也打開、開回那一則，不開成分頁
+  await page.click('.qc [data-field="quickClose"]');
+  await settle(page, 150);
+  const tabsBefore = await page.evaluate(() => document.querySelectorAll('.tab').length);
+  host.send({ type: 'focusConversation', conversationId: qid, quick: true });
+  await waitQuick(qid);
+  await settle(page, 200);
+  const foc = await page.evaluate(() => ({ shown: !document.querySelector('.qc').hidden, tabs: document.querySelectorAll('.tab').length }));
+  check('quickChatNotifyOpensPanel', foc.shown && (await quickId()) === qid && foc.tabs === tabsBefore, { foc, tabsBefore });
+
+  // 那一則已經不在了：說明、開一個新的（宿主回 conversationClosed）
+  await page.click('.qc [data-field="quickClose"]');
+  await settle(page, 150);
+  host.send({ type: 'focusConversation', conversationId: 'q-gone', quick: true });
+  await waitFresh([qid, qid2, qid3, 'q-gone']);
+  await settle(page, 200);
+  const gone = await page.evaluate(() => ({ shown: !document.querySelector('.qc').hidden, draft: !!document.querySelector('.qc .conv .draft, .qc .conv [data-field="quickChatEmpty"]'),
+    toast: [...document.querySelectorAll('.toast')].map((t) => t.textContent).join('|'), swap: !!document.querySelector('.qc .qc-swap') }));
+  check('quickChatGoneFallback', gone.shown && gone.draft && !gone.swap && gone.toast.includes('已經不在了'), { gone, id: await quickId() });
+
+  // 刪掉歷史裡的一則（選單那一列旁邊的垃圾桶）：送 quickChatDelete、清單與空白畫面跟著沒有
+  await openHist();
+  await page.click('.menu.qc-hist .menu-row .mi-side');
+  await page.waitForFunction(() => !document.querySelector('.qc [data-field="quickRecentRow"]'), null, { timeout: 4000 }).catch(() => {});
+  await settle(page, 150);
+  const del = sent('quickChatDelete');
+  await openHist();
+  const after = await page.evaluate(() => { const m = document.querySelector('.menu.qc-hist'); return m ? { head: m.querySelector('.menu-head').textContent, rows: m.querySelectorAll('.qc-hist-item').length,
+    all: [...m.querySelectorAll('.menu-item')].some((b) => b.textContent.includes('全部刪除')) } : null; });
+  check('quickChatDeleteOne', del.length === 1 && del[0].conversationId === qid && !!after && after.rows === 0 && !after.all && after.head.includes('還沒有留著的')
+    && !(await page.evaluate(() => !!document.querySelector('.qc [data-field="quickRecentRow"]'))), { del, after });
+  await page.keyboard.press('Escape');
+  await settle(page, 100);
+
+  // 全部刪除：先留兩則，確認之後送 quickChatDelete all、面板上開著的那一則也沒了（換成新的草稿）
+  const ask = async (text) => {
+    await page.click('.qc .cinput');
+    await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => { const r = document.querySelectorAll('.qc .it-assistant'); return r.length >= 1 && !document.querySelector('.qc .it-assistant.running') && [...r].every((n) => !n.classList.contains('running')); }, null, { timeout: 4000 }).catch(() => {});
+    await settle(page, 500);
+  };
+  await ask('第一個留著的');
+  const k1 = await quickId();
+  await page.click('.qc [data-field="quickRestart"]');
+  await waitFresh([k1]);
+  await ask('第二個留著的');
+  const k2 = await quickId();
+  await openHist();
+  const two = await page.evaluate(() => [...document.querySelectorAll('.menu.qc-hist .qc-hist-item .mi-label')].map((n) => n.textContent));
+  await page.evaluate(() => { const b = [...document.querySelectorAll('.menu.qc-hist .menu-item')].find((x) => x.textContent.includes('全部刪除')); if (b) b.click(); });
+  await page.waitForSelector('.dlg-confirm', { timeout: 4000 }).catch(() => {});
+  const dlg = await page.evaluate(() => { const d = document.querySelector('.dlg-confirm'); return d ? d.textContent : ''; });
+  await page.evaluate(() => { const b = document.querySelector('.dlg-confirm .btn.danger-solid'); if (b) b.click(); });
+  await waitFresh([k1, k2]);
+  await settle(page, 250);
+  const allDel = sent('quickChatDelete').filter((m) => m.all === true);
+  const k3 = await quickId();
+  check('quickChatDeleteAll', two.length === 2 && two[0] === '第二個留著的' && two[1] === '第一個留著的' && dlg.includes('2 則') && allDel.length === 1
+    && !!k3 && k3 !== k1 && k3 !== k2 && !(await page.evaluate(() => !!document.querySelector('.qc [data-field="quickRecentRow"]'))), { two, dlg, allDel, k1, k2, k3 });
   await closeApp(app);
 }
 

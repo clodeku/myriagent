@@ -156,7 +156,8 @@ internal static class DraftCommandRules
             cmd["effort"] = effort;
         if (draft.WorkingDirectory is { } folder)
             cmd["folder"] = folder;
-        if (draft.Title is { } title)
+        // 臨時對話草稿固定的標題「臨時對話」不送：那台照第一則的文字取標題（歷史清單靠它認）
+        if (draft.Title is { } title && !(draft.Ephemeral && title == BrowserDrafts.QuickChatTitle))
             cmd["title"] = title;
         if (text.Length > 0)
             cmd["text"] = text;
@@ -171,7 +172,7 @@ internal static class DraftCommandRules
                 ["sha256"] = u.Sha256,
             }));
         }
-        // 臨時對話（quickChat 開的草稿）：那台建成不列在清單、關掉就刪掉的對話
+        // 臨時對話（quickChat 開的草稿）：那台建成不列在清單、只留最近幾則的對話
         if (draft.Ephemeral)
             cmd["ephemeral"] = true;
         return cmd;

@@ -1107,6 +1107,7 @@ export function handleClosed(id, replacedBy) {
   }
   if (replaceDraft(id, replacedBy)) return;
   if (swapDock(id, replacedBy)) return;
+  if (failDock(id)) return;
   if (recreateDraft(id)) return;
   reopenedDrafts.delete(id);
   closeTab(id, { notify: false });
@@ -1357,7 +1358,8 @@ function awaitsListNow(id) {
 
 /**
  * 註冊一個面板：記號（quickChat 的 paneId）、放 ConvView 的元素、嵌著的對話換了時的回呼 onChange(id, reason)：
- * 'mounted'（嵌進來了）、'released'（放開了：關掉面板、宿主關掉或刪除、換成別的）、'moved'（搬進窗格了：id 是 null）
+ * 'mounted'（嵌進來了）、'released'（放開了：關掉面板、宿主關掉或刪除、換成別的）、'moved'（搬進窗格了：id 是 null）、
+ * 'failed'（expectDock 等的對話已經不在了：id 是 null）
  */
 export function registerDock(token, el, onChange) {
   if (!docks.has(token)) docks.set(token, { el, id: null, open: false, shown: false, onChange: onChange || null });
@@ -1395,7 +1397,12 @@ function mountDock(token, msg) {
     if (p) { const pcv = convs.get(id); if (pcv) pcv.load(msg); } else if (!convs.has(id)) post({ cmd: 'close', conversationId: id });
     return;
   }
+  // 面板正在等使用者指定的另一個對話（expectDock：剛點了歷史裡的一則）：這一個是更早要的回覆，不嵌、告訴宿主不看了（草稿就此丟掉）。
+  // 只擋 expectDock 的等待（wanted）：swapDock 等的是草稿換成的正式對話，那段期間照舊收別的
+  if (d.wanted && d.expect && d.expect !== id) { if (!p && !convs.has(id)) post({ cmd: 'close', conversationId: id }); return; }
   if (d.id && d.id !== id) releaseDock(token, true);
+  d.expect = null;
+  d.wanted = false;
   if (p) detachTab(p, id);
   deferredOpen.delete(id);
   let cv = convs.get(id);
@@ -1422,21 +1429,55 @@ function swapDock(id, newId) {
   if (cv) { cv.destroy(); convs.delete(id); }
   d.id = null;
   d.expect = newId;
+  d.wanted = false;
   d.el.replaceChildren(h('div', { class: 'qc-swap' }, icon('clock'), h('span', { text: '對話建立了，載入中…' })));
   post({ cmd: 'open', conversationId: newId });
   return true;
 }
 
-/** 面板正在等它換成的正式對話（swapDock 之後、open 的回覆到之前） */
+/** 面板正在等的對話（swapDock 換成正式對話、expectDock 開回留著的那一則之後，回覆到之前） */
 export function dockExpecting(token) {
   const d = docks.get(token);
   return d ? d.expect || null : null;
 }
 
+/**
+ * 面板要換成已經存在的對話（臨時對話的歷史）：放開嵌著的（不通知宿主、不叫 onChange：呼叫端自己處理原本那一個）、畫「載入中」，
+ * 之後宿主回的 conversation 照這個 id 嵌進來（桌面的回覆帶面板的 paneId、瀏覽器版 open 的回覆沒有 paneId，handleConversation 兩種都接）。
+ * 那個對話已經不在了：宿主回 conversationClosed → failDock
+ */
+export function expectDock(token, id) {
+  const d = docks.get(token);
+  if (!d || typeof id !== 'string' || !id) return false;
+  if (d.id) {
+    const cv = convs.get(d.id);
+    if (cv) { cv.destroy(); convs.delete(d.id); }
+    d.id = null;
+  }
+  d.expect = id;
+  d.wanted = true;
+  d.el.replaceChildren(h('div', { class: 'qc-swap' }, icon('clock'), h('span', { text: '載入對話中…' })));
+  reportVisible(false);
+  return true;
+}
+
+/** 面板等著的對話被關掉了（不存在、已刪除）：不等了，告訴面板（onChange 的 'failed'）。回 true＝已處理 */
+function failDock(id) {
+  for (const d of docks.values()) {
+    if (d.expect !== id) continue;
+    d.expect = null;
+    d.wanted = false;
+    d.el.replaceChildren();
+    if (d.onChange) d.onChange(null, 'failed');
+    return true;
+  }
+  return false;
+}
+
 /** 放開面板嵌著的對話：銷毀 ConvView；notify＝告訴宿主不看了（close：沒送出過的草稿就此丟掉） */
 export function releaseDock(token, notify = true) {
   const d = docks.get(token);
-  if (d && !d.id && d.expect) { d.expect = null; d.el.replaceChildren(); return; }
+  if (d && !d.id && d.expect) { d.expect = null; d.wanted = false; d.el.replaceChildren(); return; }
   if (!d || !d.id) return;
   const id = d.id;
   d.id = null;
@@ -1474,7 +1515,7 @@ function detachTab(p, id) {
 }
 
 export const api = {
-  registerDock, setDock, dockedConv, releaseDock, dockExpecting,
+  registerDock, setDock, dockedConv, releaseDock, dockExpecting, expectDock,
   openConversation, flashConversation, newConversation, openHealthFix, openScheduleAgent, closeTab, activateTab, focusPane, splitPane, closePane, moveTab, cycleTab, closeActiveTab,
   notePendingSwitch, activeConversationId, openConversationIds, refreshTab, getConv, paneCount: () => panes.length,
   switchDraftDevice, scheduleLayout, forkConversation, retryOpen, awaitsList: awaitsListNow,

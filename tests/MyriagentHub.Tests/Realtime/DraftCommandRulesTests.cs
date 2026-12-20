@@ -144,6 +144,9 @@ public sealed class DraftCommandRulesTests
         var draft = Draft with { Ephemeral = true, Title = BrowserDrafts.QuickChatTitle };
         var create = DraftCommandRules.ConversationCreate(draft, "問一下");
         create.Value<bool>("ephemeral").Should().BeTrue();
+        create.Property("title").Should().BeNull("固定的標題「臨時對話」不送：那台照第一則的文字取標題（歷史清單靠它認）");
+        DraftCommandRules.ConversationCreate(draft with { Title = "自己取的" }, "問一下").Value<string>("title").Should().Be("自己取的");
+        DraftCommandRules.ConversationCreate(Draft with { Title = BrowserDrafts.QuickChatTitle }, "x").Value<string>("title").Should().Be("臨時對話", "一般草稿的標題照送");
         RemoteCommandShapeRules.Check(create).Should().BeNull("型錄的 ephemeral 是選填的布林");
         DraftCommandRules.ConversationCreate(Draft, "x").Property("ephemeral").Should().BeNull("一般草稿不帶（舊版的電腦不認得）");
         var header = BrowserDraftRules.Header(draft);

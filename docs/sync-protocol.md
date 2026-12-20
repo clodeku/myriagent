@@ -1115,13 +1115,14 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 
 ### 14.18 臨時對話（`quick1`；2026-11-11）
 
-使用者要求：右上角的對話鈕開一個浮動面板，問日常、不屬於任何專案的問題，問完不留紀錄（web-protocol 的 `quickChat`）。桌面開的臨時對話是 localOnly，不上伺服器；這一節只關於瀏覽器版開的。
+使用者要求：右上角的對話鈕開一個浮動面板，問日常、不屬於任何專案的問題（web-protocol 的 `quickChat`）。2026-12-20 起各台電腦留最近 10 則（使用者要求：保留最近 10 則，開面板時可以回顧與接續；以前問完不留紀錄、關掉就刪）。桌面開的臨時對話是 localOnly，不上伺服器；這一節只關於瀏覽器版開的。
 
 - **功能**：`quick1` 不對應任何 hub 方法。伺服器宣告；桌面一律宣告（這版的中樞收得了帶 `ephemeral` 的 `conversationCreate`）。
-- **開**：瀏覽器的 `quickChat` 開一份 `Ephemeral` 的伺服器草稿（標題「臨時對話」、標頭帶 `ephemeral`）。第一次 `send` 組成的 `conversationCreate` 多帶 `ephemeral: true`（型錄的選填布林）；目標那條連線沒有協商出 `quick1` 時伺服器立即拒絕（`unsupported`，說明那台要先更新或換一台）——舊版的桌面不認得這個欄位，會整則拒絕、使用者看不懂。
+- **開**：瀏覽器的 `quickChat` 開一份 `Ephemeral` 的伺服器草稿（標題「臨時對話」、標頭帶 `ephemeral`）。第一次 `send` 組成的 `conversationCreate` 多帶 `ephemeral: true`（型錄的選填布林），草稿固定的標題「臨時對話」不帶進 `title`（2026-12-20；使用者自己改過的才帶）——那台照第一則的文字取標題（`QuickChatRules.CreateTitle`；還沒換版的伺服器帶來的「臨時對話」同樣不用），歷史清單靠標題認是哪一則；目標那條連線沒有協商出 `quick1` 時伺服器立即拒絕（`unsupported`，說明那台要先更新或換一台）——舊版的桌面不認得這個欄位，會整則拒絕、使用者看不懂。
 - **那台**（`AgentHub.RemoteHandlers.cs`）：建成 `Ephemeral` 的對話（對話自己的工作區），同步政策照常是 full（瀏覽器版要看得到內容）。meta 的同步內容（`ConversationMetaPayload`）多一個選填的 `ephemeral`（只有 true 時帶，前一版忽略）。
 - **不列**：伺服器讀對話清單時略過 meta_json 有 `ephemeral` 的（`ConversationReader.List`），標頭照帶 `ephemeral`；其他電腦的副本也不列（`ReplicaRules.ToMeta` 帶進 `AgentConversation.Ephemeral`）。
-- **關**：瀏覽器關掉面板時，還沒送出的草稿送 `close`（伺服器丟掉），已建立的送 `delete`：那台收到臨時對話的遠端刪除時直接刪掉（不進回收區，連 CLI 的逐字稿），照一般的刪除發布到伺服器。
+- **關與保留**（2026-12-20）：瀏覽器關掉面板一律送 `close`——還沒送出的草稿伺服器丟掉，已建立的留在那台電腦。那台自己只留最近 10 則臨時對話（`QuickChatRules.KeepRecent`，本機開的與瀏覽器版開在這台的合計，依更新時間）：新的一則建立、桌面的面板放開、app 啟動時把超過的刪掉（不進回收區，連 CLI 的逐字稿），照一般的刪除發布到伺服器（啟動時刪掉的由對話重整看到資料夾沒了補送 `conv.deleted`）。還沒換版的桌面不保留：它在 app 啟動時照舊把臨時對話全部刪掉。
+- **歷史**（2026-12-20）：瀏覽器的 `quickChatHistory` 由伺服器處理（不轉給電腦）：讀 meta 帶 `ephemeral`、沒刪除的對話，依更新時間取前 10 則（`ConversationReader.ListEphemeral`；各台合計，所以列得出來的不一定是每一台留著的全部），回 `quickChatHistory` 只給發起的連線。開回面板用一般的 `open`；刪除用一般的 `delete`：那台收到臨時對話的遠端刪除時直接刪掉（不進回收區，連 CLI 的逐字稿），照一般的刪除發布到伺服器。不需要新的功能旗標（沒有新的裝置訊息、信封的欄位）。
 
 
 ### 14.19 移除網頁上傳的附件（`att1`；2026-11-13）

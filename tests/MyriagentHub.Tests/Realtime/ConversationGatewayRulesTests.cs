@@ -326,6 +326,9 @@ public sealed class ConversationGatewayRulesTests
         // 代理主動通知使用者（2026-11-25）：kind 是 notice、帶要通知的話
         JObject.Parse(ConversationGatewayRules.NotifyMessage(C1, ConversationGatewayRules.NoticeKind, "標題", "PC", "「標題」通知你：要人工驗證").Json).ShouldBeJson((
             $$"""{"type":"notify","conversationId":"{{C1}}","kind":"notice","title":"標題","deviceName":"PC","text":"「標題」通知你：要人工驗證"}"""));
+        // 臨時對話（2026-12-20）：多帶 quick，網頁點通知時開回浮動面板；一般對話不帶這個鍵
+        JObject.Parse(ConversationGatewayRules.NotifyMessage(C1, "completed", "今天適合穿什麼", "PC", quick: true).Json).ShouldBeJson((
+            $$"""{"type":"notify","conversationId":"{{C1}}","kind":"completed","title":"今天適合穿什麼","deviceName":"PC","quick":true}"""));
         var clipboard = ConversationGatewayRules.ClipboardMessage(C1, "i9", "原文\n\"引號\"");
         JObject.Parse(clipboard.Json)["text"]!.Value<string>().Should().Be("原文\n\"引號\"");
         new[] { notify, clipboard }.Should().OnlyContain(m => ClientOutboxRules.KeptAcrossInit(m.Type) && m.Key == null);

@@ -903,8 +903,6 @@ async function runComposerDraft() {
   await HP.closePage(app);
 }
 
-// 臨時對話（瀏覽器版，quickchat.js）：對話鈕送 quickChat、伺服器回帶面板記號的臨時草稿；第一則送出後草稿換成正式對話（replacedBy），
-// 面板送 open 嵌回同一個；朗讀由瀏覽器自己念（不送 speakItem）；關掉面板送 delete（已建立的）
 // 草稿同步的回歸（2026-11-11 使用者回報：已經送出的字一直出現在瀏覽器版的輸入欄）：別處的草稿換上之後在這裡送出，
 // 清掉要馬上送；之後這個對話重新載入（conversation）、或伺服器的整份還帶著那句，都不能再填回輸入框，而且再送一次清掉
 async function runComposerDraftSent() {
@@ -933,30 +931,53 @@ async function runComposerDraftSent() {
   await HP.closePage(app);
 }
 
+// 臨時對話（瀏覽器版，quickchat.js）：對話鈕送 quickChat、伺服器回帶面板記號的臨時草稿；第一則送出後草稿換成正式對話（replacedBy），
+// 面板送 open 嵌回同一個；朗讀由瀏覽器自己念（不送 speakItem）。留最近 10 則（2026-12-20）：關掉面板送 close（不再 delete，那一則留在那台電腦）；
+// 歷史（quickChatHistory：伺服器回各台最近的）在新草稿的空白畫面與「歷史」鈕，點一則以一般的 open 開回面板（不開成分頁），離線的電腦標出來；
+// 刪掉一則照一般的刪除送 delete；點那一則的系統通知（notify 帶 quick）開回面板；伺服器說那一則不在了（conversationClosed）就說明並開新的
 async function runQuickChat() {
-  const app = await openWithLayout('quick-chat', layoutOf([[[LF.CONV.idle], LF.CONV.idle]]));
+  const Q = LF.CONV.unlisted;
+  const OLD = LF.convId(41);
+  const QUICK_TITLE = { [Q]: '今天適合穿什麼', [OLD]: '昨天問的匯率' };
+  const gone = new Set();
+  const kept = []; // 假伺服器留著的臨時對話
+  const row = (id, o = {}) => Object.assign({ id, title: QUICK_TITLE[id], updatedAt: NOW - 5 * LF.MIN, accountId: 'la_c1', provider: 'Claude', running: false, waiting: false,
+    background: false, unread: false, deviceId: LF.DEVICE.control, deviceName: 'OFFICE-PC', deviceOnline: true }, o);
+  const app = await openWithLayout('quick-chat', layoutOf([[[LF.CONV.idle], LF.CONV.idle]]), {
+    open: { initOpts: { notification: 'granted' } },
+    serve: { closed: gone, header: (id) => (QUICK_TITLE[id] ? { ephemeral: true } : {}), title: (id) => QUICK_TITLE[id] },
+  });
   const { page, hub } = app;
   await waitLoaded(app, [LF.CONV.idle]);
+  let nDraft = 7;
+  hub.onCmd('quickChat', (cmd) => ({ push: [LF.draftMessage(NOW, LF.draftId(nDraft++), { paneId: cmd.paneId, header: { ephemeral: true, title: '臨時對話' } })] }));
+  hub.onCmd('quickChatHistory', () => ({ push: [{ type: 'quickChatHistory', keep: 10, items: kept.slice() }] }));
+  hub.onCmd('delete', (cmd, arg) => {
+    const i = kept.findIndex((k) => k.id === cmd.conversationId);
+    if (i >= 0) kept.splice(i, 1);
+    return { push: [serverResult(arg.commandId, 'done')] };
+  });
+  const quickIs = (id) => until(() => page.evaluate((want) => { const c = document.querySelector('.qc .conv[data-conv="' + want + '"]'); return c && c.classList.contains('quick') ? true : null; }, id), 4000);
+  const closes = () => hub.cmds('close').map((c) => c.cmd.conversationId);
   const QD = LF.draftId(7);
-  hub.onCmd('quickChat', (cmd) => ({ push: [LF.draftMessage(NOW, QD, { paneId: cmd.paneId, header: { ephemeral: true, title: '臨時對話' } })] }));
   await page.click('#btnQuickChat');
-  const mounted = await until(() => page.evaluate((id) => { const c = document.querySelector('.qc .conv[data-conv="' + id + '"]'); return c && c.classList.contains('quick') ? true : null; }, QD), 4000);
+  const mounted = await quickIs(QD);
   const qc = hub.cmds('quickChat').map((c) => c.cmd);
-  hub.push({ type: 'conversationClosed', conversationId: QD, replacedBy: LF.CONV.unlisted });
-  const swapped = await until(() => page.evaluate((id) => !!document.querySelector('.qc .conv[data-conv="' + id + '"]') || null, LF.CONV.unlisted), 4000);
-  const opened = hub.cmds('open').map((c) => c.cmd.conversationId).includes(LF.CONV.unlisted);
-  const inPane = await page.evaluate((id) => !!document.querySelector('#workspace .conv[data-conv="' + id + '"]'), LF.CONV.unlisted);
+  const hist0 = await until(() => hub.cmds('quickChatHistory').length || null, 3000);
+  hub.push({ type: 'conversationClosed', conversationId: QD, replacedBy: Q });
+  const swapped = await until(() => page.evaluate((id) => !!document.querySelector('.qc .conv[data-conv="' + id + '"]') || null, Q), 4000);
+  const opened = hub.cmds('open').map((c) => c.cmd.conversationId).includes(Q);
+  const inPane = await page.evaluate((id) => !!document.querySelector('#workspace .conv[data-conv="' + id + '"]'), Q);
   // 自動朗讀（預設開，2026-11-17）：一輪正常結束時，瀏覽器以自己的語音念這一輪最後的回答；語音通知的「完成」不念（不會疊在一起）；
   // 朗讀鈕不用滑過就看得到，念的時候亮著、念完換回來
-  const Q = LF.CONV.unlisted;
   const REPLY = '今天十八度，帶一件薄外套就好。';
   const before = (await HP.speech(app)).spoken.length;
   await page.click('.qc .cinput'); // 面板裡的點按：先解開發聲的限制（iPhone 要在點按當下念過一句）
-  hub.push(LF.conversationMessage(NOW, Q, '臨時對話', { paneId: 'quick:dock', header: { ephemeral: true, running: true },
+  hub.push(LF.conversationMessage(NOW, Q, QUICK_TITLE[Q], { paneId: 'quick:dock', header: { ephemeral: true, running: true },
     items: [{ id: 'qu1', kind: 'User', status: 'Done', time: NOW, seq: 1, html: '<p>今天適合穿什麼</p>', attachments: [] }] }));
   await until(() => page.evaluate((id) => document.querySelector('.qc .conv[data-conv="' + id + '"].quick.running') ? true : null, Q), 3000);
   hub.push({ type: 'item', conversationId: Q, item: { id: 'qa1', kind: 'Assistant', status: 'Done', seq: 2, time: NOW, html: '<p>' + REPLY + '</p>' } });
-  hub.push({ type: 'header', conversationId: Q, header: LF.conversationMessage(NOW, Q, '臨時對話', { header: { ephemeral: true, running: false } }).header });
+  hub.push({ type: 'header', conversationId: Q, header: LF.conversationMessage(NOW, Q, QUICK_TITLE[Q], { header: { ephemeral: true, running: false } }).header });
   hub.push({ type: 'speak', conversationId: Q, id: 901, text: '「臨時對話」已完成' });
   const spokenReply = await until(async () => { const sp = (await HP.speech(app)).spoken.slice(before); return sp.some((x) => x.text.includes('十八度')) ? sp : null; }, 4000);
   const lit = await page.evaluate(() => { const b = document.querySelector('.qc .it-assistant .it-speak'); return b ? { shown: getComputedStyle(b).display !== 'none' && !b.closest('.it-acts'), lit: b.classList.contains('speaking') } : null; });
@@ -965,14 +986,94 @@ async function runQuickChat() {
   const unlit = await page.evaluate(() => !document.querySelector('.qc .it-assistant .it-speak.speaking'));
   check('hubQuickChatAutoSpeak', !!spokenReply && !!lit && lit.shown && unlit && !after.some((t) => t.includes('已完成')),
     { after, lit, unlit });
+  // 關掉面板：這條連線不再看它（close），那一則留在那台電腦——不送 delete、也沒有桌面的 quickChatEnd
   await page.click('.qc [data-field="quickClose"]');
   await sleep(300);
-  const del = hub.cmds('delete').map((c) => c.cmd);
   const hidden = await page.evaluate(() => document.querySelector('.qc').hidden);
-  check('hubQuickChat', !!mounted && qc.length === 1 && qc[0].paneId === 'quick:dock' && !!swapped && opened && !inPane && hidden
-    && del.length === 1 && del[0].conversationId === LF.CONV.unlisted && hub.cmds('quickChatEnd').length === 0,
-  { mounted, qc, swapped, opened, inPane, del, hidden });
-  hub.onCmd('quickChat', null);
+  check('hubQuickChat', !!mounted && qc.length === 1 && qc[0].paneId === 'quick:dock' && !!hist0 && !!swapped && opened && !inPane && hidden
+    && closes().filter((x) => x === Q).length === 1 && hub.cmds('delete').length === 0 && hub.cmds('quickChatEnd').length === 0,
+  { mounted, qc, hist0, swapped, opened, inPane, closes: closes(), deletes: hub.cmds('delete').length, hidden });
+
+  // ── 歷史：再開面板是新的草稿，空白畫面列出留著的（另一台離線的標出來）；「歷史」鈕的選單點一則，以一般的 open 開回面板
+  kept.push(row(Q), row(OLD, { updatedAt: NOW - LF.DAY, deviceId: LF.DEVICE.offline, deviceName: 'HOME-PC', deviceOnline: false }));
+  const QD2 = LF.draftId(8);
+  await page.click('#btnQuickChat');
+  await quickIs(QD2);
+  const recent = await until(() => page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.qc [data-field="quickRecentRow"]')];
+    return rows.length === 2 ? rows.map((b) => ({ id: b.dataset.id, title: b.querySelector('.qc-recent-title').textContent, desc: b.querySelector('.qc-recent-desc').textContent })) : null;
+  }), 4000);
+  await shot(app, 'hub-quick-chat-recent');
+  await page.click('.qc [data-field="quickHistory"]');
+  const menu = await until(() => page.evaluate(() => {
+    const m = document.querySelector('.menu.qc-hist');
+    const rows = m ? [...m.querySelectorAll('.qc-hist-item')] : [];
+    return rows.length === 2 ? rows.map((b) => ({ label: b.querySelector('.mi-label').textContent, desc: (b.querySelector('.mi-desc') || {}).textContent || '' })) : null;
+  }), 4000);
+  await shot(app, 'hub-quick-chat-history');
+  const opens0 = hub.cmds('open').length;
+  await page.click('.menu.qc-hist .qc-hist-item');
+  const back = await quickIs(Q);
+  await sleep(250);
+  const backState = await page.evaluate((id) => ({ inPane: !!document.querySelector('#workspace .conv[data-conv="' + id + '"]'), menu: !!document.querySelector('.menu.qc-hist'),
+    items: document.querySelectorAll('.qc .conv[data-conv="' + id + '"] .it').length, recent: !!document.querySelector('.qc [data-field="quickRecentRow"]') }), Q);
+  const reopened = hub.cmds('open').slice(opens0).map((c) => c.cmd.conversationId);
+  check('hubQuickChatHistory', !!recent && recent[0].id === Q && recent[0].title === QUICK_TITLE[Q] && recent[0].desc.includes('OFFICE-PC') && !recent[0].desc.includes('離線')
+    && recent[1].id === OLD && recent[1].desc.includes('HOME-PC（離線）') && !!menu && menu[0].label === QUICK_TITLE[Q] && menu[1].label === QUICK_TITLE[OLD]
+    && !!back && !backState.inPane && !backState.menu && backState.items > 0 && !backState.recent && JSON.stringify(reopened) === JSON.stringify([Q])
+    && closes().includes(QD2) && hub.cmds('quickChat').length === 2 && hub.cmds('quickChat').every((c) => !c.cmd.conversationId),
+  { recent, menu, back, backState, reopened, closes: closes(), quickChats: hub.cmds('quickChat').map((c) => c.cmd) });
+
+  // 刪掉歷史裡的一則：照一般的刪除交給那台電腦（delete），清單跟著沒有；不送桌面的 quickChatDelete
+  await page.click('.qc [data-field="quickHistory"]');
+  await until(() => page.evaluate(() => (document.querySelectorAll('.menu.qc-hist .qc-hist-item').length === 2 ? true : null)), 4000);
+  const cur = await page.evaluate(() => { const b = document.querySelector('.menu.qc-hist .qc-hist-item'); return b ? { checked: b.classList.contains('checked'), desc: b.querySelector('.mi-desc').textContent } : null; });
+  await page.evaluate((title) => {
+    const b = [...document.querySelectorAll('.menu.qc-hist .qc-hist-item')].find((x) => x.querySelector('.mi-label').textContent === title);
+    if (b) b.parentElement.querySelector('.mi-side').click();
+  }, QUICK_TITLE[OLD]);
+  const del = await until(() => { const d = hub.cmds('delete').map((c) => c.cmd); return d.length ? d : null; }, 3000);
+  await sleep(200);
+  await page.click('.qc [data-field="quickHistory"]');
+  const afterDel = await until(() => page.evaluate(() => { const m = document.querySelector('.menu.qc-hist'); return m ? [...m.querySelectorAll('.qc-hist-item .mi-label')].map((n) => n.textContent) : null; }), 4000);
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  check('hubQuickChatDelete', !!cur && cur.checked && cur.desc.startsWith('目前這一則') && !!del && del.length === 1 && del[0].conversationId === OLD
+    && JSON.stringify(afterDel) === JSON.stringify([QUICK_TITLE[Q]]) && hub.cmds('quickChatDelete').length === 0, { cur, del, afterDel });
+
+  // 點留著的那一則的系統通知（notify 帶 quick）：面板關著也打開、開回那一則，不開成分頁
+  await page.click('.qc [data-field="quickClose"]');
+  await sleep(250);
+  await HP.setHidden(app, true);
+  hub.push(Object.assign(LF.notifyMessage(Q, 'completed', QUICK_TITLE[Q]), { quick: true }));
+  const shown = await until(async () => { const n = await HP.notifications(app); return n.shown.length ? n : null; }, 3000);
+  await HP.setHidden(app, false);
+  const opens1 = hub.cmds('open').length;
+  const clicked = await HP.clickNotification(app, 0);
+  const viaNotify = await quickIs(Q);
+  await sleep(200);
+  const panelShown = await page.evaluate(() => !document.querySelector('.qc').hidden);
+  const tabs = (await wsState(app)).panes.map((p) => p.tabs);
+  check('hubQuickChatNotifyOpensPanel', !!shown && shown.shown.length === 1 && clicked && !!viaNotify && panelShown && JSON.stringify(tabs) === JSON.stringify([[LF.CONV.idle]])
+    && JSON.stringify(hub.cmds('open').slice(opens1).map((c) => c.cmd.conversationId)) === JSON.stringify([Q]),
+  { notification: shown && shown.shown[0], clicked, viaNotify, panelShown, tabs });
+
+  // 那一則已經不在了（伺服器回 conversationClosed）：說明、開一個新的草稿
+  await page.click('.qc [data-field="quickClose"]');
+  await sleep(250);
+  gone.add(Q);
+  const QD3 = LF.draftId(nDraft);
+  await page.click('#btnQuickChat');
+  await quickIs(QD3);
+  await until(() => page.evaluate(() => (document.querySelector('.qc [data-field="quickRecentRow"]') ? true : null)), 4000);
+  const QD4 = LF.draftId(nDraft);
+  await page.click('.qc [data-field="quickRecentRow"]');
+  const fresh = await quickIs(QD4);
+  await sleep(200);
+  const toasts = await HP.domToasts(app);
+  check('hubQuickChatGone', QD3 !== QD4 && !!fresh && toasts.some((t) => t.includes('已經不在了')) && closes().includes(QD3) && hub.cmds('quickChat').length === 4,
+    { QD3, QD4, fresh, toasts, quickChats: hub.cmds('quickChat').length });
+  for (const name of ['quickChat', 'quickChatHistory', 'delete']) hub.onCmd(name, null);
   await HP.closePage(app);
 }
 
@@ -7000,7 +7101,7 @@ const SCENARIOS = [
   { checks: ['hubVoiceDictationMeter'], run: runVoiceDictationMeter },
   { checks: ['hubPaneZoom'], run: runPaneZoom },
   { checks: ['hubComposerDraft'], run: runComposerDraft },
-  { checks: ['hubQuickChat', 'hubQuickChatAutoSpeak'], run: runQuickChat },
+  { checks: ['hubQuickChat', 'hubQuickChatAutoSpeak', 'hubQuickChatHistory', 'hubQuickChatDelete', 'hubQuickChatNotifyOpensPanel', 'hubQuickChatGone'], run: runQuickChat },
   { checks: ['hubComposerDraftSentStaysCleared'], run: runComposerDraftSent },
   { checks: ['hubVoiceDictationDiag', 'hubVoiceDictationDiagMode'], run: runVoiceDictationDiag },
   { checks: ['hubResyncReopens', 'hubResyncNullNoop'], run: runResync },

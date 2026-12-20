@@ -207,12 +207,12 @@ internal sealed class ConversationViews(
     /// <summary>Composer 的 JSON（讀一次 <c>conversation_runtime</c>；沒有那一列是空的輸入區）</summary>
     public string ComposerJson(string conversationId) => ConversationViewRules.Composer(reader.ReadRuntime(conversationId).Runtime).ToString(Formatting.None);
 
-    /// <summary>notify 的標題與裝置名稱（D28）；對話不在了回 null</summary>
-    public (string Title, string? DeviceName)? NotifyInfo(string conversationId)
+    /// <summary>notify 的標題與裝置名稱（D28）；<c>Quick</c>＝臨時對話（網頁點通知時開回浮動面板、不開成分頁）；對話不在了回 null</summary>
+    public (string Title, string? DeviceName, bool Quick)? NotifyInfo(string conversationId)
     {
         if (Header(conversationId) is not { } view)
             return null;
-        return (view.Header.Title, DeviceOf(view.Header.OwnerDeviceId, view.DeviceNames).DeviceName);
+        return (view.Header.Title, DeviceOf(view.Header.OwnerDeviceId, view.DeviceNames).DeviceName, view.Header.Ephemeral);
     }
 
     /// <summary>目錄裡這個對話的擁有者（上線狀態改變時找要重送標頭的對話）；不認得回 null</summary>

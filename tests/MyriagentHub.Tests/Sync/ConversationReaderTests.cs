@@ -56,6 +56,38 @@ public sealed class ConversationReaderTests
     }
 
     [Fact]
+    public async Task 臨時對話的歷史_只列臨時對話_新到舊_有上限_刪掉的不列()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        var a = await EventLogTests.AddDeviceAsync(host, "書房");
+        JObject Quick(string title, long updatedAt)
+        {
+            var meta = MetaAt(updatedAt);
+            meta["title"] = title;
+            meta["ephemeral"] = true;
+            return meta;
+        }
+        // 標題裡剛好有 ephemeral 這個字的一般對話：字串比對只是粗篩，解析後不算
+        await Append(host, a, Ev(1, K.Created, Meta("ephemeral 是什麼意思"), Id(1)), Ev(2, K.Created, Quick("舊的", 1_700_000_001_000), Id(2)),
+            Ev(3, K.Created, Quick("新的", 1_700_000_003_000), Id(3)), Ev(4, K.Created, Quick("中間", 1_700_000_002_000), Id(4)),
+            Ev(5, K.Created, Quick("刪掉的", 1_700_000_009_000), Id(5)), Ev(6, K.Deleted, new JObject(), Id(5)));
+        var reader = Reader(host);
+
+        var read = reader.ListEphemeral(10);
+
+        read.Rows.Select(r => r.ConversationId).Should().Equal(Id(3), Id(4), Id(2));
+        read.Rows[0].Title.Should().Be("新的");
+        read.Rows[0].OwnerDeviceId.Should().Be(a);
+        reader.ListEphemeral(2).Rows.Select(r => r.ConversationId).Should().Equal([Id(3), Id(4)], "只留最近幾則");
+        reader.List().Rows.Select(r => r.ConversationId).Should().Equal([Id(1)], "一般的清單照舊不列臨時對話");
+
+        var row = ConversationViewRules.QuickHistoryItem(read.Rows[0], new ConversationDeviceInfo(a, "書房", Online: true));
+        row.ShouldBeJson($$"""{"id":"{{Id(3)}}","title":"新的","updatedAt":1700000003000,"accountId":null,"provider":"Claude","running":false,"waiting":false,"deviceId":"{{a}}","deviceName":"書房","deviceOnline":true}""");
+        ConversationViewRules.QuickHistoryItem(read.Rows[0] with { Running = true }, new ConversationDeviceInfo(a, "書房", Online: false)).Value<bool>("running")
+            .Should().BeFalse("那台離線時不算執行中（同清單）");
+    }
+
+    [Fact]
     public async Task 排序依顯示時間再依seq()
     {
         await using var host = await HubTestHost.StartAsync();

@@ -67,7 +67,7 @@ internal sealed class ConversationHarness : IAsyncDisposable
         Search = new BrowserConversationSearch(Gateway, services.GetRequiredService<ConversationReader>(), services.GetRequiredService<IBlobStore>(),
             NullLogger<BrowserConversationSearch>.Instance);
         Commands = new BrowserConversationCommands(Gateway, services.GetRequiredService<IConversationDirectory>(), services.GetRequiredService<ConversationReader>(),
-            services.GetRequiredService<IBlobStore>(), Snapshots, Drafts, Search);
+            services.GetRequiredService<IBlobStore>(), Snapshots, Drafts, Search, services.GetRequiredService<DeviceDirectory>(), services.GetRequiredService<IDevicePresence>());
         wiring = new BrowserGatewayWiring(services.GetRequiredService<SyncNotifier>(), Registry, Gateway, Connections,
             services.GetRequiredService<IHostApplicationLifetime>(), NullLogger<BrowserGatewayWiring>.Instance, Feed, Overlay, conversationReads: Reads);
     }

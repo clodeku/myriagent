@@ -745,6 +745,35 @@ public sealed class BrowserConversationTests
     }
 
     [Fact]
+    public async Task quickChatHistory_最近的臨時對話只給發起的連線_一般對話不列()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync("書房");
+        await h.CreateAsync(device, C1, "一般的對話");
+        var quick = ConversationSamples.Meta("明天會下雨嗎？");
+        quick["ephemeral"] = true;
+        quick["updatedAt"] = 1_700_000_005_000L;
+        await h.PublishAsync(device, (K.Created, quick, C2));
+        var (a, init) = await h.ReadyAsync("b1");
+        var (b, _) = await h.ReadyAsync("b2");
+        ((JArray)init["conversations"]!).Select(c => c.Value<string>("id")).Should().Equal([C1], "清單照舊不列臨時對話");
+
+        (await h.CmdAsync(a, "quickChatHistory", new { })).Should().BeNull();
+
+        var message = await a.NextAsync();
+        message.Value<string>("type").Should().Be("quickChatHistory");
+        message.Value<int>("keep").Should().Be(10);
+        var row = ((JArray)message["items"]!).Cast<JObject>().Single();
+        row.Value<string>("id").Should().Be(C2);
+        row.Value<string>("title").Should().Be("明天會下雨嗎？");
+        row.Value<string>("deviceId").Should().Be(device);
+        row.Value<string>("deviceName").Should().Be("書房", "同清單：device_streams 沒有名稱時用配對時的名稱");
+        row.Value<bool>("deviceOnline").Should().BeFalse("那台沒有連線");
+        row.Value<long>("updatedAt").Should().Be(1_700_000_005_000L);
+        await b.AssertNothingAsync("只給發起的連線");
+    }
+
+    [Fact]
     public async Task copyItem_不是Assistant_invalid()
     {
         await using var h = await ConversationHarness.StartAsync();

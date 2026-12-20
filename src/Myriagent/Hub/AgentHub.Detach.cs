@@ -50,7 +50,8 @@ internal sealed partial class AgentHub
         if (situation is not (CliRestartSituation.IdleWithBackground or CliRestartSituation.AtSafePoint
             or CliRestartSituation.ToolRunning or CliRestartSituation.BackgroundRunning))
             return false;
-        if (processHost == null || c.Session is not { } session || c.IsReplica || c.IsDraft || c.Meta.Ephemeral == true)
+        // 臨時對話也放得開（2026-12-20 起留著最近幾則、新版啟動時照常載入；以前啟動時一律刪掉，所以不放）
+        if (processHost == null || c.Session is not { } session || c.IsReplica || c.IsDraft)
             return false;
         // 委派（@ 其他 AI 帳戶）的管道綁著這個 app：主對話、子對話都不放
         if (c.Meta.ParentConversationId != null || c.Meta.DelegatedAccountIds is { Count: > 0 })
@@ -121,8 +122,6 @@ internal sealed partial class AgentHub
             return "noSession";
         if (c.IsReplica || c.IsDraft)
             return "replicaOrDraft";
-        if (c.Meta.Ephemeral == true)
-            return "ephemeral";
         if (c.Meta.ParentConversationId != null || c.Meta.DelegatedAccountIds is { Count: > 0 })
             return "delegation";
         if (c.Running && !RunningTurnCanDetach(c))

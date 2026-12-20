@@ -352,8 +352,11 @@ internal static class ConversationGatewayRules
     public static ClientOutboxMessage ResyncMessage(string conversationId) =>
         new(ResyncType, Write(new JObject { ["type"] = ResyncType, ["conversationId"] = conversationId }), null, conversationId);
 
-    /// <summary><c>{type:"notify", conversationId, kind, title, deviceName}</c>〔遠端〕：通知類（init 屏障保留）</summary>
-    public static ClientOutboxMessage NotifyMessage(string conversationId, string kind, string title, string? deviceName, string? text = null)
+    /// <summary>
+    /// <c>{type:"notify", conversationId, kind, title, deviceName}</c>〔遠端〕：通知類（init 屏障保留）。
+    /// <paramref name="quick"/>＝臨時對話，多帶 <c>quick: true</c>（2026-12-20：留著的臨時對話做完了，網頁點通知時把它開回浮動面板）；一般對話不帶
+    /// </summary>
+    public static ClientOutboxMessage NotifyMessage(string conversationId, string kind, string title, string? deviceName, string? text = null, bool quick = false)
     {
         var message = new JObject
         {
@@ -365,6 +368,8 @@ internal static class ConversationGatewayRules
         };
         if (text is not null)
             message["text"] = text;
+        if (quick)
+            message["quick"] = true;
         return new(ClientOutboxRules.NotifyType, Write(message), null, conversationId);
     }
 
@@ -395,6 +400,18 @@ internal static class ConversationGatewayRules
             array.Add(new JRaw(json));
         return array;
     }
+
+    /// <summary>quickChatHistory 的回應（只給發起的連線；同一條連線排著的舊清單由新的取代）</summary>
+    public const string QuickHistoryType = "quickChatHistory";
+
+    /// <summary><c>{type:"quickChatHistory", keep, items:[…]}</c>（<see cref="ConversationViewRules.QuickHistoryItem"/>）</summary>
+    public static ClientOutboxMessage QuickHistoryMessage(IEnumerable<JObject> items) =>
+        new(QuickHistoryType, Write(new JObject
+        {
+            ["type"] = QuickHistoryType,
+            ["keep"] = ConversationViewRules.QuickHistoryMax,
+            ["items"] = new JArray(items),
+        }), QuickHistoryType);
 
     private static string Write(JObject message) => message.ToString(Formatting.None);
 

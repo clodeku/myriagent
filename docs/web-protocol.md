@@ -167,8 +167,30 @@
 ### `focusConversation`
 要求網頁把某個對話切到前景（例如使用者點了系統通知、〔多視窗〕分頁剛搬進這個視窗）。沒有開著就送 `open`。
 ```jsonc
-{ "type": "focusConversation", "conversationId": "c1" }
+{ "type": "focusConversation", "conversationId": "c1", "quick": true }   // quick：選用（桌面，2026-12-20），留著的臨時對話
 ```
+`quick`：這個對話是留著的臨時對話（面板關著時做完、使用者點了它的系統通知）——網頁打開浮動面板、把它開回面板（送帶 `conversationId` 的 `quickChat`），不開成分頁；面板上本來就是它時只把面板叫出來。瀏覽器版的通知沒有這個欄位：網頁看這一頁的歷史清單裡有沒有它。
+
+### `quickChatHistory`〔臨時對話〕
+回應 `quickChatHistory`、`quickChatDelete`（第二節；2026-12-20）：留著的臨時對話，新到舊、最多 `keep` 則，只給發起的視窗或連線。網頁（`Web/quickchat.js`，規則 `quickchatrules.js` 的 `historyList`）畫在面板標題列「歷史」鈕的選單與新的臨時對話空白畫面的「最近的臨時對話」，點一則開回面板接著問、每一則可以刪掉。
+```jsonc
+{
+  "type": "quickChatHistory",
+  "keep": 10,                       // 只留最近幾則
+  "items": [
+    {
+      "id": "5f3a…", "title": "明天會下雨嗎？",          // 標題是第一則問的話
+      "updatedAt": 1766200000000,                        // Unix 毫秒
+      "accountId": "acc-1" | null, "provider": "Claude",
+      "running": false, "waiting": false,                // 這一輪在執行、等你回應
+      "background": false, "unread": true,               // 只有桌面：背景工作還在跑、面板關著時做完還沒看
+      "deviceId": "d1", "deviceName": "書房", "deviceOnline": true   // 只有瀏覽器版：留在哪一台電腦、那台在不在線（離線時 running 是 false，同清單）
+    }
+  ]
+}
+```
+- 桌面：只列這台的（含瀏覽器版開在這台的），不含其他電腦的複本、還沒送出的草稿。
+- 瀏覽器版：伺服器讀 sync.db 裡 meta 帶 `ephemeral`、沒刪除的對話，依更新時間取前 10 則（`ConversationReader.ListEphemeral`）；不是通知類（`init` 屏障不保留、同一條連線排著的舊清單由新的取代），網頁在面板嵌進草稿時會再要一次。協作人送不了（不在白名單）。
 
 ### `flash`
 要你回來看的事（對話完成、失敗，代理提問、要求核准、計畫等確認；和語音通知念的是同一組，背景工作還在跑的結束、使用者按停止的那一輪不送）一發生就送給每個視窗（只有桌面），不管語音通知開不開：網頁（`attnflash.js`）讓那個對話的分頁與側欄那一列一直閃、對話標頭以帳戶色一直閃，**閃到使用者點了那個對話為止**（2026-10-25 起；以前是語音開始念時閃三下）。「點了」＝在那個對話的分頁、側欄那一列或對話裡按下滑鼠、觸控或筆，在對話裡按鍵（在分頁、側欄的列上按 Enter），或點了系統通知切到它（`focusConversation`）；一個視窗點了，以 `BroadcastChannel('myriagent.attn-flash')` 告訴同一個來源的其他視窗（彈出視窗、瀏覽器的其他分頁）也停。狀態只在網頁的記憶體：重新載入、之後才開的視窗不閃；對話被刪除（`conversationClosed`）就不閃了。減少動態或關掉動態效果時是靜態標示（一樣到點了才拿掉）。沒開著的對話只有側欄那一列；不切換分頁、不搶焦點。
@@ -635,8 +657,10 @@ app 更新排空完成、要換版之前，宿主向每個視窗要輸入框裡�
 只有瀏覽器：對話完成、提問、要核准或失敗時，給沒有在看那個對話的連線的通知（桌面由系統匣通知，不經網頁）。網頁依 `Settings.notifications`、自己的可見度與 Notification API 的權限決定要不要顯示；文字一律純文字。屬於通知類（第六節第 8 點：`init` 屏障保留、不清掉）。WP4.2 起送。
 ```jsonc
 { "type": "notify", "conversationId": "5f3a…", "kind": "completed" | "question" | "approval" | "failed" | "notice",
-  "title": "修正登入流程", "deviceName": "OFFICE-PC", "text": "…" }   // text 只有 notice 帶
+  "title": "修正登入流程", "deviceName": "OFFICE-PC", "text": "…",    // text 只有 notice 帶
+  "quick": true }                                                    // 只有臨時對話帶（2026-12-20）；一般對話沒有這個鍵
 ```
+- `quick`：這個對話是臨時對話（meta 的 `ephemeral`；留著的臨時對話在面板關著時做完了）。網頁點系統通知時把它開回浮動面板（`quickchat.js` 的 `focusQuickChat`），不開成分頁。
 - **對象**（WP4.2）：擁有者電腦新送來的 `conv.attention`（`docs/sync-protocol.md` 14.2；伺服器還原後的對帳重送與物化表重建不算），送給每一條已送過 `init`、**看不到**這個對話的連線（「看得到」的定義在第六節第 8 點）。看得到但沒有 focus 的分頁不收 `notify`，只留未讀（ConversationSummary 的 `unread`，取得 focus 才清）。
 - `kind`：`conv.attention` 的 `plan`（計畫確認）送成 `approval`，其他照名稱；不認得的不送。`conv.attention` 帶 `notice`（代理主動通知使用者，2026-11-25）時一律是 `notice`，`text` 是擁有者依同步政策組好的句子（`speech`；沒帶是只有標題的句子），本文直接顯示它。`title` 是對話標題，`deviceName` 是擁有者電腦的名稱（裝置目錄，可能是 null）；都是不可信字串，用 `textContent`。
 - 通知類：`init` 屏障保留，但送出佇列溢出時整個清空，排著的 `notify` 會跟著遺失（同第 3 階段的 `toast`）；網頁不能拿它當成唯一的狀態來源，以清單的 `unread`、`waiting` 為準。
@@ -773,8 +797,10 @@ app 更新排空完成、要換版之前，宿主向每個視窗要輸入框裡�
 | `moveToNewWindow` | `conversationId`、`text` | 〔多視窗〕只有桌面的完整視窗：對話標頭「⋯」選單的「移到新視窗」。宿主開一個新的完整視窗，新視窗的 `init.movedIn` 列出這個對話、就緒後搬過去（同 `tabMoveIn`）。瀏覽器版是 `desktop_only` |
 | `closeWindow` | （無） | 〔多視窗〕只有桌面另外開的視窗：搬走最後一個分頁之後關掉自己（`conversationMoved`）；主視窗送來不處理。使用者自己關掉的視窗從 settings.json 移除、下次不再開回來（結束 app 時開著的視窗下次啟動照樣開回來，含 app 更新）。瀏覽器版是 `desktop_only` |
 | `newConversation` | `accountId`（可為 null＝用上次的帳戶）、`paneId`；〔遠端〕選填的 `deviceId`（新對話要在哪台電腦建立，WP4.5 起） | 開新對話（草稿）；宿主回 `conversation`（`header.isDraft=true`） |
-| `quickChat` | `paneId`（面板的記號）、`accountId`（可為 null＝上次用的帳戶，沒有就同新對話的預設） | 〔臨時對話〕右上角的對話鈕開浮動面板（2026-11-11，`Web/quickchat.js`）：開一個臨時對話的草稿，宿主回 `conversation`（帶同一個 `paneId`、`header.ephemeral=true`、標題「臨時對話」）。臨時對話不列在對話清單與搜尋、用對話自己的工作區（不選資料夾）、桌面開的不上伺服器（localOnly）。瀏覽器版：伺服器開一份 ephemeral 的伺服器草稿（同 `newConversation`），第一次送出時 `conversationCreate` 帶 `ephemeral`、只送給協商出 `quick1` 的電腦（sync-protocol 14.18）；草稿換成正式對話時網頁照 `conversationClosed.replacedBy` 送 open、嵌回面板 |
-| `quickChatEnd` | `conversationId` | 〔臨時對話〕關掉面板（或「重新開始」）：宿主停下並刪掉這個臨時對話（不進回收區），連 CLI 自己留的逐字稿（Claude 的 `projects\…`、Codex 的 rollout）一起刪；還沒送出的草稿直接丟掉。只收臨時對話。瀏覽器版不送它：草稿送 `close`、已建立的送 `delete`（那台把臨時對話直接刪掉）。app 下次啟動時，上次沒刪掉的臨時對話也會刪掉 |
+| `quickChat` | `paneId`（面板的記號）、`accountId`（可為 null＝上次用的帳戶，沒有就同新對話的預設）、選填的 `conversationId`（只有桌面，2026-12-20：把留著的那一則開回面板） | 〔臨時對話〕右上角的對話鈕開浮動面板（2026-11-11，`Web/quickchat.js`）：開一個臨時對話的草稿，宿主回 `conversation`（帶同一個 `paneId`、`header.ephemeral=true`、標題「臨時對話」；第一次送出時標題換成第一則問的話）。臨時對話不列在對話清單與搜尋、用對話自己的工作區（不選資料夾）、桌面開的不上伺服器（localOnly）。帶 `conversationId`（桌面）：把這台留著的那一則開回面板（回顧、接著問），宿主回它的 `conversation`（帶同一個 `paneId`，`isDraft` 是 false）；那一則已經不在了（刪掉、超過保留數）或不是臨時對話就回 `conversationClosed`（那個 id），不另開草稿——網頁說明後自己再送一次不帶 `conversationId` 的 `quickChat`。瀏覽器版開回留著的那一則用一般的 `open`（回覆沒有 `paneId`，網頁照等著的 id 嵌回面板）。瀏覽器版：伺服器開一份 ephemeral 的伺服器草稿（同 `newConversation`），第一次送出時 `conversationCreate` 帶 `ephemeral`、只送給協商出 `quick1` 的電腦（sync-protocol 14.18）；草稿換成正式對話時網頁照 `conversationClosed.replacedBy` 送 open、嵌回面板 |
+| `quickChatEnd` | `conversationId` | 〔臨時對話〕面板放開這個臨時對話（關掉面板、開新的、換成歷史裡的另一則）。**2026-12-20 起留最近 10 則**（使用者要求：保留最近 10 則，開面板時可以回顧與接續；以前是關掉就刪）：還沒送出的草稿直接丟掉；已建立的留著（這個視窗不再看它，執行中的照常做完），再把超過保留數的刪掉。這台只留最近 10 則（`QuickChatRules.KeepRecent`，依更新時間）：新的一則建立（第一次送出、瀏覽器版要這台建立）、面板放開、app 啟動時，超過的刪掉——不進回收區，連 CLI 自己留的逐字稿（Claude 的 `projects\…`、Codex 的 rollout）一起刪；面板上開著、這一輪在執行、背景工作還在跑、等你回應的這次不刪。只收臨時對話。瀏覽器版不送它：一律送 `close`（伺服器丟掉還沒送出的草稿；已建立的留在那台電腦，那台自己只留最近 10 則） |
+| `quickChatHistory` | — | 〔臨時對話〕（2026-12-20）要留著的臨時對話清單：宿主回 `quickChatHistory`（第一節）只給發起的視窗。網頁在面板嵌進新的草稿時、按標題列的「歷史」鈕時送。瀏覽器版由伺服器處理：回各台電腦留在伺服器上的臨時對話裡最近的 10 則（瀏覽器版開的；桌面開的是 localOnly、不在伺服器上） |
+| `quickChatDelete` | `conversationId`，或 `all: true` | 〔臨時對話〕只有桌面（2026-12-20）：刪掉歷史裡的一則（`all`＝這台留著的全部，面板上開著的也是，那個視窗收到 `conversationClosed`），不進回收區、連 CLI 的逐字稿一起刪；做完回最新的 `quickChatHistory`。只收臨時對話（一般對話、其他電腦的複本不理）。瀏覽器版刪除用一般的 `delete`（那台把臨時對話直接刪掉、不進回收區） |
 | `speakItem` | `conversationId`、`itemId` | 〔臨時對話〕回覆的「朗讀」（回覆下方一直看得到的鈕；面板的「自動朗讀回覆」開著時〔預設開，網頁的 `localStorage`〕一輪正常結束也送，念這一輪最後一則回覆，`quickchatrules.turnReplyId`）：宿主以語音通知同一個 SAPI 念這則回覆的純文字（程式碼區塊換成一句說明、網址與 Markdown 符號拿掉，`QuickChatRules.SpeechText`），先停下正在念的。瀏覽器版不送：網頁從畫面上的回覆取文字、以瀏覽器的語音合成分段念（`voice.js` 的 `readAloud`） |
 | `speakStop` | — | 〔臨時對話〕停止朗讀（也停下正在念的語音通知）；瀏覽器版由網頁自己停 |
 | `listExternalConversations` | `requestId` | 桌面列出尚未匯入的本機 CLI 對話，以 `externalConversations` 回應。Codex 用來源帳戶的 `thread/list` 讀取最近的對話摘要，選取後才讀內容；舊版 CLI 沿用逐字稿掃描。 |
@@ -1314,7 +1340,7 @@ app 結束（使用者結束、Windows 登出或重新開機）或當掉時還�
   "idleSince": 1792000000000 | null,   // Claude 本機對話閒置（不在執行中）的開始時間（毫秒，最後一輪結束；2026-10-26）：網頁送出前以 claudeoptrules.cacheResumeWarning 判斷提示快取（1 小時）過期、重送的成本（coldResume）到門檻時先問（設定 claudeIdleResumeWarning）。執行中、草稿、副本沒有
   "coldResume": { "perMillion": 0.9, "minPercent": 5 } | null,   // 和 idleSince 一起帶（2026-11-11）：Claude 回報的快取過期後整份重送的成本（get_context_usage 的 coldResumeQuota，終端機「Resume this conversation?」用的同一份）——重送一百萬 tokens 用掉 5 小時額度的幾 %、值得提醒的門檻。網頁以 context.used 算出這一則約用掉幾 %，到門檻才在送出前問（claudeoptrules.cacheResumeWarning、coldResumePercent），過期的快取圓環說明也寫出來。Claude 沒回報（沒有訂閱方案、閒置壓縮已寫好摘要）時沒有這個欄位、不提醒
   "canBackground": true | null,   // 只有桌面這台的 Claude 本機對話（2026-11-11）：執行中、前景有指令（Bash、PowerShell）或子代理在跑而且 CLI 已登記（task_started；指令開始約 3 秒後、子代理馬上），可以移到背景（backgroundTasks）；網頁在狀態列顯示「移到背景」。不能時沒有這個欄位
-  "ephemeral": true,                       // 選用（只有臨時對話，2026-11-11）：網頁在回覆上顯示「朗讀」、空白畫面改成臨時對話的說法、藏起資料夾等用不到的元件；瀏覽器版的標頭照 meta 的 ephemeral 帶
+  "ephemeral": true,                       // 選用（只有臨時對話，2026-11-11）：網頁在回覆上顯示「朗讀」、空白畫面改成臨時對話的說法（草稿另列最近的幾則，`quickChatHistory`）、藏起資料夾等用不到的元件；瀏覽器版的標頭照 meta 的 ephemeral 帶
   "queueMore": 3                        // 〔遠端〕選用（P11）：佇列裡還有幾則沒帶到（瀏覽器版最多帶 50 則）；省略＝0，桌面不送
 }
 ```
@@ -1880,9 +1906,9 @@ CLI 在執行中被更新（app 觸發、使用者在終端機更新、互動式
 
    | 類別 | 指令 | 結果 |
    |---|---|---|
-   | 伺服器處理 | `ready`、`setting`（只收四個漫遊鍵）、`accountUpdate`（只收 `label`、`color`）、`accountReorder`、`deviceRename`；〔遠端〕WP4.2 起另有 `newConversation`（伺服器草稿）、`copyItem`（回 `clipboard`），2026-10-23 起另有 `searchConversations`（回 `conversationSearch`），見表下的說明；〔電腦狀態〕`monitor`（記在這條連線，第 8 點）；〔臨時對話〕`quickChat`（伺服器草稿，同 `newConversation`；分類照樣列在 not_available，由對話指令接手）；〔草稿同步〕`composerDraft`（存在伺服器、轉給其他連線與電腦，2026-11-10；被拒不送 toast）；〔已讀〕`conversationRead`（清掉未讀、轉給其他連線與電腦，2026-12-15；被拒不送 toast）；`clientError`（寫進伺服器的記錄，不寫資料庫、不稽核、被拒也不送 toast） | 本機提交後 `accepted:true` |
+   | 伺服器處理 | `ready`、`setting`（只收四個漫遊鍵）、`accountUpdate`（只收 `label`、`color`）、`accountReorder`、`deviceRename`；〔遠端〕WP4.2 起另有 `newConversation`（伺服器草稿）、`copyItem`（回 `clipboard`），2026-10-23 起另有 `searchConversations`（回 `conversationSearch`），見表下的說明；〔電腦狀態〕`monitor`（記在這條連線，第 8 點）；〔臨時對話〕`quickChat`（伺服器草稿，同 `newConversation`；分類照樣列在 not_available，由對話指令接手）、`quickChatHistory`（2026-12-20：回最近的臨時對話，被拒不送 toast）；〔草稿同步〕`composerDraft`（存在伺服器、轉給其他連線與電腦，2026-11-10；被拒不送 toast）；〔已讀〕`conversationRead`（清掉未讀、轉給其他連線與電腦，2026-12-15；被拒不送 toast）；`clientError`（寫進伺服器的記錄，不寫資料庫、不稽核、被拒也不送 toast） | 本機提交後 `accepted:true` |
    | 接受、不處理 | `layout`、`open`、`close`、`visible`、`loadOlder`（〔遠端〕WP4.2 起 `open`、`close`、`visible`、`loadOlder` 由伺服器處理，見表下的說明） | `accepted:true` |
-   | 桌面專屬（`desktop_only`） | `codexDoctor`、所有 `sync` 開頭的指令（`syncPair`、`syncCancelPair`、`syncUnpair`、`syncPause`、`syncRetry`、`syncConfirm`、`syncSetPolicy`，〔遠端〕`syncSetConversationPolicy`、`syncLoadRemoteAudit`）、`setConversationDefault`、`cliApplyNow`、`cliContinue`、`cliCancelUpdate`、`chooseFolder`、`attach`、`addFiles`、`pasteImage`、`addPathAttachment`、`openFolder`、`openPath`、`revealPath`、`saveFile`、`copyMedia`、`openLink`、`copyText`、`popout`、〔多視窗〕`newWindow`、`tabDrag`、`tabDragEnd`、`tabMoveIn`、`moveToNewWindow`、`closeWindow`、同步對話框排版的 `layoutApply`、`layoutRestore`、`accountOpenFolder`、`accountResetCredit`、`autoTitle`、`setAgent`、`setOutputStyle`、`codexControl`、`goalClear`、`taskDetail`、`taskStop`、`taskCheck`、`backgroundTasks`、`promptHistory`、`cancelSteer`、`quotaWaitCancel`、`modelSwitchBack`、`claudeTermsTerminal`、`rewindPreview`、`rewind`、`forkConversation`、`listExternalConversations`、`importExternalConversation`、`gitRefresh`、`launchAction`、`launchSelect`、`launchLog`、`launchRescan`、`programStop`、`mcpCheck`、`mcpAction`、`healthCheck`、`healthFix`、排程頁的 `scheduleWatch`、`scheduleRefresh`、`peerUpload`、`peerUploadCancel`、`peerFileSave`、`draftSetDevice`、電腦狀態面板的 `peerXferSave`、`peerXferCancel`、`peerXferPause`、`peerXferResume`、`peerXferReveal`、`xferPickFolder`、遠端桌面鎖定畫面支援的 `deskService`、app 自我更新的 `draftSnapshot`、`appUpdateCheck`、`appUpdateRestartNow`、`appUpdateForce`、`appUpdateCancel`、`appInstallHere`、臨時對話的 `quickChatEnd`、`speakItem`、`speakStop`；`setting` 的 `instructions`、`closeToTray`、`autoUpdateCli`、`autoUpdateApp`、`cliRestartPolicy`、`claudeRemoteControl`、`autoSwitchAccount`、`autoSwitchCrossProvider`、`shareCrossCliCustomizations`、`claudeFallbackModel`、`claudeIdleResumeWarning`、`autoResumeAfterQuota`、`backgroundWatch`；帶 `safeMode` 或 `shareCustomizations` 的 `accountUpdate`（整筆不套用） | `accepted:false` |
+   | 桌面專屬（`desktop_only`） | `codexDoctor`、所有 `sync` 開頭的指令（`syncPair`、`syncCancelPair`、`syncUnpair`、`syncPause`、`syncRetry`、`syncConfirm`、`syncSetPolicy`，〔遠端〕`syncSetConversationPolicy`、`syncLoadRemoteAudit`）、`setConversationDefault`、`cliApplyNow`、`cliContinue`、`cliCancelUpdate`、`chooseFolder`、`attach`、`addFiles`、`pasteImage`、`addPathAttachment`、`openFolder`、`openPath`、`revealPath`、`saveFile`、`copyMedia`、`openLink`、`copyText`、`popout`、〔多視窗〕`newWindow`、`tabDrag`、`tabDragEnd`、`tabMoveIn`、`moveToNewWindow`、`closeWindow`、同步對話框排版的 `layoutApply`、`layoutRestore`、`accountOpenFolder`、`accountResetCredit`、`autoTitle`、`setAgent`、`setOutputStyle`、`codexControl`、`goalClear`、`taskDetail`、`taskStop`、`taskCheck`、`backgroundTasks`、`promptHistory`、`cancelSteer`、`quotaWaitCancel`、`modelSwitchBack`、`claudeTermsTerminal`、`rewindPreview`、`rewind`、`forkConversation`、`listExternalConversations`、`importExternalConversation`、`gitRefresh`、`launchAction`、`launchSelect`、`launchLog`、`launchRescan`、`programStop`、`mcpCheck`、`mcpAction`、`healthCheck`、`healthFix`、排程頁的 `scheduleWatch`、`scheduleRefresh`、`peerUpload`、`peerUploadCancel`、`peerFileSave`、`draftSetDevice`、電腦狀態面板的 `peerXferSave`、`peerXferCancel`、`peerXferPause`、`peerXferResume`、`peerXferReveal`、`xferPickFolder`、遠端桌面鎖定畫面支援的 `deskService`、app 自我更新的 `draftSnapshot`、`appUpdateCheck`、`appUpdateRestartNow`、`appUpdateForce`、`appUpdateCancel`、`appInstallHere`、臨時對話的 `quickChatEnd`、`quickChatDelete`、`speakItem`、`speakStop`；`setting` 的 `instructions`、`closeToTray`、`autoUpdateCli`、`autoUpdateApp`、`cliRestartPolicy`、`claudeRemoteControl`、`autoSwitchAccount`、`autoSwitchCrossProvider`、`shareCrossCliCustomizations`、`claudeFallbackModel`、`claudeIdleResumeWarning`、`autoResumeAfterQuota`、`backgroundWatch`；帶 `safeMode` 或 `shareCustomizations` 的 `accountUpdate`（整筆不套用） | `accepted:false` |
    | 〔遠端〕轉送電腦（WP4.5 起） | 轉給對話的擁有者：`send`、`voiceMessage`（2026-10-23）、`cancelQueued`、`stop`、`answer`、`skipQuestion`、`approve`、`approvePlan`、`rename`、`delete`、`setOption`、`setAccount`、`setFolder`、`resetFolder`、`removeAttachment`，WP4.7 起另有 `listFiles`、`fileSearch`、`addUploaded`、`fileFetch`（輸出 `files`、`fileSearch`、`fileRef` 經伺服器投影與改寫，見第一節；`addUploaded` 先查上傳，見第 12 點的 E4）；轉給指定的電腦：`accountAdd`、`accountLogin`、`accountLoginCancel`、`accountLogout`、`accountRemove`、`accountRefresh`、`cliCheck`、`cliInstall`、`cliUpdate`、`accountLoginDevice`、`accountLoginCode`（2026-10-26）、排程頁的 `scheduleAction`、`scheduleAgent`（2026-10-26，S3）、`timedSave`、`timedAction`（2026-11-13，帶 `deviceId`；那台要協商出 `timed1`，舊版回 `unsupported`「版本太舊」）、電腦狀態面板的 `deviceBrowse`、`deviceFetch`、`devicePut`（2026-11-09；輸出 `files`、`fileRef` 的 `conversationId` 是 null，`fileRef` 的參照是 `xfer`）與整個資料夾的 `deviceTree`、`deviceFetchMany`、電腦選單的 `deviceControl`（2026-11-17，目標要協商出 `ctl1`）與 `deviceLayout`（2026-12-07，目標要協商出 `lay1`）（輸出 `fileTree`、`fileRefs`，`fileRefs` 的參照同樣是 `xfer`）、遠端桌面的 `deskOpen`（之後的影格與輸入走 `desk`，見第一節） | 一律要帶 commandId（沒帶回 `invalid`）。伺服器簽好信封、寫進指令列之後回 `accepted:true`，結果一律看 `commandResult`（第一節；電腦不在線、不支援、不是擁有者等也是 `commandResult rejected`）。`Cmd` 只回伺服器自己判得出的錯：`invalid`（形狀不合格、指定的電腦不存在或已撤銷）、`conflict`（對話或帳戶已刪除，另送 `conversationClosed` 或 toast）、`unavailable`（寫不進去）。仍是 `not_available` 的：沒帶 `deviceId` 而判不出目標的指令（沒有帳戶的 `cliCheck`、`accountRefresh {accountId:null}`、帳戶連結到兩台以上、`accountAdd` 沒有 `deviceId`；「所有電腦登出」〔`accountLogout` 不帶 `deviceId`〕例外，見第一節 `commandResult`），以及 `conversationId` 是第 3 階段網頁的本機 id 的。`conversationId` 是伺服器草稿的見表下的說明 |
    | 尚未提供（`not_available`） | 第 5 階段的 `takeover`、`handoffCancel`（`listFiles`、`fileSearch`、`addUploaded`、`fileFetch` 在 WP4.7 合併前也在這裡，WP4.7 起轉送電腦） | `accepted:false`。程式的分類（`BrowserCommandRules`）照舊把上一列的指令與 `newConversation`、`copyItem`、`searchConversations` 也列成 not_available（和型錄的一致性測試對齊），由 WP4.2 的 `IBrowserConversationCommands` 與 WP4.5 的 `IBrowserCommandRouter` 接手（`src/MyriagentHub/Realtime/BrowserCommandSeams.cs`）；WP4.5 的 `CommandRouteRules.Deferred`（延後、照舊回 not_available 的轉送指令）在 WP4.7 合併後是空的 |
    | 其他 | 不認得的名稱、`setting` 的其他鍵、不合格的值 | `invalid` |

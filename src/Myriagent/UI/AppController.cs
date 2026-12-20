@@ -777,13 +777,22 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
             if (window != null)
             {
                 RestoreAndActivate(window);
-                window.View.PostToWeb(new JObject { ["type"] = "focusConversation", ["conversationId"] = conversationId });
+                window.View.PostToWeb(FocusMessage(conversationId));
                 return;
             }
         }
         ShowMain();
         if (conversationId != null)
-            mainForm.View.PostToWeb(new JObject { ["type"] = "focusConversation", ["conversationId"] = conversationId });
+            mainForm.View.PostToWeb(FocusMessage(conversationId));
+    }
+
+    /// <summary>focusConversation：留著的臨時對話帶 quick（網頁把它開回浮動面板，不開成分頁）</summary>
+    private JObject FocusMessage(string conversationId)
+    {
+        var message = new JObject { ["type"] = "focusConversation", ["conversationId"] = conversationId };
+        if (!Exiting && Hub.IsQuickChat(conversationId))
+            message["quick"] = true;
+        return message;
     }
 
     /// <summary>把視窗帶到前面：Activate 不會還原最小化的視窗，先以 SW_RESTORE 還原（最小化前是最大化就回到最大化）</summary>

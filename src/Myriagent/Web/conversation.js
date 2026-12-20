@@ -41,7 +41,7 @@ import { openCodexPanel } from './codexcontrols.js';
 import { openRewind } from './rewind.js';
 import { openTaskDetail } from './taskdetail.js';
 import { reportIssue } from './errorreport.js';
-import { speakItem, quickTurnEnded } from './quickchat.js';
+import { speakItem, quickTurnEnded, quickHistoryBlock } from './quickchat.js';
 import { turnReplyId } from './quickchatrules.js';
 
 /**
@@ -2224,11 +2224,12 @@ export class ConvView {
         h('div', { class: 'draft-sub', text: '建好之後會自動換成那台的對話。' })));
       return;
     }
-    // 臨時對話（header.ephemeral，quickchat.js）：日常的問題、不用工作資料夾、關掉就刪掉
+    // 臨時對話（header.ephemeral，quickchat.js）：日常的問題、不用工作資料夾、留最近 10 則；新的一則底下列最近的幾則，點了接著問
     if (hd.ephemeral) {
       this.empty.append(h('div', { class: 'draft-lines', dataset: { field: 'quickChatEmpty' } },
         h('div', { class: 'draft-title', text: (acc ? '用「' + acc.label + '」' : '') + '問點什麼' }),
-        h('div', { class: 'draft-sub', text: '臨時對話：不用選工作資料夾，不會出現在對話清單；關掉面板就連同紀錄一起刪掉。回覆可以按「朗讀」念出來。' })));
+        h('div', { class: 'draft-sub', text: '臨時對話：不用選工作資料夾，不會出現在對話清單；留最近 10 則，可以從標題列的「歷史」回顧、接著問。回覆可以按「朗讀」念出來。' })));
+      if (hd.isDraft) this.empty.append(quickHistoryBlock());
       return;
     }
     const remoteDraft = !isHub && !!hd.isDraft && !!hd.deviceId;

@@ -17,6 +17,7 @@ import { fileRefAction } from './filelinkrules.js';
 import { isHandheld } from './voicemsgrules.js';
 import { shareMedia, shareAvailable } from './share.js';
 import { downloadPath } from './devicefiles.js';
+import { focusQuickChat } from './quickchat.js';
 
 /** app.js 不認得的宿主訊息；commandResult 以外的只有瀏覽器版有，遠端操作紀錄與回收區只有桌面有（設定頁的對話框，synclog.js） */
 export function handle(m) {
@@ -109,18 +110,19 @@ function onNotify(m) {
   const plan = notifyPlan(m, { enabled: state.settings.notifications !== false, hidden: document.hidden, permission });
   if (plan === 'none') return;
   const t = notifyText(m);
-  if (plan === 'system' && showSystemNotification(m.conversationId, t)) return;
+  if (plan === 'system' && showSystemNotification(m.conversationId, t, m.quick === true)) return;
   toast(t.title + '・' + t.body, m.kind === 'failed' ? 'error' : 'info');
   if (permission === 'default') offerNotifications();
 }
 
-function showSystemNotification(conversationId, t) {
+function showSystemNotification(conversationId, t, quick) {
   try {
     const n = new Notification(t.title, { body: t.body, tag: 'myriagent-' + conversationId });
     n.onclick = () => {
       try { window.focus(); } catch { /* 忽略 */ }
       try { n.close(); } catch { /* 忽略 */ }
-      ws.focusConversation(conversationId);
+      // 留著的臨時對話開回浮動面板（不開成分頁）
+      if (!focusQuickChat(conversationId, quick)) ws.focusConversation(conversationId);
     };
     return true;
   } catch {

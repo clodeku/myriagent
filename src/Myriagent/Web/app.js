@@ -77,7 +77,7 @@ import { initHoverFx } from './hoverfx.js';
 import { longPressAsContextMenu } from './longpress.js';
 import { isMediaTarget } from './mediamenu.js';
 import { onComposerDrafts } from './draftsync.js';
-import { quickChatButton, refreshQuickChat } from './quickchat.js';
+import { quickChatButton, refreshQuickChat, onQuickChatHistory, focusQuickChat } from './quickchat.js';
 
 // 錯誤回報最先裝上（之後的初始化出錯也收得到）
 installErrorReporting();
@@ -656,7 +656,8 @@ function handle(m) {
     case 'removeItem': if (ws.getConv(id) && m.id) { queue(id).ops.set(m.id, null); noteRv(id, m.id, undefined); flushEarlyIfPinned(id, m.id, null); } break;
     case 'composer': if (ws.getConv(id)) queue(id).composer = m.composer || {}; break;
     case 'conversationClosed': pending.delete(id); liveRv.delete(id); forgetFlash(id); ws.handleClosed(id, m.replacedBy); markActive(); break; // 〔遠端〕replacedBy：草稿換成正式對話（D17）
-    case 'focusConversation': ws.focusConversation(id); break;
+    case 'focusConversation': if (!focusQuickChat(id, m.quick === true)) ws.focusConversation(id); break; // 面板上的臨時對話留在面板裡（不搬進窗格）
+    case 'quickChatHistory': onQuickChatHistory(m); break; // 留著的最近幾則臨時對話（quickchat.js 的歷史清單）
     case 'conversationMoved': pending.delete(id); liveRv.delete(id); ws.handleMoved(id); markActive(); break; // 〔多視窗〕分頁搬到別的視窗了
     case 'tabDrag': ws.setExternalDrag(id); break; // 〔多視窗〕別的視窗正在拖分頁（null＝拖完了）
     // 〔桌面〕要你回來看的對話：一直閃到使用者點它（attnflash.js）；speaking＝語音通知開始念它，還在閃就讓標頭另外閃三下

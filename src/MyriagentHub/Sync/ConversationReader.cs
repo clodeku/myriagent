@@ -97,8 +97,40 @@ internal sealed class ConversationReader(SyncWriter writer, ILogger<Conversation
                     continue;
                 var owner = Text(reader, 1);
                 var meta = ParseMeta(id, reader.GetString(5));
-                // 臨時對話（瀏覽器版開的，關掉就刪掉）不列在清單
+                // 臨時對話（瀏覽器版開的；面板的歷史清單另外讀，ListEphemeral）不列在清單
                 if (meta.Ephemeral)
+                    continue;
+                rows.Add(new ConversationListRow(id, owner, Account(links, owner, meta.LocalAccountId), provider, reader.GetString(3), reader.GetInt64(4),
+                    meta.CustomFolder, meta.WorkingDirectory, reader.GetInt64(6) != 0, reader.GetInt64(7) != 0, reader.GetInt64(8)));
+            }
+        }
+        return new ConversationListRead(rows, ReadDeviceNames(connection, tx), MaxSeq(connection, tx));
+    }
+
+    /// <summary>
+    /// 臨時對話（meta 的 <c>ephemeral</c>；瀏覽器版開的，2026-12-20 起各台電腦留最近幾則）：沒刪除的，依 <c>updated_at DESC, last_seq DESC</c>，
+    /// 最多 <paramref name="limit"/> 筆——網頁面板的歷史清單（<see cref="List"/> 不列它們）。先以字串比對挑出 meta 裡提到 ephemeral 的列，再解析確認
+    /// </summary>
+    public ConversationListRead ListEphemeral(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        using var connection = writer.OpenRead();
+        using var tx = connection.BeginTransaction(deferred: true);
+        var links = ReadLinks(connection, tx);
+        var rows = new List<ConversationListRow>();
+        using (var cmd = Command(connection, tx,
+            "SELECT conversation_id, owner_device_id, provider, title, updated_at, meta_json, running, waiting, last_seq FROM conversations "
+            + "WHERE deleted_at IS NULL AND instr(meta_json, 'ephemeral') > 0 ORDER BY updated_at DESC, last_seq DESC"))
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (rows.Count < limit && reader.Read())
+            {
+                var id = reader.GetString(0);
+                if (Provider(id, reader.GetString(2)) is not { } provider)
+                    continue;
+                var owner = Text(reader, 1);
+                var meta = ParseMeta(id, reader.GetString(5));
+                if (!meta.Ephemeral)
                     continue;
                 rows.Add(new ConversationListRow(id, owner, Account(links, owner, meta.LocalAccountId), provider, reader.GetString(3), reader.GetInt64(4),
                     meta.CustomFolder, meta.WorkingDirectory, reader.GetInt64(6) != 0, reader.GetInt64(7) != 0, reader.GetInt64(8)));

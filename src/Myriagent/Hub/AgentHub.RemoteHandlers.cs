@@ -628,11 +628,14 @@ internal sealed partial class AgentHub
             var now = DateTime.Now;
             created.IsDraft = false;
             created.Meta.Title = RemoteHandlerRules.CreateTitle(request.Title, request.Text);
-            // 臨時對話（瀏覽器版右上角的對話鈕，AgentHub.QuickChat.cs）：不列在清單、瀏覽器關掉面板（delete）就刪掉；內容照常同步給那個瀏覽器
+            // 臨時對話（瀏覽器版右上角的對話鈕，AgentHub.QuickChat.cs）：不列在清單、這台只留最近幾則（超過的等這則處理完再刪）；內容照常同步給那個瀏覽器。
+            // 標題取第一則的文字（歷史清單靠它認）：伺服器草稿固定的標題「臨時對話」不用（還沒換版的伺服器會帶）
             if (command["ephemeral"] is JValue { Type: JTokenType.Boolean } ephemeral && (bool)ephemeral)
             {
                 created.Meta.Ephemeral = true;
                 created.Meta.WorkingDirectory = null;
+                created.Meta.Title = QuickChatRules.CreateTitle(request.Title, request.Text);
+                PruneQuickChatsLater();
             }
             created.Meta.CreatedAt = now;
             created.Meta.UpdatedAt = now;
@@ -766,10 +769,10 @@ internal sealed partial class AgentHub
     /// </summary>
     private void RemoteDelete(RemoteViewContext context, ConversationState c)
     {
-        // 臨時對話：瀏覽器關掉面板＝刪掉，不進回收區、連 CLI 的逐字稿一起刪（AgentHub.QuickChat.cs）
+        // 臨時對話：瀏覽器在歷史清單刪掉它（舊版的網頁是關掉面板就送），不進回收區、連 CLI 的逐字稿一起刪（AgentHub.QuickChat.cs）
         if (QuickChatRules.IsEphemeral(c.Meta))
         {
-            EndQuickChat(c);
+            DeleteQuickChat(c);
             context.Complete();
             return;
         }

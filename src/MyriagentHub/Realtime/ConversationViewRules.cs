@@ -119,6 +119,34 @@ internal static class ConversationViewRules
         };
     }
 
+    // ───── 臨時對話的歷史（quickChatHistory） ─────
+
+    /// <summary>瀏覽器版的歷史清單列最近幾則臨時對話（同桌面的 QuickChatRules.KeepRecent：各台電腦自己也只留這麼多）</summary>
+    public const int QuickHistoryMax = 10;
+
+    /// <summary>
+    /// 歷史清單的一列（web-protocol 的 <c>quickChatHistory</c>）：<c>{ id, title, updatedAt, accountId, provider, running, waiting, deviceId, deviceName, deviceOnline }</c>。
+    /// 標題是那台取的（第一則問的話）；裝置的欄位同清單的 <see cref="Summary"/>（那台離線時 <c>running</c> 是 false）
+    /// </summary>
+    public static JObject QuickHistoryItem(ConversationListRow row, ConversationDeviceInfo device)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(device);
+        return new JObject
+        {
+            ["id"] = row.ConversationId,
+            ["title"] = row.Title,
+            ["updatedAt"] = row.UpdatedAt,
+            ["accountId"] = S(row.AccountId),
+            ["provider"] = row.Provider.ToString(),
+            ["running"] = row.Running && device.Online,
+            ["waiting"] = row.Waiting,
+            ["deviceId"] = S(device.DeviceId),
+            ["deviceName"] = S(device.DeviceName),
+            ["deviceOnline"] = device.Online,
+        };
+    }
+
     // ───── 標頭（Header） ─────
 
     /// <summary>
@@ -160,7 +188,7 @@ internal static class ConversationViewRules
             ["deviceName"] = S(device.DeviceName),
             ["deviceOnline"] = device.Online,
         };
-        // 臨時對話（瀏覽器版開的，meta 的 ephemeral）：網頁在回覆上顯示「朗讀」、關掉面板就刪掉；一般對話不帶（標頭的形狀不變）
+        // 臨時對話（瀏覽器版開的，meta 的 ephemeral）：網頁在回覆上顯示「朗讀」、嵌在浮動面板裡；一般對話不帶（標頭的形狀不變）
         if (row.Ephemeral)
             header["ephemeral"] = true;
         return header;
