@@ -12,7 +12,7 @@ namespace Myriagent.Tests.Hub;
 /// </summary>
 public sealed class AgentHubItemsUnloadTests
 {
-    /// <summary>維護的「現在」：增量存檔的快取（10 分鐘）與閒置門檻（30 分鐘）都過了</summary>
+    /// <summary>維護的「現在」：閒置門檻（30 分鐘）過了</summary>
     private static DateTime Later => DateTime.Now.AddMinutes(31);
 
     /// <summary>開一個對話、做完一輪、程序關了、分頁藏在背景（視窗回報過自己顯示哪些對話），打開放掉紀錄（檔案大小不限）</summary>
@@ -114,7 +114,7 @@ public sealed class AgentHubItemsUnloadTests
             Loaded(h, id).Should().BeTrue();
             s.LiveProcess = false;
 
-            // 增量存檔的快取在維護時丟掉之後，剩下的就是時間
+            // 其他條件都沒了，剩下的就是時間
             Settle(h, id);
             var soon = DateTime.Now.AddMinutes(11);
             Maintain(h, soon);
@@ -128,14 +128,16 @@ public sealed class AgentHubItemsUnloadTests
     }
 
     [Fact]
-    public void 最近存過_等你回應的卡片_不放()
+    public void 存檔快取跟著紀錄一起放_等你回應的卡片_不放()
     {
         var (h, id, s) = StartIdle();
         using (h)
         {
-            h.OnUi(() => h.Hub.ItemsUnloadBlockerForTests(id, Later)).Should().Be("saveCache", "最近存過：增量存檔的快取還在");
-            Maintain(h, DateTime.Now.AddMinutes(11));
-            h.OnUi(() => h.Hub.ItemsUnloadBlockerForTests(id, Later)).Should().BeNull("快取丟掉之後只剩時間");
+            h.OnUi(() => h.Hub.SaveCacheForTests(id)).Should().NotBeNull();
+            h.OnUi(() => h.Hub.ItemsUnloadBlockerForTests(id, Later)).Should().BeNull("存檔快取不擋：磁碟上已經是最新的");
+            Maintain(h, Later);
+            Loaded(h, id).Should().BeFalse();
+            h.OnUi(() => h.Hub.SaveCacheForTests(id)).Should().BeNull("快照和紀錄一起放開，不然記憶體沒有真的放掉");
 
             // 以訊息回答的提問（Codex 的非同步提問）：這一輪結束之後卡片還在等
             h.Send(h.Main, id, "第三則");

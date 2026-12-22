@@ -70,7 +70,7 @@ internal sealed partial class AgentHub
     {
         foreach (var blockId in blockIds)
         {
-            if (!c.BlockItems.Remove(blockId, out var item) || item.Kind is not (AgentItemKind.Assistant or AgentItemKind.Thinking) || !c.Items.Contains(item))
+            if (!c.BlockItems.Remove(blockId, out var item) || item.Kind is not (AgentItemKind.Assistant or AgentItemKind.Thinking) || !c.Index.Contains(c.Items, item))
                 continue;
             RemoveItem(c, item);
         }

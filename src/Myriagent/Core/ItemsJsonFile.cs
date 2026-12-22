@@ -68,8 +68,62 @@ internal sealed class ItemsJsonLayout
         set => fullNext = value;
     }
 
-    /// <summary>下一次存檔一定整檔寫（把尾段併回主檔）</summary>
+    /// <summary>下一次存檔一定整檔寫（把尾段併回主檔）；app 不用（尾段寫多了自己會併），給測試</summary>
     internal void RequestFullWrite() => fullNext = true;
+
+    /// <summary>
+    /// 剛從磁碟讀進來的紀錄當成「上次寫的樣子」：以前載入之後第一次存檔沒有東西可以沿用，很大的對話要在 UI 執行緒
+    /// 複製全部項目、背景再整檔重寫一次。
+    /// <paramref name="snapshots"/>＝每一項的存檔快照（讀的時候取的，照檔案的順序）；<paramref name="segments"/>＝它們在讀到的內容裡的位置與雜湊。
+    /// 檔案的框和 app 寫的不是逐位元組相同的樣子（手動改過、更早的格式）、有 null 的項目、位置對不上主檔與尾段的交界，都回 false（不接手，照舊整檔寫）。
+    /// 之後沿用照樣核對：開檔核對大小與修改時間、複製時逐段核對雜湊
+    /// </summary>
+    internal bool Adopt(string path, in ItemsJsonTail.Opened opened, long contentLength, IReadOnlyList<AgentChatItem?> snapshots, Segment[] segments)
+    {
+        if (segments.Length == 0 || snapshots.Count != segments.Length || !ItemsJsonFile.IsFramedAsWritten(segments, contentLength))
+            return false;
+        // 主檔裡有前面幾項；套用了尾段的話，主檔用到 cut 為止，剛好是某一項的結尾
+        var inMain = segments.Length;
+        if (opened.Tail)
+        {
+            inMain = 0;
+            while (inMain < segments.Length && segments[inMain].Offset + segments[inMain].Length <= opened.Cut)
+                inMain++;
+            if (inMain == 0 || segments[inMain - 1].Offset + segments[inMain - 1].Length != opened.Cut)
+                return false;
+        }
+
+        var map = new Dictionary<AgentChatItem, Segment>(segments.Length, ReferenceEqualityComparer.Instance);
+        var baseItems = new AgentChatItem?[inMain];
+        for (var i = 0; i < segments.Length; i++)
+        {
+            if (snapshots[i] is not { } snapshot)
+                return false;
+            if (i < inMain)
+                baseItems[i] = snapshot;
+            else
+                segments[i] = segments[i] with { Offset = segments[i].Offset - opened.Cut, InTail = true };
+            map[snapshot] = segments[i];
+        }
+
+        lock (Gate)
+        {
+            Path = path;
+            Length = opened.MainLength;
+            LastWriteUtc = opened.MainWrittenUtc;
+            Segments = map;
+            BaseItems = baseItems;
+            BaseSegments = inMain == segments.Length ? segments : segments[..inMain];
+            HasTail = opened.Tail;
+            TailLength = opened.TailLength;
+            TailLastWriteUtc = opened.TailWrittenUtc;
+            TailPayloadStart = opened.TailPayloadStart;
+            TailWrittenBytes = opened.TailLength;
+            HashedCut = -1;
+            FullNext = false;
+        }
+        return true;
+    }
 
     /// <summary>測試用：上一次寫入沿用了幾項、序列化了幾項、是不是因為核對不過而整份重寫</summary>
     internal (int Reused, int Serialized, bool Fallback) LastWrite;
@@ -102,6 +156,24 @@ internal static class ItemsJsonFile
     /// 由 Newtonsoft 自己寫一次兩個 null 的陣列推出來（不寫死換行字元）；格式和預期的不同時 <see cref="Framing"/> 是 null，一律整份序列化
     /// </summary>
     private static readonly (byte[] Before, byte[] End)? Framing = DetectFraming();
+
+    /// <summary>
+    /// 這些項目在內容裡的位置，是不是和 <see cref="Write"/> 寫出來的框逐位元組對得上（第一項前面、每兩項之間、最後面各隔多少）。
+    /// 只看位置：讀的一方已經確定項目之間只有空白與逗號
+    /// </summary>
+    internal static bool IsFramedAsWritten(ReadOnlySpan<ItemsJsonLayout.Segment> segments, long contentLength)
+    {
+        if (Framing is not { } framing || segments.Length == 0)
+            return false;
+        var at = 1L + framing.Before.Length;
+        foreach (var segment in segments)
+        {
+            if (segment.Offset != at || segment.Length <= 0)
+                return false;
+            at += segment.Length + 1 + framing.Before.Length;
+        }
+        return at - 1 - framing.Before.Length + framing.End.Length + 1 == contentLength;
+    }
 
     /// <summary>
     /// 寫 <paramref name="items"/>（快照：寫的期間不會被改）。<paramref name="layout"/> 記著上次寫的樣子，寫完更新成這一次的；

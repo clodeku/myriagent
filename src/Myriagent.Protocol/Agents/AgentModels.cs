@@ -439,15 +439,38 @@ internal sealed class AgentChatItem
     {
         var copy = (AgentChatItem)MemberwiseClone();
         copy.Diff = Diff is null ? null : new List<AgentDiffLine>(Diff);
-        copy.Attachments = Attachments?.Select(a => a?.CloneForSave()!).ToList()!;
-        copy.Questions = Questions?.Select(q => q?.CloneForSave()!).ToList()!;
-        copy.Answers = Answers is null ? null! : CopyAnswers(Answers);
-        copy.MediaPaths = MediaPaths is null ? null! : new List<string>(MediaPaths);
-        copy.PlanSteps = PlanSteps?.Select(s => s?.CloneForSave()!).ToList()!;
-        copy.MediaRefs = MediaRefs?.Select(m => m?.CloneForSave()!).ToList();
+        copy.Attachments = CopyList(Attachments, static a => a.CloneForSave())!;
+        copy.Questions = CopyList(Questions, static q => q.CloneForSave())!;
+        copy.Answers = Answers is null ? null! : Answers.Count == 0 ? NoAnswers : CopyAnswers(Answers);
+        copy.MediaPaths = CopyList(MediaPaths, static p => p)!;
+        copy.PlanSteps = CopyList(PlanSteps, static s => s.CloneForSave())!;
+        copy.MediaRefs = CopyList(MediaRefs, static m => m.CloneForSave());
         copy.KeptMedia = KeptMedia is null ? null : new Dictionary<string, string>(KeptMedia, KeptMedia.Comparer);
         return copy;
     }
+
+    /// <summary>
+    /// 快照的清單：每一筆另外複製；空的共用同一個（快照建立之後就不再改；每個項目有五個空的清單與字典，八萬項的對話光是它們就佔快照的一半）
+    /// </summary>
+    private static List<T>? CopyList<T>(List<T>? list, Func<T, T> copy) where T : class
+    {
+        if (list is null)
+            return null;
+        if (list.Count == 0)
+            return Empty<T>.List;
+        var result = new List<T>(list.Count);
+        foreach (var item in list)
+            result.Add(item is null ? null! : copy(item));
+        return result;
+    }
+
+    /// <summary>快照共用的空清單：只給 <see cref="CloneForSave"/>，絕不能加東西</summary>
+    private static class Empty<T>
+    {
+        public static readonly List<T> List = new(0);
+    }
+
+    private static readonly Dictionary<string, List<string>> NoAnswers = new(0);
 
     /// <summary>
     /// 之前取的存檔快照（<see cref="CloneForSave"/>）能不能沿用（ItemsSaveCache：沒變的項目不再複製、存檔時也不再序列化）：
@@ -477,16 +500,17 @@ internal sealed class AgentChatItem
     private static bool SameTime(DateTime a, DateTime b) => a.Ticks == b.Ticks && a.Kind == b.Kind;
 
     /// <summary>都是 null，或都不是 null 而且逐筆相同（AgentDiffLine 是 record、字串，都是值相等）</summary>
-    private static bool SameList<T>(List<T>? a, List<T>? b)
+    private static bool SameList<T>(List<T>? a, List<T>? b) where T : class
     {
         if (a is null || b is null)
             return a is null && b is null;
         if (a.Count != b.Count)
             return false;
+        // 快照只複製清單、每一筆還是同一個物件：先比是不是同一個，不必去讀它（很長的差異逐行讀一遍會卡住 UI 執行緒）
         var comparer = EqualityComparer<T>.Default;
         for (var i = 0; i < a.Count; i++)
         {
-            if (!comparer.Equals(a[i], b[i]))
+            if (!ReferenceEquals(a[i], b[i]) && !comparer.Equals(a[i], b[i]))
                 return false;
         }
         return true;

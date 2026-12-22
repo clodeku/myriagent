@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Myriagent.Accounts;
 using Myriagent.Agents;
 using Myriagent.Background;
@@ -1155,15 +1156,15 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         var writer = itemsWriter;
         writer?.Forget(conversationId, TimeSpan.Zero);
         // 開分頁時還沒開始的背景讀紀錄也作廢；正在讀的同樣在刪除的那條執行緒等它讀完（讀的時候檔案開著，刪不掉）
-        var loader = itemsLoader;
-        loader?.Forget(conversationId, TimeSpan.Zero);
+        var loaders = itemsLoaders;
+        loaders?.Forget(conversationId, TimeSpan.Zero);
         // 還沒留的媒體副本作廢、正在複製的等它做完（MediaKeeper 也不重建資料夾）
         mediaKeeper?.Forget(conversationId);
         ForgetSearchTexts(conversationId);
         _ = Task.Run(() =>
         {
             writer?.Forget(conversationId);
-            loader?.Forget(conversationId, TimeSpan.FromSeconds(30));
+            loaders?.Forget(conversationId, TimeSpan.FromSeconds(30));
             return store.DeleteConversation(conversationId);
         }).ContinueWith(t =>
         {
@@ -1199,16 +1200,16 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             return c.Items;
 
         // 正在背景讀（開分頁，AgentHub.ItemsLoad.cs）也照樣在這裡讀：送出、遠端指令這些不能等，背景讀到的會被丟掉
-        var (items, status, backup) = store.TryLoadItems(c.Meta.Id);
-        return ApplyLoadedItems(c, items, status, backup, notifyUnreadable);
+        return ApplyLoadedItems(c, store.LoadForUse(c.Meta.Id, SaveCacheFromLoadMinBytes), notifyUnreadable);
     }
 
     /// <summary>
     /// 讀到的紀錄放進對話（同步讀與開分頁時的背景讀共用，AgentHub.ItemsLoad.cs）：讀不到時不標記已載入（原檔還在，存檔時不會用空清單蓋掉），
     /// 損毀的加一則說明；上次沒收尾的項目收尾，讀不到的期間暫時加的項目接在後面並重新編號
     /// </summary>
-    private List<AgentChatItem> ApplyLoadedItems(ConversationState c, List<AgentChatItem> items, JsonReadStatus status, string? backup, bool notifyUnreadable)
+    private List<AgentChatItem> ApplyLoadedItems(ConversationState c, LoadedItems loaded, bool notifyUnreadable)
     {
+        var (items, status, backup) = loaded;
         if (status == JsonReadStatus.Unreadable)
         {
             // 讀不到（被占用）：原檔還在，不標記已載入，存檔時就不會用空清單蓋掉它；下次再讀
@@ -1246,6 +1247,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             item.Seq = ++c.LastSeq;
         c.Items.AddRange(pending);
         c.ItemsLoaded = true;
+        // 讀的時候準備好的存檔快取：第一次存檔接著磁碟上這一份寫（ItemsJsonLayout.Adopt）
+        if (status == JsonReadStatus.Ok && loaded.SaveCache is { } saveCache)
+            c.SaveCache ??= saveCache;
         if (finalized != null)
         {
             foreach (var item in finalized)
@@ -1256,6 +1260,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 修正之前的回覆：內文以 Markdown 圖片語法引用、留了副本的本機圖片補進媒體，其他電腦與瀏覽器版才看得到
         BackfillInlineMedia(c);
         // 以前存的修改檔案卡：超過上限的一行截短（AgentHub.LongDiffLines.cs）
+        if (loaded.LongDiffLines == false)
+            longDiffLinesChecked.Add(c.Meta.Id);   // 讀的時候逐行看過、沒有
         TrimLongDiffLines(c);
 
         return c.Items;
@@ -1447,7 +1453,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         StartFreshCliSession(c);
         c.CodexGoal = null;
         // 等著回答的卡片（Codex 的非同步提問）屬於舊的 session，畫面上也藏起來了
-        foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Waiting).ToList())
+        foreach (var item in c.Index.Waiting(c.Items))
         {
             item.Status = AgentItemStatus.Cancelled;
             MarkItemDirty(c, item);
@@ -1798,7 +1804,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     private void AbortTurnLocally(ConversationState c, string notice)
     {
         EnsureItems(c);
-        foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Running).ToList())
+        foreach (var item in c.Index.Running(c.Items))
         {
             if (item.Kind is AgentItemKind.Assistant or AgentItemKind.Thinking && string.IsNullOrWhiteSpace(item.Text) && item.MediaPaths.Count == 0)
             {
@@ -1808,7 +1814,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             item.Status = item.Kind == AgentItemKind.Tool ? AgentItemStatus.Cancelled : AgentItemStatus.Done;
             MarkItemDirty(c, item);
         }
-        foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Waiting && !i.AnswerAsMessage).ToList())
+        foreach (var item in c.Index.Waiting(c.Items).Where(i => !i.AnswerAsMessage))
         {
             item.Status = AgentItemStatus.Cancelled;
             MarkItemDirty(c, item);
@@ -2000,7 +2006,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 排隊訊息帶的附件還回輸入區
         c.PendingAttachments.AddRange(queued.Attachments);
         // 取消的是執行中排隊的提問回答：代理沒收到答案，卡片回到可作答
-        if (queued.AnswerFor is { Status: AgentItemStatus.Done } question && c.Items.Contains(question))
+        if (queued.AnswerFor is { Status: AgentItemStatus.Done } question && c.Index.Contains(c.Items, question))
         {
             question.Status = AgentItemStatus.Waiting;
             question.Decision = null;
@@ -2029,7 +2035,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // 這一輪交辦出去、還沒完成的子工作一起停（AgentHub.Delegation.cs）
         CancelDelegatedChildren(c);
         SetStatus(c, "停止中…");
-        foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Waiting && !i.AnswerAsMessage && i.Kind is AgentItemKind.Question or AgentItemKind.Approval or AgentItemKind.PlanApproval))
+        foreach (var item in c.Index.Waiting(c.Items).Where(i => !i.AnswerAsMessage && i.Kind is AgentItemKind.Question or AgentItemKind.Approval or AgentItemKind.PlanApproval))
         {
             item.Status = AgentItemStatus.Cancelled;
             MarkItemDirty(c, item);
@@ -3219,6 +3225,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     internal void EnableBackgroundSaves()
     {
         backgroundSaves = true;
+        MaintenanceSaveSlice = TimeSpan.FromMilliseconds(8);
         tokenTally.Writer = ItemsWriter;
         usageSegments.Writer = ItemsWriter;
     }
@@ -3240,7 +3247,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     /// <summary>
     /// 很大的對話紀錄不每次存檔整檔重寫（AppController 在主視窗第一次就緒之後打開）：前面沒變的項目留在 items.json 不動，
-    /// 之後的寫成尾段檔 items.json.tail，尾段寫多了、對話停下 10 分鐘才整檔寫一次併回去（ItemsJsonFile、ItemsJsonTail、ItemsTailRules）。
+    /// 之後的寫成尾段檔 items.json.tail，尾段寫多了才整檔寫一次併回去（ItemsJsonFile、ItemsJsonTail、ItemsTailRules）。
     /// 中樞預設沒開：沒接上的宿主與測試照舊每次整檔寫
     /// </summary>
     internal void EnableItemsTail(ItemsTailOptions? options = null) => itemsTail = options ?? new ItemsTailOptions();
@@ -3261,6 +3268,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     /// <summary>測試用：背景寫對話紀錄的執行緒（還沒用到是 null）</summary>
     internal ItemsFileWriter? ItemsWriterForTests => itemsWriter;
+
+    /// <summary>測試用：這個對話的紀錄還有沒存的變動</summary>
+    internal bool ItemsUnsavedForTests(string conversationId) => conversations.TryGetValue(conversationId, out var c) && c.ItemsUnsaved;
 
     /// <summary>測試用：這個對話的增量存檔快取（還沒存過或已經丟掉是 null）</summary>
     internal ItemsSaveCache? SaveCacheForTests(string conversationId) => conversations.TryGetValue(conversationId, out var c) ? c.SaveCache : null;
@@ -3285,6 +3295,30 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             return;
         SaveConversationCore(c, saveItems: true, metaLater: SavesInBackground, itemsLater: !disposed);
     }
+
+    /// <summary>
+    /// 一次維護裡取存檔快照最多連續佔 UI 執行緒多久，其他的對話隔 <see cref="SaveLaterGap"/> 一個一個存（<see cref="EnableBackgroundSaves"/> 設；
+    /// 預設不分，測試的維護做完就都交出去了）：很多個大對話同時執行時，擠在同一下會讓畫面頓一下
+    /// </summary>
+    internal TimeSpan MaintenanceSaveSlice { get; set; } = TimeSpan.MaxValue;
+
+    /// <summary>維護時排到後面的對話之間隔多久（讓畫面與輸入先處理）</summary>
+    private static readonly TimeSpan SaveLaterGap = TimeSpan.FromMilliseconds(50);
+
+    /// <summary>維護時排到後面的對話一個一個存；輪到時已經結束、存過、刪掉的略過</summary>
+    private void SaveLater(Queue<ConversationState> waiting)
+        => _ = Task.Delay(SaveLaterGap).ContinueWith(_ => host.BeginInvoke(() =>
+        {
+            while (!disposed && waiting.TryDequeue(out var c))
+            {
+                if (!c.Running || !c.ItemsUnsaved || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c))
+                    continue;
+                SaveConversationInBackground(c);
+                if (waiting.Count > 0)
+                    SaveLater(waiting);
+                return;
+            }
+        }), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
     /// <summary>空佇列的指紋：還沒寫過 queue.json 的對話（QueueFingerprint 為 null）以它比較</summary>
     private static readonly string EmptyQueueFingerprint = new QueueSnapshot(new(), new(), new()).Fingerprint();
@@ -3355,6 +3389,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     {
         if (disposed)
             return;
+        var saving = new Stopwatch();
+        Queue<ConversationState>? saveLater = null;
         foreach (var c in conversations.Values.ToList())
         {
             // 啟動時讀不到的 queue.json：每次維護重讀，讀到就接回佇列並更新輸入區（PostComposer 也會寫檔）
@@ -3362,22 +3398,23 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 PostComposer(c);
             PersistQueueIfChanged(c);
             if (c.Running && c.ItemsUnsaved)
-                SaveConversationInBackground(c);
-            // 停下一陣子的對話丟掉增量存檔的快取（下次存檔整份序列化一次再建）
-            if (c.SaveCache is { } cache && ItemsSaveCache.ShouldDrop(c.Running, cache.LastUsed, now))
             {
-                // 還有尾段檔的先併回主檔（整檔寫一次；Take 會更新最後使用的時間，下一次到期、尾段沒了才丟快取）：
-                // 停下來的對話在磁碟上只剩一個 items.json
-                if (cache.Layout.HasTail && c.ItemsLoaded && !c.IsDraft && !c.IsReplica)
+                // 取快照要逐項和上次的比：很長的對話同時有好幾個在執行時，擠在同一下會讓畫面頓一下，超過一小段的排到後面、一個一個存
+                if (saving.Elapsed < MaintenanceSaveSlice)
                 {
-                    cache.Layout.RequestFullWrite();
-                    SaveItemsInBackground(c);
+                    saving.Start();
+                    SaveConversationInBackground(c);
+                    saving.Stop();
                 }
                 else
                 {
-                    c.SaveCache = null;
+                    (saveLater ??= new()).Enqueue(c);
                 }
             }
+            // 停下很久的對話丟掉增量存檔的快取（下次存檔整份序列化一次再建）。尾段檔留著：讀的一方都認得（ItemsJsonTail），
+            // 以前停下 10 分鐘就整檔寫一次併回主檔，寫入量很大
+            if (c.SaveCache is { } cache && ItemsSaveCache.ShouldDrop(c.Running, cache.LastUsed, now))
+                c.SaveCache = null;
             // 執行中與等背景工作的：更新 running.json 的快照（背景工作已經沒了的刪掉）
             RefreshRunMarker(c, now);
             // 有存活的背景工作（Claude run_in_background）不回收：背景工作撐不過程序重開；開著 Remote Control 的也不回收（隨時能從手機接手）
@@ -3388,6 +3425,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 _ = c.Session.CloseAsync();
             }
         }
+        if (saveLater is not null)
+            SaveLater(saveLater);
         // 沒人看、停下夠久的對話：紀錄從記憶體放掉，之後要用再讀（AgentHub.ItemsUnload.cs）
         TickItemsUnload(now);
         // 換帳戶時留著跑背景工作的舊程序：漏掉的事件補檢查、還沒交給代理的結果在對話閒置時交（AgentHub.Carried.cs）
@@ -3550,7 +3589,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         SettleBackgroundSaves(TimeSpan.FromSeconds(5));
         itemsWriter?.Dispose();
         // 開分頁時的背景讀紀錄：還沒開始的不讀了（disposed 之後讀好的也不回覆）
-        itemsLoader?.Dispose();
+        itemsLoaders?.Dispose();
 
         // app 更新時列在 resume.json 的草稿留著（新版還原它的附件）
         foreach (var draft in conversations.Values.Where(c => c.IsDraft && keepDrafts?.Contains(c.Meta.Id) != true).ToList())
@@ -3604,7 +3643,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             backgroundMarkdown?.Dispose();
             mediaKeeper?.Dispose();
             itemsWriter?.Dispose();
-            itemsLoader?.Dispose();
+            itemsLoaders?.Dispose();
         }
         foreach (var c in conversations.Values)
         {

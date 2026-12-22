@@ -14,7 +14,8 @@ namespace Myriagent.Hub;
 /// 回覆照舊同步讀一次（還是讀不到就照原本的提示）。</item>
 /// <item>每一次 open 都回一則（網頁以次數抵掉等著的回覆：分頁在等的期間關掉了也照送，網頁當成過期的回覆丟掉）；
 /// 網頁重新載入、視窗關掉的不送（新的頁面沒有在等它，送了反而多開一個分頁）；對話在等的期間刪掉了不送。</item>
-/// <item>同一個對話一次只讀一份；讀檔的執行緒一次讀一個（大紀錄解析時要好幾百 MB 的記憶體，和以前在 UI 執行緒一個一個讀的高峰相同）。</item>
+/// <item>同一個對話一次只讀一份；很大的（<see cref="LargeItemsBytes"/>）與其他的各一條執行緒、各一次讀一個：小的不必排在很大的後面等，
+/// 很大的也不會好幾個一起把記憶體撐高。</item>
 /// </list>
 /// 中樞預設沒開（測試照舊同步讀），只有 <c>AppController</c> 以 <see cref="EnableBackgroundLoads"/> 打開
 /// </summary>
@@ -23,7 +24,39 @@ internal sealed partial class AgentHub
     /// <summary>背景讀了這麼久還沒回來（不該發生）：之後的 open 不再等它，照舊同步讀</summary>
     private static readonly TimeSpan StuckItemsLoadLimit = TimeSpan.FromSeconds(30);
 
-    private BackgroundFileWriter? itemsLoader;
+    /// <summary>這麼大的紀錄排在自己的那一條讀</summary>
+    internal const long LargeItemsBytes = 48L * 1024 * 1024;
+
+    private ItemsLoaders? itemsLoaders;
+
+    /// <summary>背景讀紀錄的兩條執行緒（第一次用到時才開）</summary>
+    internal sealed class ItemsLoaders : IDisposable
+    {
+        public BackgroundFileWriter Small { get; } = new("背景讀紀錄");
+
+        public BackgroundFileWriter Large { get; } = new("背景讀大紀錄");
+
+        public BackgroundFileWriter For(long size) => size >= LargeItemsBytes ? Large : Small;
+
+        /// <summary>這個對話排著的作廢；正在讀的最多等 <paramref name="timeout"/></summary>
+        public void Forget(string conversationId, TimeSpan timeout)
+        {
+            Small.Forget(conversationId, timeout);
+            Large.Forget(conversationId, timeout);
+        }
+
+        public void Dispose()
+        {
+            Small.Dispose();
+            Large.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 主檔這麼大以上的紀錄，載入時連增量存檔的快取一起準備（<see cref="ConversationStore.LoadForUse"/>；小的第一次存檔整檔寫本來就便宜）。
+    /// 預設不準備，<see cref="EnableBackgroundLoads"/> 打開
+    /// </summary>
+    internal long SaveCacheFromLoadMinBytes { get; set; } = long.MaxValue;
 
     /// <summary>一次背景讀紀錄：等著的 open（讀好依序回覆）</summary>
     private sealed class ItemsLoad
@@ -46,7 +79,7 @@ internal sealed partial class AgentHub
     internal long BackgroundLoadMinBytes { get; set; } = 4L * 1024 * 1024;
 
     /// <summary>測試用：背景讀紀錄的執行緒（沒開是 null）</summary>
-    internal BackgroundFileWriter? ItemsLoaderForTests => itemsLoader;
+    internal BackgroundFileWriter? ItemsLoaderForTests => itemsLoaders?.Small;
 
     /// <summary>測試用：這個對話的紀錄讀了沒有（不會觸發讀取）</summary>
     internal bool ItemsLoadedForTests(string conversationId) => conversations.TryGetValue(conversationId, out var c) && c.ItemsLoaded;
@@ -57,8 +90,10 @@ internal sealed partial class AgentHub
     /// <summary>開分頁時，很大的紀錄改在背景讀（AppController 接上；中樞測試預設同步讀）</summary>
     public void EnableBackgroundLoads()
     {
-        if (!disposed)
-            itemsLoader ??= new BackgroundFileWriter("背景讀紀錄");
+        if (disposed || itemsLoaders is not null)
+            return;
+        itemsLoaders = new ItemsLoaders();
+        SaveCacheFromLoadMinBytes = Math.Min(SaveCacheFromLoadMinBytes, ItemsTailRules.DefaultMinBaseBytes);
     }
 
     /// <summary>
@@ -78,8 +113,8 @@ internal sealed partial class AgentHub
             Log.Warn($"對話 {c.Meta.Id} 的紀錄背景讀了 {Stopwatch.GetElapsedTime(pending.StartedAt).TotalSeconds:0} 秒還沒讀完，改成同步讀");
             FinishItemsLoad(c, pending, loaded: null, size: 0);
         }
-        var loader = itemsLoader;
-        if (c.ItemsLoaded || c.IsDraft || c.IsReplica || loader is null || disposed || ItemsFileSize(c) is not { } size || size < BackgroundLoadMinBytes)
+        var loaders = itemsLoaders;
+        if (c.ItemsLoaded || c.IsDraft || c.IsReplica || loaders is null || disposed || ItemsFileSize(c) is not { } size || size < BackgroundLoadMinBytes)
         {
             reply();
             return;
@@ -89,16 +124,17 @@ internal sealed partial class AgentHub
         load.Replies.Add((viewId, reply));
         c.PendingItemsLoad = load;
         var id = c.Meta.Id;
-        var queued = loader.Enqueue(id, id, () =>
+        var saveCacheMinBytes = SaveCacheFromLoadMinBytes;
+        var queued = loaders.For(size).Enqueue(id, id, () =>
         {
-            (List<AgentChatItem> Items, JsonReadStatus Status, string? Backup)? loaded = null;
+            LoadedItems? loaded = null;
             try
             {
-                loaded = store.TryLoadItems(id);
+                loaded = store.LoadForUse(id, saveCacheMinBytes);
             }
             catch (Exception ex)
             {
-                // TryLoadItems 自己接住讀檔與解析的錯誤；這裡是意料之外的（記憶體不夠…）：回覆時照舊同步讀
+                // LoadForUse 自己接住讀檔與解析的錯誤；這裡是意料之外的（記憶體不夠…）：回覆時照舊同步讀
                 Log.Warn($"背景讀對話 {id} 的紀錄失敗：{ex.Message}");
             }
             try
@@ -136,7 +172,7 @@ internal sealed partial class AgentHub
     /// 背景讀完（UI 執行緒）：還沒被別處同步讀掉就放進對話，再依序回覆等著的 open。
     /// <paramref name="loaded"/> 是 null（背景讀失敗、等太久不等了）或讀不到時不放，回覆時照舊同步讀一次
     /// </summary>
-    private void FinishItemsLoad(ConversationState c, ItemsLoad load, (List<AgentChatItem> Items, JsonReadStatus Status, string? Backup)? loaded, long size)
+    private void FinishItemsLoad(ConversationState c, ItemsLoad load, LoadedItems? loaded, long size)
     {
         // 已經不等這一次了（等太久改成同步讀、對話刪掉之後同一個 id 又開了新的一次）
         if (!ReferenceEquals(c.PendingItemsLoad, load))
@@ -146,7 +182,7 @@ internal sealed partial class AgentHub
         if (disposed || Abandoned(c, null))
             return;
         if (!c.ItemsLoaded && loaded is { } result && result.Status != JsonReadStatus.Unreadable)
-            ApplyLoadedItems(c, result.Items, result.Status, result.Backup, notifyUnreadable: false);
+            ApplyLoadedItems(c, result, notifyUnreadable: false);
         var elapsed = Stopwatch.GetElapsedTime(load.StartedAt);
         if (loaded is not null && elapsed >= TimeSpan.FromSeconds(1))
             Log.Info($"背景讀對話 {c.Meta.Id} 的紀錄（{size / (1024.0 * 1024):0.0} MB、{c.Items.Count} 項）花了 {elapsed.TotalMilliseconds:0} ms");

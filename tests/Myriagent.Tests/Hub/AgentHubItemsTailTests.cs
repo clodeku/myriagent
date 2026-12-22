@@ -8,7 +8,7 @@ namespace Myriagent.Tests.Hub;
 
 /// <summary>
 /// 中樞的尾段存檔（AgentHub.EnableItemsTail，2026-12-09：很大的對話執行中每次維護整檔重寫 items.json）：開了之後維護與一輪結束只寫尾段檔、
-/// 主檔不動，讀回來（主檔接尾段）和整份序列化相同；對話停下 10 分鐘先併回主檔、再丟快取；沒開（預設）照舊每次整檔寫；
+/// 主檔不動，讀回來（主檔接尾段）和整份序列化相同；對話停下很久只丟快取、尾段檔留著（讀的一方都認得）；沒開（預設）照舊每次整檔寫；
 /// 重新開 app 讀到的含尾段的項目
 /// </summary>
 [Collection(AppPathsCollection.Name)]
@@ -36,7 +36,7 @@ public sealed class AgentHubItemsTailTests
     }
 
     [Fact]
-    public async Task 開了之後維護與一輪結束只寫尾段_主檔不動_停下一陣子併回主檔再丟快取()
+    public async Task 開了之後維護與一輪結束只寫尾段_主檔不動_停下很久只丟快取不重寫主檔()
     {
         using var h = new HubHarness();
         h.Ui.Invoke(() => h.Hub.EnableItemsTail(new ItemsTailOptions(MinBaseBytes: 1)));
@@ -82,15 +82,83 @@ public sealed class AgentHubItemsTailTests
         // 這時重新開 app（另一個存放區）讀到的含尾段的項目
         new ConversationStore(h.Store.RootDirectory).TryLoadItems(id).Items.Select(i => i.Id).Should().Equal(h.Items(id).Select(i => i.Id));
 
-        // 停下 10 分鐘：先併回主檔（整檔寫、刪掉尾段檔），快取留到下一次到期
+        // 停下很久：只丟快取，主檔與尾段檔都不動（以前停下 10 分鐘就整檔寫一次併回主檔）
+        var tail = File.ReadAllBytes(tailPath);
+        h.Ui.Invoke(() => h.Hub.RunMaintenance(DateTime.Now + ItemsSaveCache.IdleLimit - TimeSpan.FromMinutes(1)));
+        h.OnUi(() => h.Hub.SaveCacheForTests(id)).Should().NotBeNull("還沒到期");
         h.Ui.Invoke(() => h.Hub.RunMaintenance(DateTime.Now + ItemsSaveCache.IdleLimit + TimeSpan.FromSeconds(1)));
         writer.Drain(Wait).Should().BeTrue();
-        h.OnUi(() => h.Hub.SaveCacheForTests(id)).Should().NotBeNull("尾段還沒併回去之前不丟");
-        File.Exists(tailPath).Should().BeFalse();
-        File.ReadAllText(path).Should().Be(JsonConvert.SerializeObject(h.Items(id), JsonFile.Settings));
-        layout.HasTail.Should().BeFalse();
-        h.Ui.Invoke(() => h.Hub.RunMaintenance(DateTime.Now + ItemsSaveCache.IdleLimit + TimeSpan.FromSeconds(1)));
         h.OnUi(() => h.Hub.SaveCacheForTests(id)).Should().BeNull();
+        File.ReadAllBytes(path).Should().Equal(main);
+        File.ReadAllBytes(tailPath).Should().Equal(tail);
+    }
+
+    /// <summary>
+    /// 重新開 app、閒置放掉之後讀回來：讀的時候就準備好存檔快取，第一次存檔只寫尾段（以前每次載入之後第一次存檔都要在 UI 執行緒
+    /// 複製全部項目、整檔重寫）
+    /// </summary>
+    [Fact]
+    public async Task 重開之後第一次存檔_接著磁碟上那一份只寫尾段_主檔不動()
+    {
+        using var h = new HubHarness();
+        h.Ui.Invoke(() => h.Hub.EnableItemsTail(new ItemsTailOptions(MinBaseBytes: 1)));
+        var (id, s, path) = StartLong(h);
+        // 主檔夠大（尾段寫過的量不超過主檔才只寫尾段），而且一輪結束時整檔寫過一次
+        h.Raise(s, new AgentTextDeltaEvent("big", "很長"));
+        h.Raise(s, new AgentTextCompletedEvent("big", new string('長', 100_000)));
+        h.OnUi(() => h.Hub.SaveCacheForTests(id))!.Layout.RequestFullWrite();
+        h.CompleteTurn(s);
+        for (var round = 0; round < 3; round++)
+        {
+            await h.RestartAsync();
+            h.Ui.Invoke(() =>
+            {
+                h.Hub.EnableItemsTail(new ItemsTailOptions(MinBaseBytes: 1));
+                h.Hub.SaveCacheFromLoadMinBytes = 1;
+            });
+            var main = File.ReadAllBytes(path);
+            h.Items(id).Should().NotBeEmpty();
+            var cache = h.OnUi(() => h.Hub.SaveCacheForTests(id));
+            cache.Should().NotBeNull("載入時就準備好");
+
+            h.Send(h.Main, id, "第 " + round + " 輪");
+            var session = h.Sessions[^1];
+            h.Raise(session, new AgentTextDeltaEvent("r" + round, "回覆"));
+            h.Ui.Invoke(() => h.Hub.RunMaintenance());
+            var writer = h.OnUi(() => h.Hub.ItemsWriterForTests)!;
+            writer.Drain(Wait).Should().BeTrue();
+            lock (cache!.Layout.Gate)
+            {
+                cache.Layout.LastWriteWasTail.Should().BeTrue("第一次存檔就只寫尾段");
+                cache.Layout.LastWrite.Fallback.Should().BeFalse();
+            }
+            File.ReadAllBytes(path).Should().Equal(main, "主檔沒動");
+            Merged(path).Should().Be(JsonConvert.SerializeObject(h.Items(id), JsonFile.Settings));
+            h.CompleteTurn(session);
+        }
+    }
+
+    /// <summary>維護時取快照只佔一小段時間，其他的對話排到後面一個一個存</summary>
+    [Fact]
+    public async Task 維護_超過一小段的對話排到後面存_結束了的略過()
+    {
+        using var h = new HubHarness();
+        var started = Enumerable.Range(0, 4).Select(_ => StartLong(h)).ToList();
+        h.Ui.Invoke(() => h.Hub.RunMaintenance());
+        h.OnUi(() => h.Hub.ItemsWriterForTests)!.Drain(Wait).Should().BeTrue();
+        foreach (var (_, s, _) in started)
+            h.Raise(s, new AgentTextDeltaEvent("last", "，改好了"));
+
+        h.Ui.Invoke(() =>
+        {
+            h.Hub.MaintenanceSaveSlice = TimeSpan.Zero;
+            h.Hub.RunMaintenance();
+            started.Count(x => h.Hub.ItemsUnsavedForTests(x.Id)).Should().Be(4, "一段都不給：全部排到後面");
+        });
+        await h.WaitUntilAsync(() => h.OnUi(() => started.All(x => !h.Hub.ItemsUnsavedForTests(x.Id))), "排到後面的一個一個存完");
+        h.OnUi(() => h.Hub.ItemsWriterForTests)!.Drain(Wait).Should().BeTrue();
+        foreach (var (id, _, path) in started)
+            Merged(path).Should().Be(JsonConvert.SerializeObject(h.Items(id), JsonFile.Settings));
     }
 
     [Fact]

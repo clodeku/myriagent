@@ -34,6 +34,12 @@ internal sealed partial class AgentHub
         public bool UnloadedHasPlan;
     }
 
+    /// <summary>
+    /// 一次放掉這麼多（MB，items.json 的合計）就請執行階段在背景回收一次：放掉的紀錄都在第 2 代，等它自己回收可能要好幾個小時。
+    /// 背景回收不停住 UI 執行緒，每 30 秒的維護最多一次
+    /// </summary>
+    private const double CollectAfterReleasedMb = 256;
+
     private bool itemsUnloadEnabled;
 
     /// <summary>沒人看、沒有動靜這麼久才放（測試調短）</summary>
@@ -111,6 +117,8 @@ internal sealed partial class AgentHub
         var mb = released.Sum(r => r.Bytes) / (1024.0 * 1024);
         Log.Info($"閒置的對話紀錄從記憶體放掉：{released.Count} 個對話、{released.Sum(r => r.Count)} 項、items.json 合計 {mb:0.0} MB"
                  + $"（{string.Join("、", released.Take(5).Select(r => $"{r.Id} {r.Count} 項"))}{(released.Count > 5 ? "…" : string.Empty)}）");
+        if (mb >= CollectAfterReleasedMb)
+            _ = Task.Run(static () => GC.Collect(2, GCCollectionMode.Forced, blocking: false));
     }
 
     private ItemsUnloadFacts UnloadFactsOf(ConversationState c)
@@ -128,7 +136,6 @@ internal sealed partial class AgentHub
             AwaitingUser: c.WaitingCount > 0 || c.RequestItems.Values.Any(i => i.Status == AgentItemStatus.Waiting),
             Queued: c.Queue.Count > 0 || c.PendingAttachments.Count > 0 || c.PendingFeedback.Count > 0 || c.QueueUnread,
             Unsaved: c.ItemsUnsaved,
-            SaveCache: c.SaveCache is not null,
             Writing: itemsWriter?.IsPending(id) == true,
             Loading: c.PendingItemsLoad is not null,
             TurnState: c.BlockItems.Count > 0 || c.ToolItems.Count > 0 || c.UnapprovedTools.Count > 0 || c.MovableTools.Count > 0
@@ -155,6 +162,8 @@ internal sealed partial class AgentHub
         c.UnloadedSeqs = seqs;
         c.Items = new List<AgentChatItem>();
         c.ItemsLoaded = false;
+        // 磁碟上已經是最新的（沒有還沒存、排著或正在寫的），存檔快照跟著放開；讀回來時再準備一份
+        c.SaveCache = null;
         c.Index.Release();
         // Ord 的配發要等下次載入時照檔案重新準備（同 app 剛啟動；SnapshotItems 在沒載入時交給引擎讀檔）
         c.OrdsReady = false;
@@ -198,6 +207,6 @@ internal sealed partial class AgentHub
     /// <summary>Codex 的標頭：這個對話有沒有可以執行的計畫（做完、有內容的計畫工具卡）；紀錄被放掉的期間照放掉時記下的</summary>
     private static bool CodexHasPlan(ConversationState c)
         => c.ItemsLoaded
-            ? c.Items.Any(i => i.Kind == AgentItemKind.Tool && i.ToolKind == "plan" && i.Status == AgentItemStatus.Done && !string.IsNullOrWhiteSpace(i.Text))
+            ? c.Index.HasFinishedPlan(c.Items)
             : c.UnloadedHasPlan;
 }

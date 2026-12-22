@@ -223,4 +223,69 @@ public sealed class ItemIndexTests
             index.FindAll(items, ids).Should().Equal(items.Where(i => ids.Contains(i.Id)));
         }
     }
+
+    /// <summary>執行中、等待中、做完的計畫、在不在清單裡：Verify 開著，每次查詢都和整份掃描比對，不一樣就丟例外</summary>
+    [Fact]
+    public void 執行中與計畫_亂數增刪換改_結果都和整份掃描相同()
+    {
+        var random = new Random(1222);
+        var index = new ItemIndex();
+        var items = new List<AgentChatItem>();
+        var kinds = new[] { AgentItemKind.Assistant, AgentItemKind.Tool, AgentItemKind.Question, AgentItemKind.Notice };
+        var statuses = new[] { AgentItemStatus.Running, AgentItemStatus.Done, AgentItemStatus.Failed };
+        for (var step = 0; step < 4000; step++)
+        {
+            switch (random.Next(12))
+            {
+                case < 6:
+                    var added = Item("i" + step, kinds[random.Next(kinds.Length)], statuses[random.Next(statuses.Length)]);
+                    if (added.Kind == AgentItemKind.Tool && random.Next(6) == 0)
+                        (added.ToolKind, added.Text) = ("plan", random.Next(2) == 0 ? "計畫" : " ");
+                    items.Add(added);
+                    break;
+                case < 9 when items.Count > 0:
+                    // 改狀態：畫面更新（MarkItemDirty）會告訴索引
+                    var changed = items[random.Next(items.Count)];
+                    changed.Status = statuses[random.Next(statuses.Length)];
+                    index.NoteRunning(changed);
+                    break;
+                case 9 when items.Count > 0:
+                    var at = random.Next(items.Count);
+                    index.Replace(items, at, Item(items[at].Id, items[at].Kind, statuses[random.Next(statuses.Length)]));
+                    break;
+                case 10 when items.Count > 0:
+                    items.RemoveAt(random.Next(items.Count));
+                    index.Reset();
+                    break;
+                case 11 when random.Next(200) == 0:
+                    items = new List<AgentChatItem>(items);
+                    break;
+            }
+
+            index.Running(items).Should().Equal(items.Where(i => i.Status == AgentItemStatus.Running));
+            index.Waiting(items).Should().BeEmpty();
+            index.HasFinishedPlan(items).Should().Be(items.Any(i => i.Kind == AgentItemKind.Tool && i.ToolKind == "plan" && i.Status == AgentItemStatus.Done && !string.IsNullOrWhiteSpace(i.Text)));
+            var probe = items.Count > 0 && random.Next(2) == 0 ? items[random.Next(items.Count)] : Item("i" + random.Next(step + 1));
+            index.Contains(items, probe).Should().Be(items.Contains(probe));
+        }
+    }
+
+    [Fact]
+    public void 等待中與執行中_走訪時可以改狀態()
+    {
+        var index = new ItemIndex();
+        var items = new List<AgentChatItem>
+        {
+            Item("a", AgentItemKind.Tool, AgentItemStatus.Running), Item("q", AgentItemKind.Question, AgentItemStatus.Waiting),
+            Item("b", AgentItemKind.Tool, AgentItemStatus.Running), Item("p", AgentItemKind.PlanApproval, AgentItemStatus.Waiting, asMessage: true),
+        };
+        foreach (var item in index.Running(items))
+            item.Status = AgentItemStatus.Done;
+        foreach (var item in index.Waiting(items))
+            item.Status = AgentItemStatus.Failed;
+        index.Running(items).Should().BeEmpty();
+        index.Waiting(items).Should().BeEmpty();
+        index.Contains(items, null).Should().BeFalse();
+        index.Contains(items, Item("a")).Should().BeFalse("比的是同一個物件");
+    }
 }

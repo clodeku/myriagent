@@ -350,8 +350,8 @@ public sealed class ItemsSaveCacheTests(ITestOutputHelper output) : IDisposable
         lock (layout.Gate)
             layout.LastWrite.Reused.Should().BeGreaterThan(20);
 
-        // 停下 10 分鐘沒存：維護丟掉快取
-        h.Ui.Invoke(() => h.Hub.RunMaintenance(DateTime.Now + TimeSpan.FromMinutes(5)));
+        // 停下很久沒存：維護丟掉快取（停個十幾分鐘又接著用的照舊沿用）
+        h.Ui.Invoke(() => h.Hub.RunMaintenance(DateTime.Now + TimeSpan.FromMinutes(30)));
         h.OnUi(() => h.Hub.SaveCacheForTests(id)).Should().NotBeNull();
         h.Ui.Invoke(() => h.Hub.RunMaintenance(DateTime.Now + ItemsSaveCache.IdleLimit + TimeSpan.FromSeconds(1)));
         h.OnUi(() => h.Hub.SaveCacheForTests(id)).Should().BeNull();

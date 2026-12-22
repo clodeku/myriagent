@@ -9,7 +9,7 @@ public sealed class ItemsUnloadRulesTests
 
     private static ItemsUnloadFacts Idle(DateTime? touched = null, DateTime? activity = null)
         => new(Loaded: true, Special: false, Visible: false, UnknownView: false, Running: false, LiveProcess: false, BackgroundWork: false,
-            Programs: false, AwaitingUser: false, Queued: false, Unsaved: false, SaveCache: false, Writing: false, Loading: false, TurnState: false,
+            Programs: false, AwaitingUser: false, Queued: false, Unsaved: false, Writing: false, Loading: false, TurnState: false,
             RestartInFlight: false, FlushPending: false, LastTouched: touched ?? Now.AddHours(-1), LastActivity: activity ?? Now.AddHours(-2));
 
     [Fact]
@@ -32,7 +32,6 @@ public sealed class ItemsUnloadRulesTests
             (Idle() with { AwaitingUser = true }, "waiting"),
             (Idle() with { Queued = true }, "queue"),
             (Idle() with { Unsaved = true }, "unsaved"),
-            (Idle() with { SaveCache = true }, "saveCache"),
             (Idle() with { Writing = true }, "writing"),
             (Idle() with { Loading = true }, "loading"),
             (Idle() with { TurnState = true }, "turn"),

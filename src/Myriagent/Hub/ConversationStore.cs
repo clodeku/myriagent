@@ -7,6 +7,17 @@ using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Hub;
 
+/// <summary>從磁碟讀到的對話紀錄（<see cref="ConversationStore.LoadForUse"/>）</summary>
+/// <param name="Status">不是 Ok 時呼叫端不可以把空清單存回去（Corrupt 已備份原檔、Unreadable 原檔還在）</param>
+internal sealed record LoadedItems(List<AgentChatItem> Items, JsonReadStatus Status, string? BackupPath)
+{
+    /// <summary>接著磁碟上這一份寫的增量存檔快取；null＝沒有準備（紀錄不大、檔案不是 app 寫的樣子）：第一次存檔整檔寫</summary>
+    public ItemsSaveCache? SaveCache { get; init; }
+
+    /// <summary>有沒有超過上限的差異行（AgentHub.LongDiffLines.cs）；null＝沒看</summary>
+    public bool? LongDiffLines { get; init; }
+}
+
 /// <summary>
 /// 對話存在本機：%LOCALAPPDATA%\Myriagent\conversations\{對話 Id}\（meta.json、items.json、attachments\、workspace\）。
 /// 寫檔一律先寫暫存檔再取代，避免寫到一半當掉留下壞檔。
@@ -172,11 +183,58 @@ internal sealed class ConversationStore
     /// <summary>讀對話內容；失敗時 Status 告訴呼叫端不可以把空清單存回去（Corrupt 已備份原檔、Unreadable 原檔還在）</summary>
     public (List<AgentChatItem> Items, JsonReadStatus Status, string? BackupPath) TryLoadItems(string conversationId)
     {
+        var loaded = LoadForUse(conversationId);
+        return (loaded.Items, loaded.Status, loaded.BackupPath);
+    }
+
+    /// <summary>
+    /// 讀對話內容來用（中樞載入紀錄）：同 <see cref="TryLoadItems"/>；主檔有 <paramref name="saveCacheMinBytes"/> 以上時連增量存檔的快取
+    /// 一起準備好——之後第一次存檔接著磁碟上這一份寫，不必在 UI 執行緒複製全部項目、整檔重寫（<see cref="ItemsJsonLayout.Adopt"/>）
+    /// </summary>
+    internal LoadedItems LoadForUse(string conversationId, long saveCacheMinBytes = long.MaxValue)
+    {
         var path = Path.Combine(GetConversationDirectory(conversationId), ItemsFileName);
+        if (TryLoadFast(path, saveCacheMinBytes) is { } fast)
+            return fast;
+        // 看不懂、讀不到、損毀：照原本的讀法（重試、把損毀的檔改名備份都在那裡）
         if (TryLoadWithTail(path) is { } merged)
-            return merged;
+            return new LoadedItems(merged.Items, merged.Status, merged.BackupPath);
         var (status, items, backup) = JsonFile.TryRead<List<AgentChatItem>>(path);
-        return (items ?? new List<AgentChatItem>(), status, backup);
+        return new LoadedItems(items ?? new List<AgentChatItem>(), status, backup);
+    }
+
+    /// <summary>
+    /// 快的讀法（<see cref="ItemsJsonReader"/>，主檔接尾段）。檔案不在、讀不到、
+    /// 形狀不是 app 自己寫的樣子回 null，呼叫端照原本的讀法整個重來
+    /// </summary>
+    private static LoadedItems? TryLoadFast(string path, long saveCacheMinBytes)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+            // 自己一次讀幾 MB：不要 FileStream 再緩衝一次
+            var opened = ItemsJsonTail.Open(path, 1);
+            using var stream = opened.Stream;
+            var length = stream.Length;
+            if (ItemsJsonReader.TryRead(stream, capture: opened.MainLength >= saveCacheMinBytes) is not { } read)
+            {
+                Log.Info($"{path} 的形狀不是平常的樣子，改用原本的讀法");
+                return null;
+            }
+            ItemsSaveCache? cache = null;
+            if (read is { Snapshots: { } snapshots, Segments: { } segments })
+            {
+                var layout = new ItemsJsonLayout();
+                if (layout.Adopt(path, opened, length, snapshots, segments.ToArray()))
+                    cache = new ItemsSaveCache(snapshots, layout);
+            }
+            return new LoadedItems(read.Items, JsonReadStatus.Ok, null) { SaveCache = cache, LongDiffLines = read.LongDiffLines };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static readonly JsonSerializer ItemsSerializer = CreateItemsSerializer();

@@ -12,10 +12,30 @@ namespace Myriagent.Hub;
 /// </summary>
 internal sealed class ItemsSaveCache
 {
-    /// <summary>對話停下、這麼久沒存檔就丟掉快取（中樞的維護）：只有執行中與剛停下的對話留著，記憶體不會隨著開過的對話一直變多</summary>
-    public static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(10);
+    /// <summary>
+    /// 對話停下、這麼久沒存檔就丟掉快取（中樞的維護）。以前是 10 分鐘，而且丟之前先把尾段併回主檔：停一下又接著用的大對話每次都要在 UI 執行緒
+    /// 重新複製全部項目、整檔寫兩次。快取和項目共用字串，只多約一成的記憶體；
+    /// 沒人看的對話 30 分鐘就連紀錄一起放掉（AgentHub.ItemsUnload.cs），留著的只有開在畫面上的那幾個
+    /// </summary>
+    public static readonly TimeSpan IdleLimit = TimeSpan.FromHours(2);
 
     private List<AgentChatItem> previous = new();
+
+    public ItemsSaveCache()
+    {
+    }
+
+    /// <summary>
+    /// 剛從磁碟讀進來的紀錄（<see cref="ItemsJsonLayout.Adopt"/>；在讀檔的那條執行緒建立）：第一次存檔就能沿用沒變的項目。
+    /// <paramref name="snapshots"/>＝讀的時候取的快照（載入之後收尾、補欄位的項目和它不同，照常重新取）
+    /// </summary>
+    public ItemsSaveCache(List<AgentChatItem> snapshots, ItemsJsonLayout layout)
+    {
+        ArgumentNullException.ThrowIfNull(snapshots);
+        ArgumentNullException.ThrowIfNull(layout);
+        previous = snapshots;
+        Layout = layout;
+    }
 
     public ItemsJsonLayout Layout { get; } = new();
 

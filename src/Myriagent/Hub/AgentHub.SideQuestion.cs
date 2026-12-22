@@ -77,7 +77,7 @@ internal sealed partial class AgentHub
 
         // 回到 UI 執行緒：對話已刪除或換掉、紀錄被卸下又重新載入（那則已經不是這個物件，載入時已改寫成沒有回答）就不寫
         if (disposed || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c) || !c.ItemsLoaded
-            || !c.Items.Any(i => ReferenceEquals(i, item)))
+            || !c.Index.Contains(c.Items, item))
             return;
         item.Text = SideQuestionRules.Text(question, answer.Text, answer.Error);
         item.Status = answer.Text != null ? AgentItemStatus.Done : AgentItemStatus.Failed;

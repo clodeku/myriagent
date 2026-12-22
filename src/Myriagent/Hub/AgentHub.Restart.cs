@@ -479,7 +479,7 @@ internal sealed partial class AgentHub
         var background = BackgroundOf(c)?.ToolIds is { Count: > 0 } ids
             ? ids.Select(id => c.ToolItems.TryGetValue(id, out var card) ? card : null).OfType<AgentChatItem>().ToHashSet()
             : null;
-        return c.Items.Where(i => i.Kind == AgentItemKind.Tool && i.Status == AgentItemStatus.Running && background?.Contains(i) != true && !IsTurnDiffCard(c, i));
+        return c.Index.Running(c.Items).Where(i => i.Kind == AgentItemKind.Tool && background?.Contains(i) != true && !IsTurnDiffCard(c, i));
     }
 
     /// <summary>
@@ -630,8 +630,7 @@ internal sealed partial class AgentHub
             }
             case CliRestartAction.WaitUser:
             {
-                var card = c.Items.LastOrDefault(i => i.Status == AgentItemStatus.Waiting && !i.AnswerAsMessage
-                                                      && i.Kind is AgentItemKind.Approval or AgentItemKind.Question or AgentItemKind.PlanApproval);
+                var card = c.Index.Waiting(c.Items).LastOrDefault(i => !i.AnswerAsMessage && i.Kind is AgentItemKind.Approval or AgentItemKind.Question or AgentItemKind.PlanApproval);
                 return card == null ? null : DescribeRequest(card);
             }
             default:
@@ -890,7 +889,7 @@ internal sealed partial class AgentHub
 
     /// <summary>執行中的工具卡，不含還在等核准的（它們代表還沒核准、還沒執行的操作）</summary>
     private static IEnumerable<AgentChatItem> ExecutingTools(ConversationState c)
-        => c.Items.Where(i => i.Kind == AgentItemKind.Tool && i.Status == AgentItemStatus.Running && !IsUnapproved(c, i) && !IsTurnDiffCard(c, i));
+        => c.Index.Running(c.Items).Where(i => i.Kind == AgentItemKind.Tool && !IsUnapproved(c, i) && !IsTurnDiffCard(c, i));
 
     /// <summary>這張工具卡還在等核准（AgentApprovalEvent 的 ToolId 對到它，使用者還沒回應）</summary>
     private static bool IsUnapproved(ConversationState c, AgentChatItem tool) => c.UnapprovedTools.Values.Any(t => ReferenceEquals(t, tool));
@@ -902,7 +901,7 @@ internal sealed partial class AgentHub
     }
 
     private static List<string> PendingRequests(ConversationState c)
-        => c.Items.Where(i => i.Status == AgentItemStatus.Waiting && !i.AnswerAsMessage && i.Kind is AgentItemKind.Approval or AgentItemKind.Question or AgentItemKind.PlanApproval)
+        => c.Index.Waiting(c.Items).Where(i => !i.AnswerAsMessage && i.Kind is AgentItemKind.Approval or AgentItemKind.Question or AgentItemKind.PlanApproval)
             .Select(DescribeRequest)
             .ToList();
 
@@ -1239,7 +1238,7 @@ internal sealed partial class AgentHub
         EnsureItems(c);
         FinalizeInterruptedItems(c);
         InvalidateWaitingCards(c, _ => true);
-        foreach (var item in c.Items.Where(i => i.Kind == AgentItemKind.Plan && i.Status == AgentItemStatus.Running).ToList())
+        foreach (var item in c.Index.Running(c.Items).Where(i => i.Kind == AgentItemKind.Plan))
         {
             item.Status = AgentItemStatus.Done;
             MarkItemDirty(c, item);
@@ -1290,7 +1289,7 @@ internal sealed partial class AgentHub
     /// </summary>
     private void FinalizeInterruptedItems(ConversationState c)
     {
-        foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Running && i.Kind != AgentItemKind.Plan).ToList())
+        foreach (var item in c.Index.Running(c.Items).Where(i => i.Kind != AgentItemKind.Plan))
         {
             if (item.Kind is AgentItemKind.Assistant or AgentItemKind.Thinking && string.IsNullOrWhiteSpace(item.Text) && item.MediaPaths.Count == 0)
             {
@@ -1316,9 +1315,9 @@ internal sealed partial class AgentHub
     private void InvalidateWaitingCards(ConversationState c, Func<AgentChatItem, bool> predicate)
     {
         bool changed = false;
-        foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Waiting && !i.AnswerAsMessage
-                                                && i.Kind is AgentItemKind.Approval or AgentItemKind.Question or AgentItemKind.PlanApproval
-                                                && predicate(i)).ToList())
+        foreach (var item in c.Index.Waiting(c.Items).Where(i => !i.AnswerAsMessage
+                                                                 && i.Kind is AgentItemKind.Approval or AgentItemKind.Question or AgentItemKind.PlanApproval
+                                                                 && predicate(i)))
         {
             InvalidateCard(c, item);
             changed = true;
@@ -1712,7 +1711,7 @@ internal sealed partial class AgentHub
         var r = c.Restart;
         r.RejectedSends++;
         Log.Warn($"對話 {c.Meta.Id} 的會話正在以新版 CLI 重開，送出被拒（第 {r.RejectedSends} 次）：訊息放回佇列，不當成這一輪失敗");
-        if (c.Items.Contains(sentItem))
+        if (c.Index.Contains(c.Items, sentItem))
             RemoveItem(c, sentItem);
         var wasRunning = c.Running;
         c.Running = false;

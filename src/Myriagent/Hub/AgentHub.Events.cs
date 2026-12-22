@@ -281,7 +281,7 @@ internal sealed partial class AgentHub
 
             case AgentPlanEvent plan:
             {
-                if (c.PlanItem == null || !c.Items.Contains(c.PlanItem))
+                if (c.PlanItem == null || !c.Index.Contains(c.Items, c.PlanItem))
                 {
                     c.PlanItem = new AgentChatItem { Kind = AgentItemKind.Plan, Status = AgentItemStatus.Running };
                     AddItem(c, c.PlanItem);
@@ -582,7 +582,7 @@ internal sealed partial class AgentHub
 
         // Codex 的背景指令（這一輪正常結束時還在跑）：卡片留在執行中，之後跑完才結束
         var backgroundCards = KeepBackgroundToolCards(c, turn.Outcome, carrying: !changingModel && (switching || userSwitch != null) && CanCarry(c));
-        foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Running && !backgroundCards.Contains(i)).ToList())
+        foreach (var item in c.Index.Running(c.Items).Where(i => !backgroundCards.Contains(i)))
         {
             item.Status = item.Kind == AgentItemKind.Tool && turn.Outcome != AgentTurnOutcome.Completed
                 ? AgentItemStatus.Cancelled

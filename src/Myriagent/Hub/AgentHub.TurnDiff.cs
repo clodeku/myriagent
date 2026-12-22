@@ -75,7 +75,7 @@ internal sealed partial class AgentHub
         catch (OperationCanceledException) { return; }
         catch (Exception) { result = new([], "Git 核對失敗，保留 CLI 回報的差異。"); }
         if (disposed || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c) || !c.ItemsLoaded
-            || state.Card != null && !c.Items.Contains(state.Card)) return;
+            || state.Card != null && !c.Index.Contains(c.Items, state.Card)) return;
         // Git 涵蓋的檔案用前後比對結果；CLI 另回報的忽略檔或 repo 外修改仍保留。
         var files = result.Files.ToList();
         foreach (var native in state.Native)

@@ -12,7 +12,6 @@ namespace Myriagent.Hub;
 /// <param name="AwaitingUser">有等使用者回應的卡片</param>
 /// <param name="Queued">佇列裡有排隊的訊息或待送的附件</param>
 /// <param name="Unsaved">項目改過、還沒存檔</param>
-/// <param name="SaveCache">增量存檔的快取還在（最近 10 分鐘內存過；停下的對話由維護丟掉，尾段檔先併回主檔）</param>
 /// <param name="Writing">背景存檔器還有這個對話排著或正在寫的</param>
 /// <param name="Loading">開分頁時的背景讀還在讀</param>
 /// <param name="TurnState">一輪中的對照表、插入中、匯入附件中這類還握著項目的狀態沒清掉</param>
@@ -32,7 +31,6 @@ internal readonly record struct ItemsUnloadFacts(
     bool AwaitingUser,
     bool Queued,
     bool Unsaved,
-    bool SaveCache,
     bool Writing,
     bool Loading,
     bool TurnState,
@@ -48,7 +46,7 @@ internal readonly record struct ItemsUnloadFacts(
 /// </summary>
 internal static class ItemsUnloadRules
 {
-    /// <summary>沒人看、沒有動靜這麼久才放（比增量存檔快取的 10 分鐘長：快取丟掉之後磁碟上只剩一個完整的 items.json）</summary>
+    /// <summary>沒人看、沒有動靜這麼久才放（增量存檔的快取一起放；磁碟上的 items.json 與尾段檔合起來是最新的）</summary>
     public static readonly TimeSpan Idle = TimeSpan.FromMinutes(30);
 
     /// <summary>items.json 小於這個大小的不放（讀回來不到幾十毫秒、放了也省不了多少，不值得之後同步讀一次）</summary>
@@ -79,8 +77,6 @@ internal static class ItemsUnloadRules
             return "queue";
         if (f.Unsaved)
             return "unsaved";
-        if (f.SaveCache)
-            return "saveCache";
         if (f.Writing)
             return "writing";
         if (f.Loading)

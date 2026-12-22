@@ -19,6 +19,12 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <TieredPGO>true</TieredPGO>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <!--
+      伺服器式回收：app 開久了有好幾 GB 活著的物件（對話紀錄），工作站式的每次回收都停住整個程序（UI 執行緒也停）、次數又多，就是零星的頓挫。
+      伺服器式以多條執行緒回收、次數也少很多；.NET 9 起它會依實際的用量調整堆的數目（DATAS），記憶體反而比較少。
+      要比較時以環境變數 DOTNET_gcServer=0 啟動。
+    -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>

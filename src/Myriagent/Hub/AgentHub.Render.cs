@@ -103,6 +103,8 @@ internal sealed partial class AgentHub
     {
         item.UpdatedAt = DateTime.Now;
         c.ItemsUnsaved = true;
+        // 又改回執行中的（換版接回的背景指令、再更新的計畫卡）：執行中的項目有索引，改狀態的當下就記（ItemIndex.Running）
+        c.Index.NoteRunning(item);
         // 卡片的狀態決定清單與帳戶卡的「等待你回應」（例如略過一則非同步提問）：一起更新
         if (item.Kind is AgentItemKind.Question or AgentItemKind.Approval or AgentItemKind.PlanApproval)
         {

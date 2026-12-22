@@ -20,6 +20,8 @@ internal sealed class ItemIndex
 
     private Cursor idCursor;
     private Cursor cardCursor;
+    private Cursor runningCursor;
+    private Cursor planCursor;
 
     /// <summary>id → 在清單裡的位置（同一個 id 有兩個時是前面那個，同 FirstOrDefault）</summary>
     private Dictionary<string, int>? positions;
@@ -30,11 +32,24 @@ internal sealed class ItemIndex
     /// <summary>可能等使用者回應的項目（卡片，以及看到時就是等待中的其他項目），照清單的順序</summary>
     private readonly List<AgentChatItem> cards = new();
 
+    /// <summary>
+    /// 看到的當下是執行中的項目，加上之後又改成執行中的（<see cref="NoteRunning"/>）；已經結束的留著沒關係，查詢時再看狀態
+    /// </summary>
+    private readonly HashSet<AgentChatItem> running = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>計畫的工具卡（Codex 規劃模式的 plan；種類建立之後不改）</summary>
+    private readonly List<AgentChatItem> plans = new();
+
+    /// <summary><see cref="running"/> 裡結束的項目多到這個數才清一次</summary>
+    private const int RunningPruneAt = 512;
+
     /// <summary>清單被改過（移除、插在中間、重排）：下次使用時整份重建</summary>
     public void Reset()
     {
         idCursor = default;
         cardCursor = default;
+        runningCursor = default;
+        planCursor = default;
     }
 
     /// <summary>
@@ -48,6 +63,10 @@ internal sealed class ItemIndex
         duplicates = false;
         cards.Clear();
         cards.TrimExcess();
+        running.Clear();
+        running.TrimExcess();
+        plans.Clear();
+        plans.TrimExcess();
     }
 
     /// <summary>
@@ -95,6 +114,148 @@ internal sealed class ItemIndex
                 cardCursor = default;
             }
         }
+
+        if (ReferenceEquals(runningCursor.Source, items) && index < runningCursor.Scanned)
+        {
+            if (old is not null)
+                running.Remove(old);
+            NoteRunning(item);
+            runningCursor = runningCursor.Replaced(index, item);
+        }
+
+        if (ReferenceEquals(planCursor.Source, items) && index < planCursor.Scanned)
+            planCursor = (old is not null && IsPlan(old)) || IsPlan(item) ? default : planCursor.Replaced(index, item);
+    }
+
+    /// <summary>
+    /// 清單裡的一項變了（<c>MarkItemDirty</c>）：現在是執行中的記下來——已經看過的項目之後又改回執行中的（Codex 的背景指令在換版接回時、
+    /// 計畫卡又開始更新）只看新加的那幾項發現不了。改了狀態卻不通知畫面的路徑不應該有；有的話測試的 <see cref="Verify"/> 會擋下
+    /// </summary>
+    public void NoteRunning(AgentChatItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (item.Status == AgentItemStatus.Running)
+            running.Add(item);
+    }
+
+    /// <summary>
+    /// 執行中的項目，照清單的順序：同 <c>items.Where(i => i.Status == Running).ToList()</c>（一份新的清單：走訪時可以改狀態、移除項目）。
+    /// 每次畫標頭、維護、判斷在等什麼都要問，很長的對話掃一遍要幾毫秒，執行中的只有幾個
+    /// </summary>
+    public List<AgentChatItem> Running(List<AgentChatItem> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (!runningCursor.Continues(items))
+        {
+            running.Clear();
+            runningCursor = default;
+        }
+
+        for (var i = runningCursor.Scanned; i < items.Count; i++)
+        {
+            if (items[i] is { } added)
+                NoteRunning(added);
+        }
+
+        runningCursor = Cursor.At(items);
+        if (running.Count >= RunningPruneAt)
+            running.RemoveWhere(static i => i.Status != AgentItemStatus.Running);
+
+        var found = new List<(int Index, AgentChatItem Item)>();
+        var scan = false;
+        foreach (var item in running)
+        {
+            if (item.Status != AgentItemStatus.Running)
+                continue;
+            var index = IndexOf(items, item.Id);
+            // 不在清單裡（拿掉之後事件還晚到）不算；同一個 id 有兩個（壞掉的紀錄）就整份掃
+            if (index < 0)
+                continue;
+            if (!ReferenceEquals(items[index], item))
+            {
+                scan = true;
+                break;
+            }
+            found.Add((index, item));
+        }
+
+        List<AgentChatItem> result;
+        if (scan)
+        {
+            result = items.Where(static i => i is { Status: AgentItemStatus.Running }).ToList();
+        }
+        else
+        {
+            if (found.Count > 1)
+                found.Sort(static (a, b) => a.Index.CompareTo(b.Index));
+            result = new List<AgentChatItem>(found.Count);
+            foreach (var (_, item) in found)
+                result.Add(item);
+        }
+
+        if (Verify && !result.SequenceEqual(items.Where(static i => i is { Status: AgentItemStatus.Running })))
+            throw new InvalidOperationException("項目索引和清單對不上：執行中的項目");
+        return result;
+    }
+
+    /// <summary>
+    /// 等待中的項目，照清單的順序：同 <c>items.Where(i => i.Status == Waiting).ToList()</c>（一份新的清單：走訪時可以改狀態）
+    /// </summary>
+    public List<AgentChatItem> Waiting(List<AgentChatItem> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        SyncCards(items);
+        var result = new List<AgentChatItem>();
+        foreach (var item in cards)
+        {
+            if (item.Status == AgentItemStatus.Waiting)
+                result.Add(item);
+        }
+
+        if (Verify && !result.SequenceEqual(items.Where(static i => i is { Status: AgentItemStatus.Waiting })))
+            throw new InvalidOperationException("項目索引和清單對不上：等待中的項目");
+        return result;
+    }
+
+    /// <summary>
+    /// 有沒有做完、有內容的計畫工具卡（Codex 的標頭：可以執行計畫）：同
+    /// <c>items.Any(i => i.Kind == Tool &amp;&amp; i.ToolKind == "plan" &amp;&amp; i.Status == Done &amp;&amp; !string.IsNullOrWhiteSpace(i.Text))</c>
+    /// </summary>
+    public bool HasFinishedPlan(List<AgentChatItem> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (!planCursor.Continues(items))
+        {
+            plans.Clear();
+            planCursor = default;
+        }
+
+        for (var i = planCursor.Scanned; i < items.Count; i++)
+        {
+            if (items[i] is { } item && IsPlan(item))
+                plans.Add(item);
+        }
+
+        planCursor = Cursor.At(items);
+        var has = plans.Exists(IsFinishedPlan);
+        if (Verify && has != items.Exists(static i => i is not null && IsPlan(i) && IsFinishedPlan(i)))
+            throw new InvalidOperationException("項目索引和清單對不上：做完的計畫");
+        return has;
+    }
+
+    private static bool IsPlan(AgentChatItem item) => item.Kind == AgentItemKind.Tool && item.ToolKind == "plan";
+
+    private static bool IsFinishedPlan(AgentChatItem item) => item.Status == AgentItemStatus.Done && !string.IsNullOrWhiteSpace(item.Text);
+
+    /// <summary>同 <c>items.Contains(item)</c>（比的是同一個物件）</summary>
+    public bool Contains(List<AgentChatItem> items, AgentChatItem? item)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (item is null)
+            return false;
+        var index = item.Id is { } id ? IndexOf(items, id) : -1;
+        // 那個 id 的第一個不是它（重複的 id、沒有 id）：整份比一次
+        return index >= 0 && ReferenceEquals(items[index], item) || (index >= 0 || item.Id is null) && items.Exists(i => ReferenceEquals(i, item));
     }
 
     /// <summary>同 <c>items.FirstOrDefault(i => i?.Id == id)</c></summary>
@@ -242,7 +403,8 @@ internal sealed class ItemIndex
     {
         if (positions is null || !idCursor.Continues(items))
         {
-            positions = new Dictionary<string, int>(StringComparer.Ordinal);
+            // 一次開夠大：八萬項的紀錄剛載入時不必一路長大、重排
+            positions = new Dictionary<string, int>(items.Count, StringComparer.Ordinal);
             duplicates = false;
             idCursor = default;
         }

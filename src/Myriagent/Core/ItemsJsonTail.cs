@@ -46,8 +46,29 @@ internal static class ItemsJsonTail
     /// </summary>
     public static Stream OpenRead(string itemsPath, int bufferSize = 1 << 16) => Open(itemsPath, bufferSize).Stream;
 
-    /// <summary>同 <see cref="OpenRead"/>；<c>Tail</c>＝套用了尾段</summary>
-    internal static (Stream Stream, bool Tail) Open(string itemsPath, int bufferSize = 1 << 16)
+    /// <summary>
+    /// 開好的紀錄：<paramref name="Tail"/>＝套用了尾段。其他欄位是磁碟上這一份的樣子（<see cref="ItemsJsonLayout.Adopt"/>：
+    /// 讀進來之後的第一次存檔接著它寫，不必整檔重寫）
+    /// </summary>
+    internal readonly record struct Opened(Stream Stream, bool Tail)
+    {
+        /// <summary>主檔的大小與修改時間（取自開著的檔）</summary>
+        public long MainLength { get; init; }
+
+        public DateTime MainWrittenUtc { get; init; }
+
+        /// <summary>套用了尾段時：主檔用到第幾個位元組、尾段檔的大小與修改時間、它的 payload 從哪裡開始</summary>
+        public long Cut { get; init; }
+
+        public long TailLength { get; init; }
+
+        public DateTime TailWrittenUtc { get; init; }
+
+        public int TailPayloadStart { get; init; }
+    }
+
+    /// <summary>同 <see cref="OpenRead"/>，另外回報磁碟上這一份的樣子</summary>
+    internal static Opened Open(string itemsPath, int bufferSize = 1 << 16)
     {
         var tailPath = PathOf(itemsPath);
         for (var attempt = 0; ; attempt++)
@@ -58,8 +79,9 @@ internal static class ItemsJsonTail
                 var length = main.Length;
                 var written = File.GetLastWriteTimeUtc(main.SafeFileHandle);
                 byte[]? tail;
+                DateTime tailWritten;
                 lock (Gate)
-                    tail = ReadTailFile(tailPath);
+                    tail = ReadTailFile(tailPath, out tailWritten);
                 // 讀尾段的期間主檔被整檔換掉了（手上是舊的主檔，剛讀到的尾段、或「沒有尾段」是對新主檔說的）：重來
                 if (!SameFile(itemsPath, length, written))
                 {
@@ -70,8 +92,16 @@ internal static class ItemsJsonTail
                     continue;
                 }
                 if (tail is null || !TryParse(tail, out var header, out var payloadStart) || !Matches(main, length, header))
-                    return (main, false);
-                return (new MergedStream(main, header.Cut, tail, payloadStart), true);
+                    return new Opened(main, false) { MainLength = length, MainWrittenUtc = written };
+                return new Opened(new MergedStream(main, header.Cut, tail, payloadStart), true)
+                {
+                    MainLength = length,
+                    MainWrittenUtc = written,
+                    Cut = header.Cut,
+                    TailLength = tail.Length,
+                    TailWrittenUtc = tailWritten,
+                    TailPayloadStart = payloadStart,
+                };
             }
             catch
             {
@@ -181,8 +211,9 @@ internal static class ItemsJsonTail
     /// 尾段檔整個讀進來；不在回 null。太大（不該發生）回空的（當成對不上）。開不了、讀不了丟 IOException／UnauthorizedAccessException。要在 <see cref="Gate"/> 裡呼叫。
     /// 存檔正在刪它、換它的那一瞬間 Windows 回「拒絕存取」（還有人開著的檔被刪除時是等待刪除的狀態；取代的途中也是）：隔一下再試幾次
     /// </summary>
-    private static byte[]? ReadTailFile(string tailPath)
+    private static byte[]? ReadTailFile(string tailPath, out DateTime writtenUtc)
     {
+        writtenUtc = default;
         for (var attempt = 0; ; attempt++)
         {
             // 絕大多數的對話沒有尾段檔：先看資料夾裡有沒有，不靠例外
@@ -193,6 +224,7 @@ internal static class ItemsJsonTail
                 using var stream = new FileStream(tailPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
                 if (stream.Length > ItemsTailRules.MaxReadableTailBytes)
                     return [];
+                writtenUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
                 var bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
                 return bytes;
