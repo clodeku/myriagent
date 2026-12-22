@@ -1,6 +1,7 @@
 // 實機資料副本（realcopy.ps1）：串流進行中，使用者平常的動作各要等多久。
 // 切到各種大小的對話（點下到內容出現、到畫面送出）、在輸入框打字、滾輪捲動、開選單、切儀表板，各記畫面送出的時間、長工作、最慢的輸入事件。
-// 用法：node realcopy-interact.mjs <埠> [--no-stream] [--tabs 8]
+// --steady 40：最後另外 40 秒每 200 毫秒向宿主要一次對話內容（主程式平穩地配置記憶體，像使用中的 app），印出兩段的起訖時刻，對照 dotnet-trace 收的回收紀錄。
+// 用法：node realcopy-interact.mjs <埠> [--no-stream] [--tabs 8] [--steady 秒]
 import { chromium } from 'playwright';
 
 const argv = process.argv.slice(2);
@@ -8,6 +9,10 @@ const port = argv.find((a) => /^\d+$/.test(a)) || '9555';
 const stream = !argv.includes('--no-stream');
 const ti = argv.indexOf('--tabs');
 const tabCount = ti >= 0 ? Number(argv[ti + 1]) : 8;
+const si = argv.indexOf('--steady');
+const steady = si >= 0 ? Number(argv[si + 1]) : 0;
+const clock = () => new Date().toTimeString().slice(0, 8);
+const t0 = clock();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port);
 let page = null;
@@ -69,5 +74,14 @@ await act('滾輪往下 30 格', async () => { for (let i = 0; i < 30; i++) { aw
 await act('切到儀表板', async () => { await page.click('#viewSwitch .seg-btn[data-view="dash"], #viewSwitch .seg-btn[data-view="dashboard"]'); }, 1000);
 await act('切回對話', async () => { await page.click('#viewSwitch .seg-btn[data-view="chat"]'); }, 1000);
 if (stream) await page.evaluate(() => clearInterval(window.__ijStream));
+if (steady) {
+  const t1 = clock();
+  await page.evaluate(async ([ids, s]) => {
+    const end = performance.now() + s * 1000;
+    for (let k = 0; performance.now() < end; k++) { window.chrome.webview.postMessage({ cmd: 'open', conversationId: ids[k % ids.length] }); await new Promise((r) => setTimeout(r, 200)); }
+  }, [shown, steady]);
+  console.log(`開大對話 --from ${t0} --to ${t1}`);
+  console.log(`平穩 --from ${t1} --to ${clock()}`);
+}
 await browser.close().catch(() => {});
 process.exit(0);
