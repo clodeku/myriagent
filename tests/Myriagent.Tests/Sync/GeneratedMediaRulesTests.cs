@@ -138,7 +138,7 @@ public sealed class GeneratedMediaRulesTests : IDisposable
     }
 
     [FileSystemFact(FileSystemFeature.HardLink)]
-    public async Task 守門員_硬連結與太大的拒絕()
+    public async Task 守門員_太大的拒絕_硬連結的名字都是圖片才收()
     {
         var (root, source, _) = Layout();
         var guard = Guard();
@@ -147,7 +147,14 @@ public sealed class GeneratedMediaRulesTests : IDisposable
 
         var link = Path.Combine(root, "link.png");
         TestFileSystem.TryCreateHardLink(link, source).Should().BeTrue("建得了硬連結（同一個磁碟）");
-        (await guard.OpenGeneratedSourceAsync(link, [root], GeneratedMediaRules.MaxCopyBytes, CancellationToken.None)).Reason.Should().Be(RemoteFileGuardReasons.HardLink);
+        var opened = await guard.OpenGeneratedSourceAsync(link, [root], GeneratedMediaRules.MaxCopyBytes, CancellationToken.None);
+        using (var file = opened.File)
+            file.Should().NotBeNull($"省空間的工具把相同的圖合併成硬連結（{opened.Reason}）");
+
+        var auth = temp.Combine("home", ".codex", "auth.json");
+        TestFileSystem.TryCreateHardLink(auth, source).Should().BeTrue();
+        (await guard.OpenGeneratedSourceAsync(link, [root], GeneratedMediaRules.MaxCopyBytes, CancellationToken.None)).Reason
+            .Should().Be(RemoteFileGuardReasons.HardLink, "有一個名字是憑證檔");
     }
 
     [FileSystemFact(FileSystemFeature.Junction)]

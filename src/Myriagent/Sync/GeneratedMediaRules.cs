@@ -7,7 +7,7 @@ namespace Myriagent.Sync;
 /// Codex 產生的圖片（WP4.7 計畫 D45，擁有者 Q2 選 A；純函式）：Codex 把圖片寫在它的設定資料夾的 <c>generated_images\</c>
 /// （<c>~\.codex</c>、繼承的 CODEX_HOME、隔離帳戶的設定資料夾），那些資料夾在禁止清單裡（裡面有登入憑證）。
 /// 不開例外：第一次要用時（縮圖上傳或 <c>/m/</c>）把檔案複製到對話的 <c>attachments\generated\{itemId}-{序號}{副檔名}</c>，
-/// 之後只服務複本（原檔刪了照樣看得到）。複本要真的複製位元組，不能用硬連結（守門員拒絕多個硬連結的檔）
+/// 之後只服務複本（原檔刪了照樣看得到）。複本要真的複製位元組，不能用硬連結（原檔之後被覆寫時複本會跟著變）
 /// </summary>
 internal static class GeneratedMediaRules
 {

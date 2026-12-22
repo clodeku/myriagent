@@ -457,10 +457,10 @@ public sealed class RemoteFileGuardTests : IDisposable
     }
 
     [FileSystemFact(FileSystemFeature.HardLink)]
-    public async Task 有多個硬連結的檔被拒()
+    public async Task 硬連結_另一個名字是憑證檔的被拒()
     {
         var repo = Dir("repo");
-        var secret = Write(@"outside\secret.txt", "token");
+        var secret = Write(@"outside\.credentials.json", "token");
         var link = Path.Combine(repo, "a.png");
         TestFileSystem.TryCreateHardLink(link, secret).Should().BeTrue();
         var guard = Guard();
@@ -472,6 +472,50 @@ public sealed class RemoteFileGuardTests : IDisposable
         File.Delete(secret);
         using var single = (await guard.OpenAsync(link, RemoteFilePurpose.File, Scope([repo]), 1024, Ct)).File;
         single.Should().NotBeNull("只剩一個名字就可以");
+    }
+
+    [FileSystemFact(FileSystemFeature.HardLink)]
+    public async Task 硬連結_另一個名字在禁止的資料夾裡_圖片檔名放行_其他的被拒()
+    {
+        // 省空間的工具把內容相同的圖片合併成硬連結（2026-12-22 實機：17 萬個檔，手機與其他電腦上全變成破圖）
+        var repo = Dir("repo");
+        var home = Dir("home");
+        var folders = new RemoteFolderContext(home, Path.Combine(home, "local"), null, Path.Combine(home, "data"), []);
+        var image = Write(@"repo\shot.png", "img");
+        for (var i = 0; i < 40; i++)
+            TestFileSystem.TryCreateHardLink(Path.Combine(Dir($@"home\data\conversations\c{i}\attachments\.kept\h"), $"圖 {i}.png"), image).Should().BeTrue();
+        TestFileSystem.TryCreateHardLink(Path.Combine(Dir(@"home\.codex\generated_images\t"), "ig_1.png"), image).Should().BeTrue();
+        var history = Write(@"home\.codex\history.jsonl", "內容");
+        var notes = Path.Combine(repo, "notes.txt");
+        TestFileSystem.TryCreateHardLink(notes, history).Should().BeTrue();
+        var shared = Write(@"repo\lib.js", "x");
+        TestFileSystem.TryCreateHardLink(Path.Combine(Dir("store"), "lib.js"), shared).Should().BeTrue();
+        var guard = Guard();
+
+        foreach (var purpose in new[] { RemoteFilePurpose.Media, RemoteFilePurpose.Thumb, RemoteFilePurpose.File })
+        {
+            var opened = await guard.OpenAsync(image, purpose, Scope([repo], [image], folders), 1024, Ct);
+            using var file = opened.File;
+            file.Should().NotBeNull($"{purpose}：{opened.Reason}");
+        }
+
+        (await guard.OpenAsync(notes, RemoteFilePurpose.File, Scope([repo], [], folders), 1024, Ct)).Reason
+            .Should().Be(R.HardLink, "禁止清單裡的檔換一個名字連進工作資料夾");
+        using var library = (await guard.OpenAsync(shared, RemoteFilePurpose.File, Scope([repo], [], folders), 1024, Ct)).File;
+        library.Should().NotBeNull("範圍外、不在禁止清單的名字不擋（pnpm、git worktree 都有硬連結）");
+    }
+
+    [FileSystemFact(FileSystemFeature.HardLink)]
+    public void 列出檔案的所有名字()
+    {
+        var first = Write(@"a\第一個.png", "img");
+        var second = Path.Combine(Dir(@"b\c"), "second.png");
+        TestFileSystem.TryCreateHardLink(second, first).Should().BeTrue();
+
+        RemoteFileGuard.ListLinkNames(first, 2).Should().BeEquivalentTo([first, second]);
+        RemoteFileGuard.ListLinkNames(second, 2).Should().BeEquivalentTo([first, second]);
+        RemoteFileGuard.ListLinkNames(first, 5000).Should().BeNull("名字太多的不列");
+        RemoteFileGuard.ListLinkNames(first + ".missing", 2).Should().BeNull();
     }
 
     [FileSystemFact(FileSystemFeature.ShortName)]

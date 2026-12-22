@@ -1961,16 +1961,17 @@ internal static partial class ClaudeStreamRules
     /// 「Ignoring N permissions.allow entries from .claude/settings.json…: this workspace has not been trusted. Run Claude Code interactively…
     /// or set projects["…"].hasTrustDialogAccepted: true in ….claude.json.」（2.1.350～352 實測；專案設定有 allow 規則的資料夾每個程序都印）。
     /// 不拿掉的話，Windows 重新開機時結束了 CLI，錯誤會寫成「Claude 程序意外結束（結束碼 不明）：Ignoring N permissions.allow entries…」。
-    /// 尾段是從後面截的，那一行可能只剩後半，所以兩段關鍵字各自都認
+    /// 要在截長度之前以整行判斷（<see cref="AgentProcess.GetStderrTail"/> 的 keep）：截成 600 字時可能正好切在
+    /// hasTrustDialogAccepted 中間，剩下的半句認不出來，照樣接在提示後面
     /// </summary>
-    public static string StderrForDisplay(string? tail)
+    public static bool IsStderrForDisplay(string line) =>
+        !line.Contains("this workspace has not been trusted", StringComparison.OrdinalIgnoreCase) && !line.Contains("hasTrustDialogAccepted", StringComparison.Ordinal);
+
+    /// <summary>這個程序給使用者看的 stderr 尾段（<see cref="IsStderrForDisplay"/>），最多 <paramref name="maxChars"/> 字</summary>
+    public static string StderrForDisplay(AgentProcess process, int maxChars)
     {
-        if (string.IsNullOrWhiteSpace(tail))
-            return string.Empty;
-        var kept = tail.Split('\n')
-            .Where(line => !line.Contains("this workspace has not been trusted", StringComparison.OrdinalIgnoreCase)
-                           && !line.Contains("hasTrustDialogAccepted", StringComparison.Ordinal));
-        return string.Join("\n", kept).Trim();
+        ArgumentNullException.ThrowIfNull(process);
+        return process.GetStderrTail(maxChars, IsStderrForDisplay).Trim();
     }
 
     /// <summary>CLI 在 errors 最後一項的尾端加的標記：這一輪其實成功，只是自動模式沒辦法檢查某些動作（2.1.337 起）</summary>

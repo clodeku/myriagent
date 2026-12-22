@@ -546,6 +546,42 @@ public sealed class RemoteFileGuardRulesTests
     public void 名稱代理是指到別處的標籤(uint tag, bool surrogate)
         => RemoteFileGuardRules.IsNameSurrogate(tag).Should().Be(surrogate, $"0x{tag:X8}");
 
+    [Theory]
+    [InlineData(@"D:\other\b.txt", true)]                                             // 範圍外、不在禁止清單
+    [InlineData(@"C:\repo\node_modules\x\index.js", true)]
+    [InlineData(Conversation + @"\attachments\.kept\1f\a.png", true)]                 // 這個對話的副本
+    [InlineData(Conversation + @"\workspace\b.txt", true)]
+    [InlineData(Data + @"\conversations\c2\attachments\.kept\1f\a.png", true)]       // 別的對話的副本：內容就是圖
+    [InlineData(Data + @"\accounts\a1\codex\generated_images\t\ig.PNG", true)]
+    [InlineData(@"C:\Users\Amy\.codex\generated_images\t\ig.png", true)]
+    [InlineData(Data + @"\conversations\c2\items.json", false)]
+    [InlineData(Data + @"\conversations\c2\workspace\b.txt", false)]                 // 別的對話的工作區
+    [InlineData(Conversation + @"\items.json", false)]
+    [InlineData(@"C:\Users\Amy\.ssh\known_hosts", false)]
+    [InlineData(@"C:\Users\Amy\.claude\history.jsonl", false)]
+    [InlineData(@"D:\other\.env.png", false)]                                         // 憑證檔名優先於圖片的副檔名
+    [InlineData(@"D:\other\server.key", false)]
+    [InlineData(@"D:\repo\.git\config", false)]
+    [InlineData(@"D:\other\LONGFI~1.PNG", false)]
+    public void 硬連結的每個名字都要能給(string other, bool allowed)
+    {
+        const string Final = @"C:\repo\a.png";
+        RemoteFileGuardRules.AreLinkNamesAllowed([Final, other], 2, Final, RemoteDriveKind.Fixed, Folders).Should().Be(allowed, other);
+        RemoteFileGuardRules.AreLinkNamesAllowed([other, @"D:\ok.png", @"c:\REPO\A.PNG"], 3, Final, RemoteDriveKind.Fixed, Folders)
+            .Should().Be(allowed, "看每一個名字、自己的那一個不分大小寫");
+    }
+
+    [Fact]
+    public void 硬連結的名字列不齊就不收()
+    {
+        const string Final = @"C:\repo\a.png";
+        RemoteFileGuardRules.AreLinkNamesAllowed(null, 2, Final, RemoteDriveKind.Fixed, Folders).Should().BeFalse("列不出來");
+        RemoteFileGuardRules.AreLinkNamesAllowed([Final], 2, Final, RemoteDriveKind.Fixed, Folders).Should().BeFalse("少一個");
+        RemoteFileGuardRules.AreLinkNamesAllowed([@"C:\x\a.png", @"C:\y\a.png"], 2, Final, RemoteDriveKind.Fixed, Folders).Should().BeFalse("沒有自己（掛在資料夾底下的磁碟區）");
+        RemoteFileGuardRules.AreLinkNamesAllowed([Final, @"D:\other\b.txt"], 2, Final, RemoteDriveKind.Fixed, folders: null).Should().BeFalse("產生圖片的原檔只收圖片檔名");
+        RemoteFileGuardRules.AreLinkNamesAllowed([Final, @"D:\other\b.png"], 2, Final, RemoteDriveKind.Fixed, folders: null).Should().BeTrue();
+    }
+
     [Fact]
     public void 不認得的用途丟例外()
     {

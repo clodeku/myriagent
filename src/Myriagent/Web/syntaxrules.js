@@ -343,9 +343,13 @@ export function commandLang(item) {
   return PS_HINT.test(String(item.detail || item.title || '')) ? 'powershell' : 'shell';
 }
 
+/** 第一行以多行字串的開頭結束（同宿主的 CodexAppServerRules.OpenStringRegex） */
+const OPEN_STRING = /(?:@['"]|(?:^|\s)-[ec]\s*['"])$/;
+
 /**
  * 指令工具展開後的「輸入」拆成說明與指令（宿主寫成「說明＋空行＋指令」，沒有說明時整份就是指令；標題是指令的第一行）：
- * 回 { note, command }；找不到標題（不是這個格式）回 null（照原文、不上色）
+ * 回 { note, command }；找不到標題（不是這個格式）回 null（照原文、不上色）。
+ * 整支程式寫在多行字串裡的 Codex 指令，標題是挑過的一句（CodexAppServerRules.CommandTitle）、不在開頭：第一行以字串的開頭結束就整份是指令
  */
 export function commandParts(detail, title) {
   const d = typeof detail === 'string' ? detail : '';
@@ -353,7 +357,8 @@ export function commandParts(detail, title) {
   if (!d || !t) return null;
   if (d.startsWith(t)) return { note: null, command: d };
   const i = d.indexOf('\n\n' + t);
-  return i > 0 ? { note: d.slice(0, i), command: d.slice(i + 2) } : null;
+  if (i > 0) return { note: d.slice(0, i), command: d.slice(i + 2) };
+  return OPEN_STRING.test(d.trimStart().split('\n', 1)[0].trimEnd()) ? { note: null, command: d } : null;
 }
 
 /** 其他工具展開後的「輸入」：JSON（MCP 與各家工具的參數）就以 json 上色，其他照原文 */

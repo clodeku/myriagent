@@ -2149,6 +2149,20 @@ test('openOrder_先聚焦窗格作用中的分頁_再其他窗格作用中的_�
   assert.deepEqual(L.openOrder([{ id: 'p1', tabs: ['a', 'b', 'c', 'd'], active: 'd' }], 'p1'), ['d', 'a', 'b', 'c']);
 });
 
+test('openPlan_只送看得到的_瀏覽器版的草稿與不在清單裡的也現在就送', () => {
+  const id = (n) => String(n).padStart(32, '0');
+  const draft = 'd01J9QDRAFT' + '9'.padStart(16, '0');
+  const panes = [{ id: 'p1', tabs: [id(1), id(2), draft], active: id(2) }, { id: 'p2', tabs: [id(3), id(4)], active: id(3) }];
+  const listed = (x) => x !== id(4);
+  // 瀏覽器版：聚焦窗格作用中的先，再其他窗格作用中的，最後草稿與不在清單裡的；其他的等切過去
+  assert.deepEqual(L.openPlan(panes, 'p1', { hub: true, inList: listed }), { open: [id(2), id(3), draft, id(4)], wait: [id(1)] });
+  // 桌面：只送各窗格作用中的
+  assert.deepEqual(L.openPlan(panes, 'p2', { hub: false, inList: listed }), { open: [id(3), id(2)], wait: [id(1), draft, id(4)] });
+  // 沒給 inList、作用中的分頁是空的、壞的窗格
+  assert.deepEqual(L.openPlan([{ id: 'p1', tabs: [id(1)], active: null }, null], 'p1', { hub: true }), { open: [], wait: [id(1)] });
+  assert.deepEqual(L.openPlan(null, 'p1'), { open: [], wait: [] });
+});
+
 test('rowAdvanced_清單這一列有會連帶送標頭的變動才算', () => {
   const row = { id: 'a', updatedAt: '2026-12-17T23:39:00Z', running: true, waiting: false, title: '整理報表', unread: 0, deviceOnline: true };
   assert.equal(L.rowAdvanced(row, { ...row }), false);

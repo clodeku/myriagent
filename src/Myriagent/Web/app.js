@@ -77,7 +77,7 @@ import { initHoverFx } from './hoverfx.js';
 import { longPressAsContextMenu } from './longpress.js';
 import { isMediaTarget } from './mediamenu.js';
 import { onComposerDrafts } from './draftsync.js';
-import { quickChatButton, refreshQuickChat, onQuickChatHistory, focusQuickChat } from './quickchat.js';
+import { quickChatButton, refreshQuickChat, onQuickChatHistory, focusQuickChat, quickChatReconnected } from './quickchat.js';
 
 // 錯誤回報最先裝上（之後的初始化出錯也收得到）
 installErrorReporting();
@@ -618,7 +618,7 @@ function handle(m) {
       // 〔遠端〕清單裡開著的對話那一列變了：伺服器對這條連線一定連帶送標頭，等不到就是這個對話跟不上了（liverules.rowAdvanced）
       if (isHub && prevRows) {
         const now = Date.now();
-        for (const cv of ws.allConvs()) if (rowAdvanced(prevRows.get(cv.id), state.convMap.get(cv.id))) cv.expectHostMessage(now, 'row');
+        for (const cv of ws.allConvs()) if (!ws.isDeferred(cv.id) && rowAdvanced(prevRows.get(cv.id), state.convMap.get(cv.id))) cv.expectHostMessage(now, 'row');
       }
       // 瀏覽器版的分頁圖示：執行中綠點、等你回應琥珀色加數字（桌面 app 有工作列與視窗外框）
       if (isHub) updateTabBadge(state.conversations);
@@ -627,6 +627,7 @@ function handle(m) {
       refreshListLinks();
       ws.refreshTabs();
       ws.settleAwaiting(m.replicasPending); // 〔同步〕還原版面時留著等清單的其他電腦的對話分頁
+      ws.settleDeferred(prevRows); // 〔遠端〕還沒 open 的分頁那個對話刪除了：關掉
       break;
     }
     case 'conversationSearch': applyConversationSearch(m); break; // 側欄搜尋的內容結果
@@ -831,7 +832,7 @@ function onInit(m) {
   if (isHub) state.hubInit = true;
   if (isHub && state.ready) {
     // 瀏覽器版之後的 init（重連、伺服器 resync；伺服器清掉了這條連線開著的對話）：不重建窗格、輸入框的字留著，
-    // 對每個分頁（含草稿）重送 open、重送 visible（WP4.6 D9）
+    // 看得到的分頁、草稿與面板裡的對話重送 open（其他的切過去才送）、重送 visible（WP4.6 D9）
     renderAccounts();
     renderHistory();
     for (const cv of ws.allConvs()) cv.resetStaleWatch();
@@ -839,6 +840,7 @@ function onInit(m) {
     // 已經載入的分頁要等 conversation 回來（liverules.staleViewStep；2026-12-18 重新連線之後還是舊的畫面）
     const now = Date.now();
     for (const id of reopened) { const cv = ws.getConv(id); if (cv) cv.expectHostMessage(now, 'reopen'); }
+    quickChatReconnected(); // 臨時對話面板還在等的草稿：斷線時要的不會回來了，重新要
   } else if (state.mode === 'popout') {
     state.view = 'chat';
     state.sidebarCollapsed = true;

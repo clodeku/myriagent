@@ -6514,12 +6514,22 @@ async function runHeadFlash(vp) {
   const noneAtStart = await page.evaluate(() => document.querySelectorAll('.ch.ch-flash').length === 0);
 
   // 已開在別的窗格（p2）：切過去、只有那個對話的標題列閃三下，約 1.3 秒後收掉；閃爍最亮時截圖
+  // 截圖另外點一次再截：截圖會停住畫面一下，和取樣同時做可能漏掉一次明暗
   const clickAndSample = async (sel, id, shotName) => {
     const sampling = page.evaluate(flashSamples, id);
     await page.click(sel);
-    if (shotName) { await sleep(70); await page.screenshot({ path: path.join(OUT, shotName + '.png') }); report.screenshots.push(shotName + '.png'); }
-    return flashSummary(await sampling);
+    const summary = flashSummary(await sampling);
+    if (shotName) {
+      await page.click(sel);
+      await sleep(70);
+      await page.screenshot({ path: path.join(OUT, shotName + '.png') });
+      report.screenshots.push(shotName + '.png');
+      await sleep(1500);
+    }
+    return summary;
   };
+  // 第一次畫這個窗格聚焦的樣子時，顯示卡程序要編譯著色器、停一百多毫秒，剛好蓋掉第一下明暗、只算到兩下（2026-12-22 以追蹤查到）：先點過一次再量
+  for (const id of ['c2', 'c3']) { await page.click(`.crow[data-key="c:${id}"]`); await sleep(1600); }
   const open = await clickAndSample('.crow[data-key="c:c2"]', 'c2', 'flash-open-pane-dark');
   const focused = await page.evaluate(() => document.querySelector('.pane[data-pane="p2"]').classList.contains('focused'));
   check('headFlashOpenPane', noneAtStart && open.rises === 3 && open.max > 0.95 && open.others === 0 && open.anim === 'ch-flash' && open.tinted && open.endOff

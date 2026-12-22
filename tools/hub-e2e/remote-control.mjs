@@ -473,6 +473,9 @@ try {
   const titleOf = async (page, id) => (await latestList(page))?.find((c) => c.id === id)?.title ?? null;
   const A = await openApp('A', layout([X], X));
   await waitLoaded(A, X, 10000);
+  // A 存版面是延遲的（同一個瀏覽器內容共用 localStorage）：等它存過（多了它自己的窗格寬度等欄位、不再是注入的那一份）才開 B，
+  // 不然 A 晚到的存檔會蓋掉剛注入給 B 的版面，B 看的是 X 不是 Y（2026-12-22，同第 15 節 C2 的那一次）
+  await waitFor(() => A.page.evaluate(([key, text]) => (localStorage.getItem(key) !== text ? true : null), [LAYOUT_KEY, JSON.stringify(layout([X], X))]).catch(() => null), 3000);
   const B = await openApp('B', layout([Y], Y));
   await waitLoaded(B, Y, 10000);
   const titles = { X: await titleOf(A, X), Y: await titleOf(A, Y), Z: await titleOf(A, Z) };
@@ -682,6 +685,8 @@ try {
   }
   downtime.to = Date.now();
   await sleep(1500);
+  // 重連之後只重送看得到的分頁（2026-12-22：每個分頁都 open 時百餘個分頁要 16 秒）；背景分頁切過去才 open。
+  // 草稿要重建：舊的草稿分頁先關掉，新草稿回來之前顯示旁邊那個分頁，所以那一個（最多一個）會送
   const reopenM = (await recs(M, mM)).filter((m) => m.type === 'conversation').map((m) => m.c);
   const reopenC = (await recs(C2, mC)).filter((m) => m.type === 'conversation').map((m) => m.c);
   const unknownC = await waitComposer(C2, conv.stream, (c) => c.settle === TEXT.unknown, 10000);
@@ -696,11 +701,13 @@ try {
   const noticeM = await M.page.evaluate(() => [...document.querySelectorAll('.live-notices > .live-notice')].map((n) => n.dataset.notice));
   const noticeC = await C2.page.evaluate(() => [...document.querySelectorAll('.live-notices > .live-notice')].map((n) => n.dataset.notice));
   const navs1 = { M: pageNavs.get('M') ?? 0, C2: pageNavs.get('C2') ?? 0 };
-  const tabsM = wsM0.panes.flatMap((p) => p.tabs).filter((id) => id !== draft13);
+  const visibleM = wsM0.panes.map((p) => p.active).filter((id) => id && id !== draft13);
+  const hiddenM = wsM0.panes.flatMap((p) => p.tabs).filter((id) => id !== draft13 && !visibleM.includes(id));
+  const openedHidden = hiddenM.filter((id) => reopenM.includes(id));
   step('重啟後：分頁重連並重新 open、等結果的指令變 unknown、同一個 build 沒有橫幅、草稿在同一窗格重開並還原字', !!nc13 && !!draft13 && !!dropped && settling?.settle !== TEXT.unknown
-    && back.M === true && back.C2 === true && tabsM.every((id) => reopenM.includes(id)) && reopenC.includes(conv.stream) && !!unknownC && !!recreated
+    && back.M === true && back.C2 === true && visibleM.every((id) => reopenM.includes(id)) && openedHidden.length <= 1 && reopenC.includes(conv.stream) && !!unknownC && !!recreated
     && !noticeM.includes('build') && !noticeC.includes('build') && navs1.M === navs0.M && navs1.C2 === navs0.C2,
-  `停機 ${downtime.to - downtime.from} ms；M ${back.M ? '收到新的 init' : '沒有重連'}、重新 open ${reopenM.length} 次（開著的 ${tabsM.length} 個對話${tabsM.every((id) => reopenM.includes(id)) ? '都有' : '沒有都'}）；`
+  `停機 ${downtime.to - downtime.from} ms；M ${back.M ? '收到新的 init' : '沒有重連'}、重新 open ${reopenM.length} 次（看得到的 ${visibleM.length} 個對話${visibleM.every((id) => reopenM.includes(id)) ? '都有' : '沒有都'}、背景的 ${hiddenM.length} 個送了 ${openedHidden.length} 個）；`
     + `C2 ${back.C2 ? '收到新的 init' : '沒有重連'}、重新 open ${reopenC.includes(conv.stream) ? '串流對話' : '沒有'}；結果被丟掉的 send ${dropped ? dropped.commandId : '—'} → 輸入區說明「${unknownC?.settle ?? '—'}」；`
     + `草稿 ${draft13 ?? '—'} ${recreated ? `在同一個位置換成 ${recreated.id}、字還原` : '沒有重開或字沒還原'}；換版橫幅 M ${noticeM.includes('build') ? '有' : '沒有'}、C2 ${noticeC.includes('build') ? '有' : '沒有'}；重新載入 M ${navs1.M - navs0.M} 次、C2 ${navs1.C2 - navs0.C2} 次`,
   { draft: draft13, recreated, reopen: { M: reopenM, C2: reopenC }, unknown: unknownC, notices: { M: noticeM, C2: noticeC }, navs: { before: navs0, after: navs1 }, downtime: { ...downtime } });

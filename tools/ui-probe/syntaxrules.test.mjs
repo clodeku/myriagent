@@ -181,6 +181,9 @@ test('指令的輸入拆成說明與指令：整份就是指令、說明＋空�
   assert.equal(S.commandParts('完全不同的內容', 'npm test'), null);
   assert.equal(S.commandParts('', 'npm test'), null);
   assert.equal(S.commandParts('npm test', ''), null);
+  const here = "@'\nimport json\nprint(1)\n'@ | python -X utf8 -";
+  assert.deepEqual(S.commandParts(here, 'python -X utf8 -：print(1)'), { note: null, command: here }, '多行字串的指令，標題是挑過的一句');
+  assert.deepEqual(S.commandParts("node -e '\nlet a = 1\n'", "node -e：let a = 1"), { note: null, command: "node -e '\nlet a = 1\n'" });
 });
 
 test('其他工具的 JSON 參數以 json 上色；讀檔的輸出依副檔名；其他照原文', () => {

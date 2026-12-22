@@ -179,6 +179,8 @@ internal sealed partial class BrowserGateway
         if (drafts is not null)
             SwapCreatedDrafts(drained, refresh);
         var round = ConversationGatewayRules.Fold(drained);
+        foreach (var change in drained)
+            store.MarkRowChanged(change.ConversationId);
         drained.Clear();
 
         if (refresh)
@@ -199,7 +201,7 @@ internal sealed partial class BrowserGateway
         else if (presence.Count > 0)
             store.MarkPresenceChanged();
         if (round.ListChanged)
-            store.MarkListStale();
+            store.MarkRowsStale();
 
         foreach (var work in round.Conversations)
         {

@@ -288,7 +288,7 @@ internal sealed partial class AgentHub
     /// 完成信號先到的為準：使用者項目建立（SendCoreAsync）→ done；RejectSend → conflict（sendRejected 已先轉出）；被 HoldRemoteSend 留下 → policy
     /// （帶文字的那則不留在這台，文字由伺服器還給瀏覽器；空送取出的那則放回佇列）；
     /// SendAsync 返回（排進佇列、CLI 更新中延後）→ 對話還在就 done、已被刪 conflict。空送而佇列是空的或正在執行 → conflict——
-    /// 除非輸入區有網頁上傳的附件（WP4.7：只附檔、不打字的訊息，同本機的空送帶附件；合併前審查 INT-1）或還有上傳在處理（SendAsync 回「附件還在處理中」）
+    /// 除非輸入區有網頁上傳的附件（WP4.7：只附檔、不打字的訊息，同本機的空送帶附件；合併前審查 INT-1）或還有上傳在處理（先等它處理完，<see cref="WaitRemoteUploadsAsync"/>；等不到才由 SendAsync 回「附件還在處理中」）
     /// </summary>
     /// <param name="displayText">語音訊息的顯示文字（AgentHub.Voice.cs）；null＝一般的 send</param>
     private async Task RemoteSendAsync(RemoteViewContext context, IAgentView view, ConversationState c, string text, string? displayText = null)
@@ -296,6 +296,8 @@ internal sealed partial class AgentHub
         var registered = false;
         try
         {
+            if (displayText == null && !await WaitRemoteUploadsAsync(context, view, c, text))
+                return;
             var uploaded = RemoteUploadedPending(c).Count > 0;
             if (text.Trim().Length == 0 && !uploaded && c.ImportingCount == 0 && (c.Running || c.Queue.Count == 0))
             {

@@ -21,7 +21,8 @@ internal readonly record struct ConversationRenderKey(string ConversationId, str
 /// <b>只給閘道迴圈用</b>（在 <c>runGate</c> 之下，D24）：快取都是一般的集合、不加鎖。讀取一律經 <see cref="ConversationReader"/>（短的唯讀交易），
 /// 渲染一律經 <see cref="HubItemRenderer"/>（每次 new 一個 ItemRenderer）。
 /// <list type="bullet">
-/// <item>清單：讀一次（<see cref="MarkListStale"/> 之後才重讀），每個 (時區, 當地日期) 組一次、各連線共用同一份字串；上線狀態或未讀改變只重組不重讀
+/// <item>清單：讀一次，之後只重讀有變更的對話（<see cref="MarkRowChanged"/>、<see cref="MarkRowsStale"/>；<see cref="ConversationListCache"/>），
+/// <see cref="MarkListStale"/> 之後才整份重讀；每個 (時區, 當地日期) 組一次、各連線共用同一份字串；上線狀態或未讀改變只重組不重讀
 /// （<c>unread</c> 取自伺服器的未讀集合，步 12A）。</item>
 /// <item>標頭：以對話快取讀到的列（含裝置名稱）；標頭類的變更、刪除、resync 時由閘道作廢。裝置的上線狀態與重建中在組 JSON 時才看（讀取時的投影）。</item>
 /// <item>項目：依 (對話, 項目, last_seq, 工作資料夾) 快取渲染結果，LRU、上限 <c>RenderCacheMaxBytes</c>（以 UTF-16 字數×2 估計）。</item>
@@ -41,6 +42,9 @@ internal sealed class ConversationViews(
     /// <summary>標頭快取最多幾個對話（超過就整個清掉；開著的對話通常遠少於此）</summary>
     public const int MaxCachedHeaders = 256;
 
+    /// <summary>只重讀有變更的對話最多這麼久，之後清單要重讀時整份讀一次（不經變更通知的寫入也會照到）</summary>
+    public static readonly TimeSpan FullListInterval = TimeSpan.FromMinutes(10);
+
     /// <summary>清單快取最多幾份（各連線的時區與日期組合；超過就整個清掉）</summary>
     public const int MaxCachedLists = 64;
 
@@ -48,8 +52,12 @@ internal sealed class ConversationViews(
     private readonly Dictionary<(int Tz, long Day), ConversationListView> lists = [];
     private readonly Dictionary<(string User, int Tz, long Day), (string Stamp, ConversationListView View)> collaboratorLists = [];
     private readonly RenderCache cache = new(Math.Max(0, options.Value.Conversations.RenderCacheMaxBytes));
+    private readonly ConversationListCache listCache = new(reader);
+    private readonly HashSet<string> changedRows = new(StringComparer.Ordinal);
     private ConversationListRead? list;
     private bool listStale = true;
+    private bool rowsStale;
+    private long listFullAtMs;
     private long listVersion;
     private long devicesVersion;
     private long unreadVersion;
@@ -63,6 +71,9 @@ internal sealed class ConversationViews(
     /// <summary>營運計數（送出佇列的溢出）</summary>
     public ConversationCounters Counters => counters;
 
+    /// <summary>清單整份重讀了幾次（測試用）</summary>
+    internal int ListFullReads => listCache.FullReads;
+
     /// <summary>渲染快取目前的估計位元組（測試用）</summary>
     internal long RenderCacheBytes => cache.Bytes;
 
@@ -73,8 +84,18 @@ internal sealed class ConversationViews(
 
     // ───── 作廢 ─────
 
-    /// <summary>清單的資料變了（meta、turn、刪除、清除、重建、整份重讀）：下次用到時重讀</summary>
+    /// <summary>清單要整份重讀（變更通知溢出、上一輪沒處理完、裝置目錄變了）：下次用到時重讀</summary>
     public void MarkListStale() => listStale = true;
+
+    /// <summary>這個對話有變更（任何種類：項目也會改 <c>last_seq</c>）：清單下次重讀時要重讀這一列</summary>
+    public void MarkRowChanged(string conversationId)
+    {
+        if (!listStale)
+            changedRows.Add(conversationId);
+    }
+
+    /// <summary>清單的欄位變了（meta、turn、刪除、清除、重建）：下次用到時重讀有變更的那幾列（<see cref="MarkRowChanged"/>）</summary>
+    public void MarkRowsStale() => rowsStale = true;
 
     /// <summary>有裝置上線或離線（D39）：清單的 <c>deviceOnline</c>／<c>running</c> 要重組（不必重讀）</summary>
     public void MarkPresenceChanged()
@@ -117,18 +138,30 @@ internal sealed class ConversationViews(
 
     // ───── 清單（D22） ─────
 
+    /// <summary>資料過時就重讀（一個唯讀交易）：平常只讀有變更的那幾列，要整份重讀的理由見 <see cref="MarkListStale"/> 與 <see cref="FullListInterval"/></summary>
+    private ConversationListRead FreshList(long nowMs)
+    {
+        if (list is not null && !listStale && !rowsStale)
+            return list;
+        var age = nowMs - listFullAtMs;
+        var full = list is null || listStale || age < 0 || age >= FullListInterval.TotalMilliseconds;
+        list = listCache.Read(full ? null : changedRows);
+        if (full)
+            listFullAtMs = nowMs;
+        changedRows.Clear();
+        listStale = false;
+        rowsStale = false;
+        listVersion++;
+        lists.Clear();
+        return list;
+    }
+
     /// <summary>
     /// 某個時區、這一刻的清單（同一個當地日期共用一份）；資料過時就先重讀（一個唯讀交易）。未讀的集合改了（<see cref="ConversationUnread.Version"/>）只重組、不重讀（步 12A）
     /// </summary>
     public ConversationListView ListFor(int tzOffsetMinutes, long nowMs)
     {
-        if (list is null || listStale)
-        {
-            list = reader.List();
-            listStale = false;
-            listVersion++;
-            lists.Clear();
-        }
+        var list = FreshList(nowMs);
         if (unread is not null && unread.Version != unreadVersion)
         {
             unreadVersion = unread.Version;
@@ -158,13 +191,7 @@ internal sealed class ConversationViews(
     /// </summary>
     public ConversationListView ListForCollaborator(string collaboratorId, IReadOnlySet<string> shared, long sharesVersion, int tzOffsetMinutes, long nowMs)
     {
-        if (list is null || listStale)
-        {
-            list = reader.List();
-            listStale = false;
-            listVersion++;
-            lists.Clear();
-        }
+        var list = FreshList(nowMs);
         var day = ConversationGatewayRules.LocalDay(nowMs, tzOffsetMinutes);
         var stamp = string.Create(CultureInfo.InvariantCulture, $"c.{collaboratorId}.{listVersion}.{devicesVersion}.{sharesVersion}.{tzOffsetMinutes}.{day}");
         if (collaboratorLists.TryGetValue((collaboratorId, tzOffsetMinutes, day), out var cached) && cached.Stamp == stamp)

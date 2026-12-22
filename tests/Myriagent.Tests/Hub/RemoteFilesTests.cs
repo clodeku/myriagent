@@ -885,9 +885,64 @@ public sealed class RemoteFilesTests
     }
 
     [Fact]
-    public async Task 遠端send遇到還在下載的上傳_附件還在處理中_conflict_上傳完之後再送就帶上()
+    public async Task 遠端send遇到還在下載的上傳_等它處理完再送_帶上附件()
+    {
+        // 網頁一收到 addUploaded 的 done 就能按送出：檔案還在下載時送的，等下載匯入完再送（2026-12-22 以前一律被拒）
+        using var rig = new Rig();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Transfer.Download = async (u, file, ct) =>
+        {
+            await gate.Task;
+            await File.WriteAllTextAsync(file, "內容", ct);
+        };
+        ShouldBeDone((await rig.RunAsync("addUploaded", UploadsArgs(Upload(1)))).Outcome);
+        var sent = rig.Session.Sent.Count;
+
+        var first = rig.RunAsync("send", new { text = "看這個檔" });
+        var second = rig.RunAsync("send", new { text = "還有一句" });
+        await Task.Delay(100);
+        first.IsCompleted.Should().BeFalse("等上傳處理完");
+        rig.Session.Sent.Count.Should().Be(sent);
+        gate.SetResult();
+
+        ShouldBeDone((await first).Outcome);
+        ShouldBeDone((await second).Outcome);
+        rig.Session.Sent.All[sent].Input.Text.Should().Be("看這個檔", "照按送出的順序");
+        rig.Session.Sent.All[sent].Input.Attachments.Select(a => a.FileName).Should().Equal("檔案1.txt");
+        rig.Composer().Attachments.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task 遠端send等的上傳下載失敗_不送_文字還給瀏覽器()
     {
         using var rig = new Rig();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Transfer.Download = async (_, _, _) =>
+        {
+            await gate.Task;
+            throw new IOException("連線中斷");
+        };
+        ShouldBeDone((await rig.RunAsync("addUploaded", UploadsArgs(Upload(1)))).Outcome);
+        var sent = rig.Session.Sent.Count;
+
+        var pending = rig.RunAsync("send", new { text = "看這個檔" });
+        gate.SetResult();
+        var (outcome, output) = await pending;
+
+        ShouldBeRejected(outcome, RemoteResultCodes.Conflict);
+        outcome.Message.Should().StartWith("附件沒有加進來，訊息沒有送出");
+        output.Should().Contain(m => m.Value<string>("type") == "sendRejected" && m.Value<string>("text") == "看這個檔");
+        rig.Session.Sent.Count.Should().Be(sent);
+
+        ShouldBeDone((await rig.RunAsync("send", new { text = "不附了" })).Outcome);
+        rig.Session.Sent.All[^1].Input.Text.Should().Be("不附了", "之前的失敗不影響之後的送出");
+    }
+
+    [Fact]
+    public async Task 遠端send等太久_附件還在處理中_conflict_上傳完之後再送就帶上()
+    {
+        using var rig = new Rig();
+        rig.H.Ui.Invoke(() => rig.H.Hub.RemoteUploadSendWait = TimeSpan.FromMilliseconds(50));
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Transfer.Download = async (u, file, ct) =>
         {
@@ -954,9 +1009,10 @@ public sealed class RemoteFilesTests
     }
 
     [Fact]
-    public async Task 遠端send只附檔不打字_上傳還在下載時回附件還在處理中()
+    public async Task 遠端send只附檔不打字_上傳太久沒下載完時回附件還在處理中()
     {
         using var rig = new Rig();
+        rig.H.Ui.Invoke(() => rig.H.Hub.RemoteUploadSendWait = TimeSpan.FromMilliseconds(50));
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Transfer.Download = async (u, file, ct) =>
         {

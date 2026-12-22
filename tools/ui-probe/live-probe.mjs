@@ -492,14 +492,15 @@ async function runRestoreLayout() {
   const layout = layoutOf([[[LF.CONV.running, LF.CONV.idle], LF.CONV.idle], [[LF.CONV.codex], LF.CONV.codex]]);
   const app = await openWithLayout('restore-layout', layout);
   const { hub } = app;
-  const loaded = await waitLoaded(app, [LF.CONV.running, LF.CONV.idle, LF.CONV.codex]);
+  // 藏在後面的 running 還原時不送 open，切過去才送（liverules.openPlan；hubOpenVisibleOnly）
+  const loaded = await waitLoaded(app, [LF.CONV.idle, LF.CONV.codex]);
   const ws = await wsState(app);
   const opens = openIds(hub);
   check('hubRestoreLayout', !!loaded && ws.chat && !ws.dashboard && ws.panes.length === 2
     && JSON.stringify(ws.panes[0].tabs) === JSON.stringify([LF.CONV.running, LF.CONV.idle]) && ws.panes[0].active === LF.CONV.idle
     && JSON.stringify(ws.panes[1].tabs) === JSON.stringify([LF.CONV.codex]) && ws.panes[1].active === LF.CONV.codex
-    && opens.length === 3 && [LF.CONV.running, LF.CONV.idle, LF.CONV.codex].every((id) => countIn(opens, id) === 1)
-    && loaded[LF.CONV.idle].shown && loaded[LF.CONV.codex].shown && !loaded[LF.CONV.running].shown
+    && opens.length === 2 && [LF.CONV.idle, LF.CONV.codex].every((id) => countIn(opens, id) === 1)
+    && loaded[LF.CONV.idle].shown && loaded[LF.CONV.codex].shown
     && loaded[LF.CONV.idle].items === LF.liveItems(NOW).length && hub.cmds('newConversation').length === 0,
   { panes: ws.panes, chat: ws.chat, opens, shown: loaded && Object.fromEntries(Object.entries(loaded).map(([k, v]) => [k.slice(0, 8), v.shown])), newConversation: hub.cmds('newConversation').length });
   // ClientState 的 openConversationIds：各窗格作用中、看得到的分頁
@@ -663,6 +664,123 @@ async function runStaleView() {
   const st = await convState(app, b);
   check('hubStaleViewReopen', !!reopenedAll && !!retried && countIn(openIds(hub, n1), a) === 1 && !!reopenReport && !!st && st.loaded,
     { opens: openIds(hub, n1), report: reopenReport || null, loaded: st && st.loaded });
+  await HP.closePage(app);
+}
+
+/**
+ * 只載入看得到的分頁（liverules.openPlan；2026-12-22 記錄裡手機的分頁停在舊畫面、載入不完：以前每次重新連線都對每個分頁重送 open，
+ * 伺服器照順序回，排在後面的一直輪不到）：背景分頁切過去才送 open；重新連線之後載入過的背景分頁也是，分頁列這時照清單、
+ * 清單變了不算「一直沒有收到更新」，切過去才重新載入；關掉作用中的分頁、接著顯示的那個也會送；背景分頁的對話在別處刪除了就關掉
+ */
+async function runVisibleOnly() {
+  const a = LF.CONV.idle;
+  const b = LF.CONV.codex;
+  const c = LF.CONV.running;
+  const d = LF.CONV.view;
+  const gone = new Set();
+  let list = LF.liveList(NOW);
+  const app = await openWithLayout('visible-only', layoutOf([[[a, b, c, d], a]]), { serve: { closed: gone } });
+  const { hub, page } = app;
+  await waitLoaded(app, [a]);
+  await sleep(400);
+  const first = openIds(hub);
+  const click = (id) => page.click('.tab[data-key="' + id + '"]');
+  const close = (id) => page.evaluate((x) => document.querySelector('.tab[data-key="' + x + '"] .tab-x').click(), id); // 關閉鈕要滑過才顯示
+  await click(b);
+  const loadedB = await waitLoaded(app, [b]);
+  await click(a);
+  await sleep(200);
+  check('hubOpenVisibleOnly', JSON.stringify(first) === JSON.stringify([a]) && !!loadedB && JSON.stringify(openIds(hub)) === JSON.stringify([a, b]), { first, opens: openIds(hub) });
+
+  // 重新連線：b 載入過、現在在背景——不送 open；清單說它執行中、改了名稱，分頁照清單
+  const n1 = hub.cmds('open').length;
+  hub.push(LF.liveBrowserInit(NOW, { mode: 'main', conversations: list }));
+  await until(() => (countIn(openIds(hub, n1), a) === 1 ? true : null), 4000);
+  await sleep(400);
+  const onReinit = openIds(hub, n1);
+  list = list.map((x) => (x.id === b ? Object.assign({}, x, { title: '重連之後改的名稱', running: true, updatedAt: NOW + 5000 }) : x));
+  hub.push({ type: 'conversations', items: list });
+  const tab = await until(() => page.evaluate((id) => {
+    const t = document.querySelector('.tab[data-key="' + id + '"]');
+    return t && t.querySelector('.tab-title').textContent === '重連之後改的名稱' ? { state: t.dataset.st || '' } : null;
+  }, b), 3000);
+  const reports = () => hub.cmds('clientError').map((x) => x.cmd).filter((r) => String(r.message).includes('已載入的對話一直沒有收到更新'));
+  await sleep(21000); // 過了 STALE_VIEW_MS：延後的分頁不算在等
+  const n2 = hub.cmds('open').length;
+  await click(b);
+  await until(() => (countIn(openIds(hub, n2), b) >= 1 ? true : null), 3000);
+  await sleep(1500);
+  check('hubReconnectVisibleOnly', JSON.stringify(onReinit) === JSON.stringify([a]) && !!tab && tab.state === 'run' && JSON.stringify(openIds(hub, n2)) === JSON.stringify([b]) && reports().length === 0,
+    { onReinit, tab, afterSwitch: openIds(hub, n2), reports: reports().map((r) => r.message) });
+
+  // 關掉作用中的分頁：接著顯示的（a 用過、c 沒開過）還沒 open 的現在送
+  hub.push(LF.liveBrowserInit(NOW, { mode: 'main', conversations: list }));
+  await sleep(500);
+  const n3 = hub.cmds('open').length;
+  await close(b);
+  await sleep(300);
+  const next1 = openIds(hub, n3);
+  await close(a);
+  await waitLoaded(app, [c]);
+  const next2 = openIds(hub, n3);
+  check('hubCloseTabOpensNext', JSON.stringify(next1) === JSON.stringify([a]) && JSON.stringify(next2) === JSON.stringify([a, c]), { next1, next2 });
+
+  // 背景分頁（d 沒 open 過）的對話在別處刪除：清單拿掉它，送 open 得到 conversationClosed、分頁關掉
+  const before = (await wsState(app)).panes[0].tabs;
+  gone.add(d);
+  list = list.filter((x) => x.id !== d);
+  hub.push({ type: 'conversations', items: list });
+  const closed = await until(async () => { const t = (await wsState(app)).panes[0].tabs; return t.includes(d) ? null : t; }, 4000);
+  check('hubDeferredTabDeleted', before.includes(d) && !!closed && JSON.stringify(closed) === JSON.stringify([c]), { before, closed });
+  await HP.closePage(app);
+}
+
+/**
+ * 臨時對話的面板在重新連線、伺服器重開之後（2026-12-22：以前 reopenAll 只看窗格，面板上的對話之後就停住）：
+ * 草稿不在了（伺服器重開過）就換一個新的、輸入框的字放回去；斷線時要的草稿沒回來就重新要；開著的正式對話重送 open；resync 也重開
+ */
+async function runQuickChatReconnect() {
+  const gone = new Set();
+  const Q = LF.convId(43);
+  const app = await openWithLayout('quick-chat-reconnect', layoutOf([[[LF.CONV.idle], LF.CONV.idle]]), { serve: { closed: gone, header: (id) => (id === Q ? { ephemeral: true } : {}) } });
+  const { page, hub } = app;
+  await waitLoaded(app, [LF.CONV.idle]);
+  let nDraft = 30;
+  let lost = true;
+  hub.onCmd('quickChat', (cmd) => (lost ? { push: [] } : { push: [LF.draftMessage(NOW, LF.draftId(nDraft++), { paneId: cmd.paneId, header: { ephemeral: true, title: '臨時對話' } })] }));
+  hub.onCmd('quickChatHistory', () => ({ push: [{ type: 'quickChatHistory', keep: 10, items: [] }] }));
+  const quickIs = (id) => until(() => page.evaluate((want) => { const c = document.querySelector('.qc .conv[data-conv="' + want + '"]'); return c && !c.classList.contains('loading') ? true : null; }, id), 4000);
+  const reinit = () => hub.push(LF.liveBrowserInit(NOW, { mode: 'main' }));
+  await page.click('#btnQuickChat');
+  await sleep(400);
+  lost = false; // 第一次要的草稿沒回來就斷線了
+  reinit();
+  const asked = await quickIs(LF.draftId(30));
+  check('hubQuickChatReconnectAsksAgain', !!asked && hub.cmds('quickChat').length === 2, { asked, quickChats: hub.cmds('quickChat').length });
+
+  // 伺服器重開過：草稿不在了
+  await page.evaluate(() => { const ta = document.querySelector('.qc textarea.cinput'); ta.value = '還沒問完的問題'; ta.dispatchEvent(new Event('input', { bubbles: true })); });
+  gone.add(LF.draftId(30));
+  reinit();
+  const redraft = await quickIs(LF.draftId(31));
+  await sleep(300);
+  const text = await page.evaluate(() => document.querySelector('.qc textarea.cinput').value);
+  check('hubQuickChatDraftRecreated', !!redraft && text === '還沒問完的問題' && hub.cmds('quickChat').length === 3, { redraft, text, quickChats: hub.cmds('quickChat').length });
+
+  // 換成正式對話之後重新連線、伺服器要它重開（resync）：都重送 open，面板的內容重新載入
+  hub.push({ type: 'conversationClosed', conversationId: LF.draftId(31), replacedBy: Q });
+  const swapped = await quickIs(Q);
+  const n0 = hub.cmds('open').length;
+  reinit();
+  await sleep(600);
+  const onReinit = openIds(hub, n0);
+  hub.push({ type: 'resync', conversationId: Q });
+  await sleep(600);
+  const onResync = openIds(hub, n0);
+  const inPane = await page.evaluate((id) => !!document.querySelector('#workspace .conv[data-conv="' + id + '"]'), Q);
+  check('hubQuickChatReopens', !!swapped && countIn(onReinit, Q) === 1 && countIn(onReinit, LF.CONV.idle) === 1 && countIn(onResync, Q) === 2 && !inPane && !!(await quickIs(Q)),
+    { swapped, onReinit, onResync, inPane });
+  for (const name of ['quickChat', 'quickChatHistory']) hub.onCmd(name, null);
   await HP.closePage(app);
 }
 
@@ -6257,7 +6375,10 @@ async function runReviewUnsolicitedAfterClose() {
   // 伺服器主動重送的整份 conversation（F1 流量控制、通知溢出的重讀；沒有 reload、沒有 paneId）：剛關掉的分頁不重開，開著的照樣重建（LIVE-3）
   const app = await openWithLayout('review-unsolicited-after-close', layoutOf([[[LF.CONV.idle, LF.CONV.codex], LF.CONV.idle]]));
   const { hub, page } = app;
+  // 藏在後面的分頁切過去才 open：先看過 codex 再切回來（沒 open 過的關掉不送 close）
+  await page.click('.tab[data-key="' + LF.CONV.codex + '"]');
   await waitLoaded(app, [LF.CONV.idle, LF.CONV.codex]);
+  await page.click('.tab[data-key="' + LF.CONV.idle + '"]');
   await markConv(app, [LF.CONV.idle]);
   await page.hover('.tab[data-key="' + LF.CONV.codex + '"]');
   await page.click('.tab[data-key="' + LF.CONV.codex + '"] .tab-x');
@@ -7043,6 +7164,8 @@ const SCENARIOS = [
   { checks: ['hubLoadRetry', 'hubLoadRetryStartupPatient'], run: runLoadRetry },
   { checks: ['hubHeaderListsRecover'], run: runHeaderListsRecover },
   { checks: ['hubStaleViewRow', 'hubStaleViewReopen'], run: runStaleView },
+  { checks: ['hubOpenVisibleOnly', 'hubReconnectVisibleOnly', 'hubCloseTabOpensNext', 'hubDeferredTabDeleted'], run: runVisibleOnly },
+  { checks: ['hubQuickChatReconnectAsksAgain', 'hubQuickChatDraftRecreated', 'hubQuickChatReopens'], run: runQuickChatReconnect },
   { checks: ['hubHeaderSlimBatchKeepsLists'], run: runHeaderSlimBatch },
   { checks: ['hubRestoreKeepsUnlistedConversation'], run: runRestoreUnlisted },
   { checks: ['hubProviderAccountCards', 'hubProviderConversations', 'hubProviderMatrixRows', 'hubProvidersNoHScroll'], run: runProviderCards },

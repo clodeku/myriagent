@@ -1299,7 +1299,7 @@ internal sealed partial class CodexAgentSession : IAgentSession
                     : CodexAppServerRules.DescribeCommand(p);
                 var detail = JoinLines(p.Value<string>("reason"), command, p.Value<string>("cwd") is { } cwd ? $"工作資料夾：{cwd}" : null,
                     p["additionalPermissions"] is JObject extra ? $"額外權限：{extra.ToString(Newtonsoft.Json.Formatting.Indented)}" : null);
-                RaiseApproval(new AgentApprovalEvent(request.Key, Label("執行指令"), "bash", ClaudeStreamRules.FirstLine(command), detail, p.Value<string>("itemId"),
+                RaiseApproval(new AgentApprovalEvent(request.Key, Label("執行指令"), "bash", CodexAppServerRules.CommandTitle(command), detail, p.Value<string>("itemId"),
                     CanAllowForSession: true, AllowSessionLabel: "本對話同樣的指令都允許"));
                 return;
             }

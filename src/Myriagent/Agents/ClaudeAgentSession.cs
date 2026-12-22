@@ -611,7 +611,7 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
 
             // 只有程序已經啟動、寫入才失敗時才是「程序已結束」；啟動前的錯誤（例如工作資料夾不存在）原樣往上丟，訊息才看得出原因
             if (ex is IOException && current != null)
-                throw new InvalidOperationException($"Claude 程序已結束：{ClaudeStreamRules.StderrForDisplay(current.GetStderrTail(400))}", ex);
+                throw new InvalidOperationException($"Claude 程序已結束：{ClaudeStreamRules.StderrForDisplay(current, 400)}", ex);
             throw;
         }
         finally
@@ -2214,7 +2214,7 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
     /// </summary>
     private async Task RecoverFromMissingSessionAsync(AgentProcess failed, AgentTurnInput input, AgentSessionSettings settings, string? error)
     {
-        var tail = ClaudeStreamRules.StderrForDisplay(failed.GetStderrTail(600));
+        var tail = ClaudeStreamRules.StderrForDisplay(failed, 600);
         _ = failed.CloseAsync(TimeSpan.FromSeconds(3)).ContinueWith(_ => failed.Dispose(), TaskScheduler.Default);
         bool hasRecap = !string.IsNullOrWhiteSpace(settings.HistoryRecap);
         Raise(new AgentNoticeEvent(
@@ -2325,7 +2325,7 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
         if (wasRunning)
         {
             // 給人看的那一句不接 CLI 每次啟動都印的警告（和程序為什麼結束無關）；事件帶的尾段照原樣
-            var shown = ClaudeStreamRules.StderrForDisplay(tail);
+            var shown = ClaudeStreamRules.StderrForDisplay(source, 1500);
             Raise(wasInterrupted
                 ? new AgentTurnCompletedEvent(AgentTurnOutcome.Interrupted, null, null)
                 : new AgentTurnCompletedEvent(AgentTurnOutcome.Failed, $"Claude 程序意外結束（結束碼 {exitCode?.ToString() ?? "不明"}）{(shown.Length == 0 ? string.Empty : "：" + shown)}", null) { ProcessExited = true });
@@ -3267,7 +3267,7 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
                 if (watch.Failure != null)
                     return new AutoTurnDecision(AutoTurnDecisionKind.Failed, watch.Failure);
                 if (watch.Exited)
-                    return new AutoTurnDecision(AutoTurnDecisionKind.Failed, $"新版 Claude 程序啟動後就結束了：{FirstNonEmpty(ClaudeStreamRules.StderrForDisplay(started.GetStderrTail(600)))}");
+                    return new AutoTurnDecision(AutoTurnDecisionKind.Failed, $"新版 Claude 程序啟動後就結束了：{FirstNonEmpty(ClaudeStreamRules.StderrForDisplay(started, 600))}");
                 if (!ReferenceEquals(process, started))
                     return new AutoTurnDecision(AutoTurnDecisionKind.Stopped);
                 if (watch.InitResponseAt != 0 && Stopwatch.GetElapsedTime(watch.InitResponseAt) >= AutoTurnGrace)

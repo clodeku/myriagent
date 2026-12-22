@@ -6,7 +6,7 @@ import { post, state, accountOf, summaryOf, emit, on as onEvent, isHub, isCollab
 import { spinner } from './ui.js';
 import { ConvView } from './conversation.js';
 import { moveInputHistory } from './composer.js';
-import { keepOnRestore, awaitsList, isDraftId, draftCarryOver, layoutDeviceFields, backgroundWaiting, openOrder } from './liverules.js';
+import { keepOnRestore, awaitsList, isDraftId, draftCarryOver, layoutDeviceFields, backgroundWaiting, openPlan } from './liverules.js';
 import * as live from './liveview.js';
 import { isFlashing, stopFlash } from './attnflash.js';
 import { markRead } from './readmark.js';
@@ -45,8 +45,9 @@ const staleReplies = new Map();  // conversationId → 要丟掉的回覆數
 // 〔遠端〕瀏覽器版：reopenAll 重送 open、還沒收到回覆的草稿（伺服器重開過就沒有這份草稿，回 conversationClosed）；已經重建過一次的草稿
 const reopenedDrafts = new Set();
 const recreatedDrafts = new Set();
-// 桌面還原版面時沒有送 open 的背景分頁：切過去（activateTab）才送。宿主收到 open 要在 UI 執行緒讀完整個 items.json、渲染最後一頁，
-// 以前還原時每個分頁都送（28 個分頁、合計約 20 MB 的紀錄，開窗後卡一兩秒），之後在背景串流的分頁也照樣每 50 ms 收到更新
+// 還沒送 open 的背景分頁（liverules.openPlan）：切過去（openDeferred）才送。宿主收到 open 要讀整個對話、渲染最後一頁，
+// 以前還原時每個分頁都送（28 個分頁、合計約 20 MB 的紀錄，開窗後卡一兩秒），之後在背景串流的分頁也照樣每 50 ms 收到更新。
+// 〔遠端〕瀏覽器版重新連線之後也是（reopenAll）：這時裡面有載入過的分頁，畫面是斷線之前的，它的狀態一律看清單那一列（updateTab）
 const deferredOpen = new Set();
 // 〔同步〕桌面還原版面時還不在清單裡、留著等清單的分頁（其他電腦的對話；liverules.awaitsList）：不送 open，清單到了由 settleAwaiting 接上或關掉
 const awaitingList = new Set();
@@ -70,6 +71,25 @@ function bump(map, id, delta) {
 function postOpen(id) {
   bump(awaitingReply, id, 1);
   post({ cmd: 'open', conversationId: id });
+}
+
+/** 這個分頁還沒送 open（切過去才送）：宿主不會送它的更新 */
+export function isDeferred(id) {
+  return deferredOpen.has(id);
+}
+
+/**
+ * 切到了還沒送 open 的分頁：現在送。〔遠端〕載入過的（重新連線之後延後的）從現在開始等 conversation 回來（liverules.staleViewStep）：
+ * 延後的期間沒有在等任何東西
+ */
+function openDeferred(id) {
+  if (!deferredOpen.delete(id)) return;
+  postOpen(id);
+  const cv = convs.get(id);
+  if (isHub && cv && cv.loaded) {
+    cv.resetStaleWatch();
+    cv.expectHostMessage(Date.now(), 'reopen');
+  }
 }
 
 export function initWorkspace(container) {
@@ -397,7 +417,7 @@ export function closePane(id) {
   unzoomPane();
   const p = paneById(id);
   if (!p || panes.length < 2) return;
-  for (const cid of p.tabs.slice()) closeTab(cid);
+  for (const cid of p.tabs.slice()) closeTab(cid, { openNext: false });
   if (paneById(id)) removePane(id);
 }
 
@@ -407,7 +427,7 @@ function removePane(id) {
   const i = panes.findIndex((p) => p.id === id);
   if (i < 0 || panes.length < 2) return;
   const [p] = panes.splice(i, 1);
-  for (const cid of p.tabs) { const cv = convs.get(cid); if (cv) cv.destroy(); convs.delete(cid); }
+  for (const cid of p.tabs) { const cv = convs.get(cid); if (cv) cv.destroy(); convs.delete(cid); deferredOpen.delete(cid); awaitingList.delete(cid); }
   p.el.remove();
   if (focusedId === id) focusedId = (panes[Math.max(0, i - 1)] || panes[0]).id;
   renderPanes();
@@ -524,7 +544,9 @@ function createTab(id) {
 function updateTab(el, id, p) {
   const cv = convs.get(id);
   const sum = summaryOf(id);
-  const hd = cv && cv.header;
+  // 〔遠端〕重新連線之後還沒重新 open 的分頁：標頭與等你回應的卡片是斷線之前的，照清單那一列
+  const old = !!sum && deferredOpen.has(id);
+  const hd = !old && cv && cv.header;
   const title = hd ? (hd.isDraft ? '新對話' : (hd.title || '未命名對話')) : ((sum && sum.title) || '載入中…');
   const accId = (hd && hd.accountId) || (sum && sum.accountId);
   const acc = accountOf(accId);
@@ -539,7 +561,7 @@ function updateTab(el, id, p) {
   // 〔同步〕桌面上其他電腦的副本（D22）：header.running 是這台的（副本沒有程序，一律 false），擁有者那邊的在 header.replica（合併前審查 LIVE-7）
   const replica = hd && hd.replica && typeof hd.replica === 'object' ? hd.replica : null;
   const running = hd ? !!(replica ? replica.running : hd.running) : !!(sum && sum.running);
-  const waiting = !!(sum && sum.waiting) || !!(cv && cv.hasWaiting()) || !!(replica && replica.waiting);
+  const waiting = !!(sum && sum.waiting) || !!(!old && cv && cv.hasWaiting()) || !!(replica && replica.waiting);
   const unread = !!(sum && sum.unread) && !(active && state.view === 'chat');
   // 代理這一輪結束了、背景工作還在跑：還算在進行，用虛線圈（和執行中的實心轉圈分得出來）
   const bgWait = !running && backgroundWaiting(hd || sum);
@@ -604,12 +626,13 @@ function nextAfterClose(p, closedIndex) {
 }
 
 /**
- * 作用中的分頁離開之後（關掉、拖到別的窗格），窗格換成顯示的那個分頁：還原版面時沒送過 open 的背景分頁（deferredOpen）先送，
- * 否則它一直停在「載入對話中…」，要等載入看門狗 6 秒後補送（2026-11-10 實機的記錄：換版重開後關掉作用中的分頁）
+ * 作用中的分頁離開之後（關掉、拖到別的窗格），窗格換成顯示的那個分頁：還沒送過 open 的背景分頁（deferredOpen）先送，
+ * 否則它一直停在「載入對話中…」，要等載入看門狗 6 秒後補送（換版重開後關掉作用中的分頁就會遇到）。
+ * openNext 是 false：呼叫端馬上要換成別的，不送
  */
-function showActive(p) {
+function showActive(p, openNext = true) {
   touchMru(p, p.active);
-  if (deferredOpen.delete(p.active)) postOpen(p.active);
+  if (openNext) openDeferred(p.active);
   const next = convs.get(p.active);
   if (next && state.view === 'chat') next.show();
 }
@@ -619,7 +642,7 @@ export function activateTab(paneId, id, focusInput) {
   if (!p || !p.tabs.includes(id)) return;
   p.active = id;
   touchMru(p, id);
-  if (deferredOpen.delete(id)) postOpen(id);
+  openDeferred(id);
   for (const cid of p.tabs) {
     const cv = convs.get(cid);
     if (!cv) continue;
@@ -750,7 +773,7 @@ export function closeTab(id, opts = {}) {
   p.mru = p.mru.filter((x) => x !== id);
   if (p.active === id) {
     p.active = nextAfterClose(p, i);
-    if (p.active) showActive(p);
+    if (p.active) showActive(p, opts.openNext !== false);
   }
   if (!p.tabs.length && panes.length > 1 && state.mode !== 'popout' && !opts.keepPane) { removePane(p.id); return; }
   renderTabs(p);
@@ -1135,7 +1158,7 @@ function replaceDraft(id, newId) {
   const text = old ? old.composer.ta.value : '';
   const wasActive = p.active === id;
   const cv = addTab(p, newId, p.tabs.indexOf(id));
-  closeTab(id, { notify: false, keepPane: true });
+  closeTab(id, { notify: false, keepPane: true, openNext: false });
   postOpen(newId);
   if (wasActive) activateTab(p.id, newId, true);
   else renderTabs(p);
@@ -1173,9 +1196,9 @@ export function focusConversation(id) {
   else openConversation(id);
 }
 
-/** 〔遠端〕resync（WP4.6 D21）：這個對話開著（有分頁）時重送一次 open，之後的 conversation 整份重建；沒開著回 false */
+/** 〔遠端〕resync（WP4.6 D21）：這個對話開著（有分頁，或嵌在面板裡）時重送一次 open，之後的 conversation 整份重建；沒開著回 false */
 export function reopen(id) {
-  if (!paneOf(id)) return false;
+  if (!paneOf(id) && !dockOf(id)) return false;
   if (deferredOpen.has(id)) return true; // 還沒載入的背景分頁：切過去時才 open
   postOpen(id);
   return true;
@@ -1224,13 +1247,15 @@ export function restore(layout, restoredDrafts, opts = {}) {
   }
   renderPanes();
   // 還原的草稿由宿主自己送 conversation：不送 open，只記著在等回覆（回覆到達前就關掉分頁時，晚到的回覆照常丟掉）。
-  // 桌面只 open 各窗格作用中的分頁，其他的切過去才 open（deferredOpen）；瀏覽器版照舊全部 open（伺服器以 open 追蹤這條連線開著的對話），
-  // 看得到的先送（liverules.openOrder：伺服器照順序回）
-  const activeIds = new Set(panes.map((p) => p.active));
-  for (const id of openOrder(panes, focusedId)) {
+  // 只 open 看得到的，其他的切過去才 open（liverules.openPlan；瀏覽器版的草稿與不在清單裡的也現在就送）
+  const plan = openPlan(panes, focusedId, { hub: isHub, inList: (id) => state.convMap.has(id) });
+  for (const id of plan.wait) {
     if (restoring.has(id)) bump(awaitingReply, id, 1);
-    else if (awaitingList.has(id)) continue; // 等清單：到了由 settleAwaiting 決定送 open 或等切過去
-    else if (!isHub && !activeIds.has(id)) deferredOpen.add(id);
+    else if (!awaitingList.has(id)) deferredOpen.add(id); // 等清單的：到了由 settleAwaiting 決定送 open 或等切過去
+  }
+  for (const id of plan.open) {
+    if (restoring.has(id)) bump(awaitingReply, id, 1);
+    else if (awaitingList.has(id)) continue;
     else {
       // 〔遠端〕存下的版面裡的草稿：伺服器重開過（換版後網頁自動重新載入）就不在了，輸入框有字時照 recreateDraft 重開
       if (isHub && isDraftId(id)) reopenedDrafts.add(id);
@@ -1249,18 +1274,38 @@ export function restore(layout, restoredDrafts, opts = {}) {
 
 /**
  * 〔遠端〕瀏覽器版之後的 init（重連、伺服器 resync；伺服器清掉了這條連線開著的對話，WP4.6 D9）：不重建窗格，
- * 每個分頁（含草稿）重送 open，再重送一次 visible（內容相同也送：新的連線還不知道這條連線看得到哪些）
+ * 看得到的分頁、草稿與嵌在面板裡的對話（臨時對話）重送 open，其他分頁等切過去才送（liverules.openPlan；手機每次回到前景都重新連線），
+ * 再重送一次 visible（內容相同也送：新的連線還不知道這條連線看得到哪些）
  */
 export function reopenAll() {
-  // 看得到的先送（liverules.openOrder）
-  const ids = openOrder(panes, focusedId);
+  // 上一條連線還沒回的不會再回來了：等回覆的次數重新算（留著的話之後關掉分頁會多記要丟掉的回覆）
+  awaitingReply.clear();
+  staleReplies.clear();
+  const plan = openPlan(panes, focusedId, { hub: true, inList: (id) => state.convMap.has(id) });
+  deferredOpen.clear();
+  for (const id of plan.wait) deferredOpen.add(id);
+  const ids = plan.open;
+  for (const d of docks.values()) {
+    if (d.id) ids.push(d.id);
+    else if (d.open && d.expect) post({ cmd: 'open', conversationId: d.expect }); // 還在等它載入（swapDock、expectDock）
+  }
   for (const id of ids) {
     if (isDraftId(id)) reopenedDrafts.add(id);
     postOpen(id);
   }
   lastVisible = null;
   reportVisible(false);
-  return ids; // 送了 open 的分頁（app.js：已經載入的要等 conversation 回來）
+  refreshTabs(); // 延後的分頁改照清單那一列
+  return ids; // 送了 open 的（app.js：已經載入的要等 conversation 回來）
+}
+
+/**
+ * 〔遠端〕清單更新之後：還沒 open 的分頁那個對話從清單拿掉了（在別處刪除；伺服器只通知開著它的連線）就送 open，
+ * 伺服器回 conversationClosed、分頁照常關掉
+ */
+export function settleDeferred(prevRows) {
+  if (!isHub || !prevRows) return;
+  for (const id of [...deferredOpen]) if (prevRows.has(id) && !state.convMap.has(id)) openDeferred(id);
 }
 
 /**
@@ -1359,7 +1404,7 @@ function awaitsListNow(id) {
 
 /**
  * 註冊一個面板：記號（quickChat 的 paneId）、放 ConvView 的元素、嵌著的對話換了時的回呼 onChange(id, reason)：
- * 'mounted'（嵌進來了）、'released'（放開了：關掉面板、宿主關掉或刪除、換成別的）、'moved'（搬進窗格了：id 是 null）、
+ * 'mounted'（嵌進來了）、'released'（放開了：關掉面板、宿主關掉或刪除）、'replaced'（放開了，馬上嵌另一個進來）、'moved'（搬進窗格了：id 是 null）、
  * 'failed'（expectDock 等的對話已經不在了：id 是 null）
  */
 export function registerDock(token, el, onChange) {
@@ -1401,7 +1446,7 @@ function mountDock(token, msg) {
   // 面板正在等使用者指定的另一個對話（expectDock：剛點了歷史裡的一則）：這一個是更早要的回覆，不嵌、告訴宿主不看了（草稿就此丟掉）。
   // 只擋 expectDock 的等待（wanted）：swapDock 等的是草稿換成的正式對話，那段期間照舊收別的
   if (d.wanted && d.expect && d.expect !== id) { if (!p && !convs.has(id)) post({ cmd: 'close', conversationId: id }); return; }
-  if (d.id && d.id !== id) releaseDock(token, true);
+  if (d.id && d.id !== id) releaseDock(token, true, 'replaced');
   d.expect = null;
   d.wanted = false;
   if (p) detachTab(p, id);
@@ -1475,19 +1520,23 @@ function failDock(id) {
   return false;
 }
 
-/** 放開面板嵌著的對話：銷毀 ConvView；notify＝告訴宿主不看了（close：沒送出過的草稿就此丟掉） */
-export function releaseDock(token, notify = true) {
+/**
+ * 放開面板嵌著的對話：銷毀 ConvView；notify＝告訴宿主不看了（close：沒送出過的草稿就此丟掉）。
+ * onChange 的第三個參數是放開的那一個（{ id, text }：輸入框還沒送出的字）；reason 'replaced'＝馬上要嵌另一個進來
+ */
+export function releaseDock(token, notify = true, reason = 'released') {
   const d = docks.get(token);
   if (d && !d.id && d.expect) { d.expect = null; d.wanted = false; d.el.replaceChildren(); return; }
   if (!d || !d.id) return;
   const id = d.id;
   d.id = null;
   const cv = convs.get(id);
+  const text = cv ? cv.composer.ta.value : '';
   if (cv) { cv.destroy(); convs.delete(id); }
   d.el.replaceChildren();
   if (notify) post({ cmd: 'close', conversationId: id });
   reportVisible(false);
-  if (d.onChange) d.onChange(null, 'released');
+  if (d.onChange) d.onChange(null, reason, { id, text });
 }
 
 /** 嵌著的對話要搬進窗格（addTab）：面板只是放開它，ConvView 留著給窗格用 */
@@ -1507,7 +1556,7 @@ function detachTab(p, id) {
   p.mru = p.mru.filter((x) => x !== id);
   if (p.active === id) {
     p.active = nextAfterClose(p, i);
-    if (p.active) { touchMru(p, p.active); const next = convs.get(p.active); if (next && state.view === 'chat') next.show(); }
+    if (p.active) showActive(p);
   }
   if (!p.tabs.length && panes.length > 1 && state.mode !== 'popout') { removePane(p.id); return; }
   renderTabs(p);

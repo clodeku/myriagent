@@ -37,6 +37,18 @@ internal static class OriginRules
             return "api-origin";
         return csrfHeader == "1" ? null : "api-csrf-header";
     }
+
+    /// <summary>
+    /// 被拒的請求的標頭寫進記錄：看得出是自家網頁、別的網站還是掃描程式送的（只記路徑時查不出是誰）。
+    /// 內容是對方給的：控制字元換成空白、最多 160 字
+    /// </summary>
+    public static string ForLog(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "（無）";
+        var text = new string(value.Take(160).Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c).ToArray());
+        return value.Length > 160 ? text + "…" : text;
+    }
 }
 
 /// <summary>標記不使用 cookie、不需要 CSRF 標頭的端點（例如桌面 app 以 Authorization 標頭呼叫的端點）</summary>
@@ -62,7 +74,9 @@ internal sealed class OriginGuardMiddleware(RequestDelegate next, string publicO
         var reason = OriginRules.Check(request.Path.Value ?? "/", request.Method, origin, request.Headers[OriginRules.CsrfHeader].ToString(), exempt, publicOrigin);
         if (reason is null)
             return next(context);
-        log.LogWarning("拒絕跨站請求：{Reason} {Method} {Path}", reason, request.Method, request.Path.Value);
+        log.LogWarning("拒絕跨站請求：{Reason} {Method} {Path}（{Protocol}，來源 {Origin}，Sec-Fetch {FetchSite}／{FetchMode}，Upgrade {Upgrade}，{UserAgent}）",
+            reason, request.Method, request.Path.Value, request.Protocol, OriginRules.ForLog(origin), OriginRules.ForLog(request.Headers["Sec-Fetch-Site"]),
+            OriginRules.ForLog(request.Headers["Sec-Fetch-Mode"]), OriginRules.ForLog(request.Headers.Upgrade), OriginRules.ForLog(request.Headers.UserAgent));
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         return context.Response.WriteAsJsonAsync(new { error = "forbidden_origin" });
     }

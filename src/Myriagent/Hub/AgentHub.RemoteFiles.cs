@@ -16,7 +16,7 @@ namespace Myriagent.Hub;
 //   結果回 UI 執行緒以 context.Complete(輸出) 送出。範圍外（D33：工作資料夾子樹與 attachments\ 以外）與禁止清單一律以 policy 拒絕。
 // - 輸出不帶任何本機網址（url、thumbUrl 由伺服器以參照換成 /m/、/t/、/f/，D37）；媒體與 fileFetch 的參照經 IRemoteFileTransfer
 //   在引擎執行緒寫進 media_refs_local 之後才送輸出。對話 id 一律是線上格式。
-// - 上傳的檔：名額先算好、ImportingCount 先加上（下載期間送出被拒），30 秒內 Complete，背景以 E6 下載到 cache\uploads\{uploadId}\、
+// - 上傳的檔：名額先算好、ImportingCount 先加上（下載期間送出的等它處理完、最多 20 秒，再久才拒絕），30 秒內 Complete，背景以 E6 下載到 cache\uploads\{uploadId}\、
 //   驗大小與 SHA-256，回 UI 執行緒先減回自己的計數再逐一 ImportAsync；失敗加一個 Notice 項目並跳 toast。
 // 中樞不碰同步引擎（S6）：傳輸只經 IRemoteFileTransfer（發布者交出），未配對時沒有傳輸，上傳與 fileFetch 以 unsupported 拒絕
 internal sealed partial class AgentHub
@@ -88,6 +88,35 @@ internal sealed partial class AgentHub
         return true;
     }
 
+    /// <summary>遠端 send 最多等網頁上傳的檔處理多久：指令 30 秒沒有結果就算不明（<see cref="RemoteCompletionTimeout"/>），留時間給送出；測試調短</summary>
+    internal TimeSpan RemoteUploadSendWait { get; set; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// 遠端 send 之前等這個對話的上傳處理完（UI 執行緒）：網頁一收到 addUploaded 的 done 就能按送出，那時檔案多半還在下載、匯入，
+    /// 以前一律拒絕「附件還在處理中」（2026-12-22：附完照片馬上按送出就會碰到）。等不到的照舊由 SendAsync 拒絕。
+    /// 等的期間有檔案沒加成附件（下載失敗、匯入失敗）就不送、文字還給網頁：少了附件的訊息多半不是使用者要的。回 false＝已經拒絕
+    /// </summary>
+    private async Task<bool> WaitRemoteUploadsAsync(RemoteViewContext context, IAgentView view, ConversationState c, string text)
+    {
+        if (c.RemoteUploadBatches == 0)
+            return true;
+        var failures = c.RemoteUploadFailures;
+        // 不加 RunContinuationsAsynchronously：完成時（UI 執行緒）直接接著做，好幾則都在等時才會照按送出的順序送
+        var ready = new TaskCompletionSource();
+        c.AfterRemoteUploads.Add(() => ready.TrySetResult());
+        await Task.WhenAny(ready.Task, Task.Delay(RemoteUploadSendWait));
+        if (!IsLiveConversation(c))
+        {
+            context.Reject(RemoteResultCodes.Conflict, "這個對話在送出途中被刪除了", RemoteGateSteps.Handler);
+            return false;
+        }
+
+        if (c.RemoteUploadFailures == failures)
+            return true;
+        RejectSend(view, c, text, "附件沒有加進來，訊息沒有送出（原因在對話裡；重新附加，或移除附件再送）");
+        return false;
+    }
+
     /// <summary>
     /// 遠端 send 帶走的附件（WP4.4 計畫 D19 的補充，WP4.7 計畫步 13）：只有網頁上傳的（addUploaded、conversationCreate 的 uploads）
     /// 還在輸入區的那些，依輸入區的順序；本機使用者自己附的不帶。順便拿掉已經不在輸入區的 id（送出、移除）
@@ -112,6 +141,9 @@ internal sealed partial class AgentHub
 
         /// <summary>還在下載或匯入的上傳批數</summary>
         public int RemoteUploadBatches;
+
+        /// <summary>沒有加成附件的上傳次數（下載或匯入失敗；只增不減，等上傳的 send 前後比對，<see cref="WaitRemoteUploadsAsync"/>）</summary>
+        public int RemoteUploadFailures;
 
         /// <summary>上傳全部處理完之後要做的（conversationCreate 的第一則，<see cref="DeferUntilRemoteUploads"/>）</summary>
         public readonly List<Action> AfterRemoteUploads = new();
@@ -671,12 +703,12 @@ internal sealed partial class AgentHub
             return;
         }
 
-        // 中樞已接受（下載與匯入在背景，512 MB 等不到 30 秒的期限；下載期間送出被拒）
+        // 中樞已接受（下載與匯入在背景，512 MB 等不到 30 秒的期限；下載期間送出的會等，WaitRemoteUploadsAsync）
         context.Complete();
     }
 
     /// <summary>
-    /// UI 執行緒：檢查傳輸與名額、先把計數加上（ImportingCount 加筆數，下載期間送出被拒），開始背景下載；不收回拒絕的代碼與訊息
+    /// UI 執行緒：檢查傳輸與名額、先把計數加上（ImportingCount 加筆數，下載期間的送出等它處理完：<see cref="WaitRemoteUploadsAsync"/>），開始背景下載；不收回拒絕的代碼與訊息
     /// </summary>
     private (string Code, string Message)? StartRemoteUploads(ConversationState c, IReadOnlyList<RemoteUpload> uploads)
     {
@@ -780,6 +812,7 @@ internal sealed partial class AgentHub
 
         if (result.Failure is { } failure)
         {
+            c.RemoteUploadFailures++;
             DeleteUploadTempInBackground(result.Directories);
             Log.Warn($"對話 {c.Meta.Id} 的上傳沒有加進附件：{failure}");
             AddItem(c, new AgentChatItem
@@ -850,6 +883,7 @@ internal sealed partial class AgentHub
         }
         catch (Exception ex)
         {
+            c.RemoteUploadFailures++;
             Toast($"附加「{displayName}」失敗：{ex.Message}", isError: true);
         }
         finally

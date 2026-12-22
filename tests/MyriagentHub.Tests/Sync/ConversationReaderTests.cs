@@ -130,6 +130,112 @@ public sealed class ConversationReaderTests
         FluentActions.Invoking(() => reader.List(limit: 0)).Should().Throw<ArgumentOutOfRangeException>();
     }
 
+    /// <summary>
+    /// 閘道的清單只重讀有變更的對話（<see cref="ConversationListCache"/>；2026-12-22 以前任何一個對話有變更都整張重讀，一次約 22 MB）：
+    /// 隨機的建立、改名、換時間、一輪開始結束、項目、改成臨時對話、刪除與帳戶連結的變更之後，和整份重讀的結果完全相同
+    /// </summary>
+    [Fact]
+    public async Task 只重讀有變更的對話_和整份重讀相同()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        var a = await EventLogTests.AddDeviceAsync(host, "書房");
+        var reader = Reader(host);
+        var cache = new ConversationListCache(reader);
+        cache.Read(null).Rows.Should().BeEmpty();
+        var random = new Random(20261222);
+        var alive = new List<int>();
+        var next = 1;
+        var n = 0L;
+        for (var round = 0; round < 60; round++)
+        {
+            var changed = new HashSet<string>(StringComparer.Ordinal);
+            var events = new List<SyncEvent>();
+            for (var k = random.Next(1, 5); k > 0; k--)
+            {
+                var pick = alive.Count == 0 ? 0 : alive[random.Next(alive.Count)];
+                var kind = alive.Count == 0 ? 0 : random.Next(8);
+                var meta = MetaAt(1_700_000_000_000 + random.Next(50) * 1000);
+                meta["title"] = "標題 " + random.Next(1000);
+                if (kind <= 1)
+                {
+                    pick = next++;
+                    alive.Add(pick);
+                    events.Add(Ev(++n, K.Created, meta, Id(pick)));
+                }
+                else if (kind == 2)
+                {
+                    alive.Remove(pick);
+                    events.Add(Ev(++n, K.Deleted, new JObject(), Id(pick)));
+                }
+                else if (kind == 3)
+                {
+                    meta["ephemeral"] = random.Next(2) == 0;
+                    events.Add(Ev(++n, K.Meta, meta, Id(pick)));
+                }
+                else if (kind == 4)
+                {
+                    meta["customFolder"] = true;
+                    meta["workingDirectory"] = "C:/repo/p" + random.Next(3);
+                    events.Add(Ev(++n, K.Meta, meta, Id(pick)));
+                }
+                else if (kind == 5)
+                {
+                    events.Add(Ev(++n, K.Turn, Turn(random.Next(2) == 0 ? ConversationTurnPhases.Started : ConversationTurnPhases.Completed), Id(pick)));
+                }
+                else
+                {
+                    events.Add(Ev(++n, K.Item, Item("第 " + n + " 筆", id: "item" + n, ord: n), Id(pick)));
+                }
+                changed.Add(Id(pick));
+            }
+            (await Append(host, a, events.ToArray())).Ack.Results.Should().OnlyContain(r => r.Seq != null);
+            // 帳戶連結不經對話的變更通知：每次都照目前的對照
+            if (round == 20)
+                await AppendCatalog(host, a, EventLogTests.Ev(++n, SyncEventKinds.LinkUpsert, EventLogTests.Link("acc-1", "claude:org1:a@example.com")));
+            if (round == 40)
+                await AppendCatalog(host, a, EventLogTests.Ev(++n, SyncEventKinds.LinkRemoved, new LinkRemovedPayload("acc-1")));
+
+            var read = cache.Read(changed);
+            var full = reader.List();
+            read.Rows.Should().Equal(full.Rows, "第 {0} 輪", round);
+            read.Seq.Should().Be(full.Seq);
+            read.DeviceNames.Should().BeEquivalentTo(full.DeviceNames);
+            if (round == 30)
+                read.Rows.Should().Contain(r => r.AccountId != null, "接上帳戶之後，沒有變更的對話也要對得到");
+        }
+        alive.Should().HaveCountGreaterThan(5);
+        cache.FullReads.Should().Be(1, "只有第一次整份讀");
+    }
+
+    [Fact]
+    public async Task 清單滿了或一次變更很多_整份重讀()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        var a = await EventLogTests.AddDeviceAsync(host);
+        await Append(host, a, Enumerable.Range(1, 4).Select(i => Ev(i, K.Created, MetaAt(1_700_000_000_000 + i), Id(i))).ToArray());
+        var reader = Reader(host);
+
+        // 上限 3 筆：刪掉一筆之後遞補第 4 筆，它不在讀過的裡面
+        var capped = new ConversationListCache(reader, limit: 3);
+        capped.Read(null).Rows.Select(r => r.ConversationId).Should().Equal(Id(4), Id(3), Id(2));
+        await Append(host, a, Ev(5, K.Deleted, new JObject(), Id(4)));
+        capped.Read([Id(4)]).Rows.Select(r => r.ConversationId).Should().Equal(Id(3), Id(2), Id(1));
+
+        // 增量讀到超過上限：也整份重讀（最舊的不列）
+        var growing = new ConversationListCache(reader, limit: 4);
+        growing.Read(null).Rows.Should().HaveCount(3);
+        await Append(host, a, Ev(6, K.Created, MetaAt(1_700_000_000_006), Id(6)), Ev(7, K.Created, MetaAt(1_700_000_000_007), Id(7)));
+        growing.Read([Id(6), Id(7)]).Rows.Select(r => r.ConversationId).Should().Equal(Id(7), Id(6), Id(3), Id(2));
+        growing.FullReads.Should().Be(2);
+
+        var many = new ConversationListCache(reader);
+        many.Read(null);
+        many.Read(Enumerable.Range(1, ConversationListCache.MaxChanged + 1).Select(Id).ToList()).Rows.Should().HaveCount(5);
+        many.FullReads.Should().Be(2);
+        many.Read([]).Rows.Should().HaveCount(5);
+        many.FullReads.Should().Be(2);
+    }
+
     [Fact]
     public async Task 重新連結帳戶後accountId跟著變()
     {

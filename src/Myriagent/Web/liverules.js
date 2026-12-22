@@ -1542,9 +1542,9 @@ export function staleViewStep({ expectAt, msgAt, now, reopenAt, reopens } = {}) 
 // ───── 一次 open 很多分頁的順序 ─────
 
 /**
- * 瀏覽器版還原版面與重連（reopenAll）時每個分頁都送 open，伺服器對同一條連線照收到的順序一個一個回（送出佇列滿一半就等網頁收完），
- * 網頁收到一個就建一個：看得到的分頁排在後面就要等前面的都下載、畫完（手機的分頁越開越多，回到 app 載入就越來越久）。
- * 回傳送 open 的順序：先聚焦窗格作用中的分頁、再其他窗格作用中的分頁（窗格順序），最後其餘的分頁（窗格與分頁原本的順序）；
+ * 還原版面與重連（reopenAll）時分頁的順序：伺服器對同一條連線照收到的順序一個一個回 open（送出佇列滿一半就等網頁收完），
+ * 網頁收到一個就建一個，看得到的分頁排在後面就要等前面的都下載、畫完（手機的分頁越開越多，回到 app 載入就越來越久）。
+ * 先聚焦窗格作用中的分頁、再其他窗格作用中的分頁（窗格順序），最後其餘的分頁（窗格與分頁原本的順序）；
  * 每個 id 只出現一次。panes＝[{ id, tabs, active }]，壞的窗格與不是字串的 id 略過
  */
 export function openOrder(panes, focusedPaneId) {
@@ -1557,6 +1557,25 @@ export function openOrder(panes, focusedPaneId) {
   for (const p of list) if (p.tabs.includes(p.active)) add(p.active);
   for (const p of list) for (const id of p.tabs) add(id);
   return out;
+}
+
+/**
+ * 還原版面與重連時哪些分頁現在送 open（open，照 openOrder 的順序）、哪些等切過去才送（wait）：只送看得到的（各窗格作用中的）。
+ * 瀏覽器版（hub）另外現在就送：伺服器草稿（伺服器重開過就不在了，要馬上照輸入框的字重建）、不在清單裡的（不存在了伺服器回
+ * conversationClosed、分頁才關得掉；清單最多 1000 筆，還在的也要拿標題）。
+ * 以前瀏覽器版每個分頁都送（2026-12-22：手機每次回到前景都重新連線、整批從頭送，60 個分頁時切到最後一個要等十幾秒，
+ * 還沒輪到又斷線重來——分頁一直停在舊的畫面或載入中）
+ */
+export function openPlan(panes, focusedPaneId, { hub = false, inList } = {}) {
+  const list = Array.isArray(panes) ? panes.filter((p) => p && Array.isArray(p.tabs)) : [];
+  const shown = new Set(list.map((p) => p.active));
+  const open = [];
+  const wait = [];
+  for (const id of openOrder(panes, focusedPaneId)) {
+    const now = shown.has(id) || (hub === true && (isDraftId(id) || (typeof inList === 'function' && !inList(id))));
+    (now ? open : wait).push(id);
+  }
+  return { open, wait };
 }
 
 // ───── 大對話的分批載入（D39，步 12） ─────

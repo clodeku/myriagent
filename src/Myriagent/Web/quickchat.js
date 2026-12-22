@@ -9,6 +9,7 @@
 import { h, setHidden, fmtRelative } from './util.js';
 import { icon } from './icons.js';
 import { post, state, isHub, isCollaborator, accountOf } from './store.js';
+import { isDraftId } from './liverules.js';
 import { toast, openMenu, closeMenu, confirmDialog } from './ui.js';
 import { readAloud, stopReadAloud, primeSpeech, setSpeakFilter } from './voice.js';
 import * as ws from './workspace.js';
@@ -24,6 +25,7 @@ let history = [];    // 留著的臨時對話（historyList 的列，新到舊�
 let keep = QUICK_KEEP;
 let menuWanted = 0;  // 按了「歷史」鈕、在等清單回來的時間（回來就開選單）
 let emptyBox = null; // 新的臨時對話空白畫面裡的最近清單（ConvView 重畫空白畫面時換掉）
+let carry = '';      // 〔遠端〕伺服器重開過、面板上的草稿不在了：輸入框裡還沒送出的字，新的草稿嵌進來時放回去
 const MENU_WAIT_MS = 4000;
 
 const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -96,9 +98,12 @@ function build() {
   return { el, body, empty, btnHist };
 }
 
-function onDock(id, reason) {
+function onDock(id, reason, released) {
   if (reason === 'mounted') {
     pending = false;
+    const cv = carry ? ws.dockedConv(QUICK_DOCK) : null;
+    if (cv) cv.restoreText(carry);
+    carry = '';
     // 嵌進來的是新的草稿：空白畫面要列最近的幾則，清單重新要一次（剛放開的那一則這時才進歷史）
     requestHistory();
   }
@@ -109,7 +114,9 @@ function onDock(id, reason) {
     if (open) request(currentAccountId());
   }
   if (reason === 'released' && open && !pending) {
-    // 宿主關掉或刪除了（例如在歷史清單刪掉面板上這一則、在別的視窗結束）：面板開著就開一個新的
+    // 宿主關掉或刪除了（例如在歷史清單刪掉面板上這一則、在別的視窗結束；瀏覽器版伺服器重開過，還沒送出的草稿就不在了）：
+    // 面板開著就開一個新的
+    carry = released && isDraftId(released.id) ? released.text : '';
     request(currentAccountId());
   }
   paintAccount();
@@ -142,6 +149,7 @@ function closePanel() {
   if (!panel) return;
   open = false;
   pending = false;
+  carry = '';
   menuWanted = 0;
   if (panel.btnHist.classList.contains('is-open')) closeMenu();
   stopSpeaking();
@@ -181,6 +189,16 @@ function request(accountId) {
   pending = true;
   if (accountId) write(QUICK_ACCOUNT_KEY, accountId);
   post({ cmd: 'quickChat', paneId: QUICK_DOCK, accountId: accountId || null });
+}
+
+/**
+ * 〔遠端〕重新連線之後（app.js；嵌著的、等著開回來的由 workspace.reopenAll 重送 open）：面板開著卻什麼都沒有＝斷線時要的草稿沒回來，
+ * 重新要一個（以前面板就一直空著，要關掉再開）
+ */
+export function quickChatReconnected() {
+  if (!open || currentId()) return;
+  pending = false;
+  request(read(QUICK_ACCOUNT_KEY));
 }
 
 // ───── 歷史：留著的最近幾則（回顧、接著問、刪掉） ─────

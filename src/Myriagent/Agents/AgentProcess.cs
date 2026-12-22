@@ -379,11 +379,19 @@ internal sealed partial class AgentProcess : IDisposable
         }
     }
 
-    public string GetStderrTail(int maxChars = 1500)
+    /// <param name="keep">只留這些行（整行判斷，在截長度之前：截過之後要認的字可能只剩一半）；null＝全部</param>
+    public string GetStderrTail(int maxChars = 1500, Func<string, bool>? keep = null)
     {
-        string text;
+        string[] lines;
         lock (stderrTail)
-            text = string.Join("\n", stderrTail);
+            lines = [.. stderrTail];
+        return StderrTailOf(lines, maxChars, keep);
+    }
+
+    /// <summary><see cref="GetStderrTail"/> 的組法：先挑行、再從後面截成 <paramref name="maxChars"/> 字</summary>
+    internal static string StderrTailOf(IEnumerable<string> lines, int maxChars, Func<string, bool>? keep)
+    {
+        var text = string.Join("\n", keep == null ? lines : lines.Where(keep));
         return text.Length <= maxChars ? text : "…" + text[^maxChars..];
     }
 

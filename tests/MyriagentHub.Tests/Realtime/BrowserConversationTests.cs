@@ -476,6 +476,36 @@ public sealed class BrowserConversationTests
     }
 
     [Fact]
+    public async Task 清單整份只讀一次_之後只重讀有變更的對話_久了才整份再讀()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync();
+        await h.CreateAsync(device, C1, "第一個", updatedAt: h.Time.NowMs - 60_000);
+        await h.CreateAsync(device, C2, "第二個", updatedAt: h.Time.NowMs - 120_000);
+        var (a, init) = await h.ReadyAsync("b1");
+        init["conversations"]!.Select(i => i["title"]!.Value<string>()).Should().Equal("第一個", "第二個");
+        var full = h.Views.ListFullReads;
+
+        async Task<string[]> TitlesAfter(string kind, JObject body, string conversationId)
+        {
+            await h.PublishAsync(device, (kind, body, conversationId));
+            await h.RoundAsync();
+            return (await a.NextAsync())["items"]!.Select(i => i["title"]!.Value<string>()! + (i["running"]!.Value<bool>() ? "*" : "")).ToArray();
+        }
+
+        (await TitlesAfter(K.Meta, ConversationSamples.Meta("第二個改名"), C2)).Should().BeEquivalentTo("第一個", "第二個改名");
+        await h.CreateAsync(device, C3, "第三個", updatedAt: h.Time.NowMs);
+        await h.RoundAsync();
+        (await a.NextAsync())["items"]!.Select(i => i["title"]!.Value<string>()).Should().BeEquivalentTo("第三個", "第一個", "第二個改名");
+        (await TitlesAfter(K.Deleted, new JObject(), C1)).Should().BeEquivalentTo("第三個", "第二個改名");
+        h.Views.ListFullReads.Should().Be(full, "只重讀有變更的對話");
+
+        h.AdvanceClocks(ConversationViews.FullListInterval);
+        (await TitlesAfter(K.Meta, ConversationSamples.Meta("第三個改名"), C3)).Should().BeEquivalentTo("第三個改名", "第二個改名");
+        h.Views.ListFullReads.Should().Be(full + 1);
+    }
+
+    [Fact]
     public async Task 增量的項目沒有createdAt_時間是伺服器收到的時間_同open()
     {
         await using var h = await ConversationHarness.StartAsync();

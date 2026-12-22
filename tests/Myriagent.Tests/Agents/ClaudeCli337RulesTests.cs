@@ -307,14 +307,17 @@ public class ClaudeCli337RulesTests
     [Fact]
     public void 給人看的stderr_拿掉工作區沒被信任的警告_其他行照留()
     {
-        ClaudeStreamRules.StderrForDisplay(UntrustedWarning + "\r\n").Should().BeEmpty("這一行和程序為什麼結束無關，不接在錯誤後面");
-        ClaudeStreamRules.StderrForDisplay(UntrustedWarning + "\nError: No conversation found with session ID: abc\n").Should().Be("Error: No conversation found with session ID: abc");
-        ClaudeStreamRules.StderrForDisplay("first line\r\n" + UntrustedWarning + "\r\nlast line").Should().Be("first line\r\nlast line");
-        // 尾段是從後面截的：那一行只剩後半也認得
-        ClaudeStreamRules.StderrForDisplay(UntrustedWarning[^120..] + "\nboom").Should().Be("boom");
-        ClaudeStreamRules.StderrForDisplay(null).Should().BeEmpty();
-        ClaudeStreamRules.StderrForDisplay("  \n").Should().BeEmpty();
-        ClaudeStreamRules.StderrForDisplay("Ignoring unknown flag --x").Should().Be("Ignoring unknown flag --x", "只認那一行，別的警告照留");
+        static string Show(int maxChars, params string[] lines) => AgentProcess.StderrTailOf(lines, maxChars, ClaudeStreamRules.IsStderrForDisplay);
+
+        Show(600, UntrustedWarning).Should().BeEmpty("這一行和程序為什麼結束無關，不接在錯誤後面");
+        Show(600, UntrustedWarning, "Error: No conversation found with session ID: abc").Should().Be("Error: No conversation found with session ID: abc");
+        Show(600, "first line", UntrustedWarning, "last line").Should().Be("first line\nlast line");
+        Show(600, "Ignoring unknown flag --x").Should().Be("Ignoring unknown flag --x", "只認那一行，別的警告照留");
+        // 截長度在挑行之後：不管切在那一行的哪裡（例如正好切在 hasTrustDialogAccepted 中間）都不會剩半句
+        for (var max = 5; max < UntrustedWarning.Length + 10; max++)
+            Show(max, UntrustedWarning, "boom").Should().Be("boom");
+        Show(4, "abcdef").Should().Be("…cdef");
+        AgentProcess.StderrTailOf([UntrustedWarning, "boom"], 1500, null).Should().Be(UntrustedWarning + "\nboom", "給程式判斷的尾段照原樣");
     }
 
     // ───── 環境變數 ─────

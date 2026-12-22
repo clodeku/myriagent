@@ -77,34 +77,65 @@ internal sealed class ConversationReader(SyncWriter writer, ILogger<Conversation
 
     private readonly ConcurrentDictionary<string, byte> logged = new(StringComparer.Ordinal);
 
+    private const string ListColumns = "conversation_id, owner_device_id, provider, title, updated_at, meta_json, running, waiting, last_seq";
+
     /// <summary>對話清單（沒刪除的，D10 的順序）</summary>
-    public ConversationListRead List(int limit = ConversationViewRules.MaxListItems)
+    public ConversationListRead List(int limit = ConversationViewRules.MaxListItems) =>
+        ReadList(new Dictionary<string, ConversationListEntry>(StringComparer.Ordinal), null, limit);
+
+    /// <summary>
+    /// <see cref="List"/>，但讀過的列留在 <paramref name="entries"/>（<see cref="ConversationListCache"/>）：<paramref name="changed"/> 是 null 時整份重讀，
+    /// 否則只重讀這些對話（刪除了、沒有的拿掉）。帳戶對照、裝置名稱與最大 seq 每次都照目前的（同一個唯讀交易）
+    /// </summary>
+    internal ConversationListRead ReadList(Dictionary<string, ConversationListEntry> entries, IReadOnlyCollection<string>? changed, int limit)
     {
+        ArgumentNullException.ThrowIfNull(entries);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         using var connection = writer.OpenRead();
         using var tx = connection.BeginTransaction(deferred: true);
         var links = ReadLinks(connection, tx);
-        var rows = new List<ConversationListRow>();
-        using (var cmd = Command(connection, tx,
-            "SELECT conversation_id, owner_device_id, provider, title, updated_at, meta_json, running, waiting, last_seq FROM conversations "
-            + "WHERE deleted_at IS NULL ORDER BY updated_at DESC, last_seq DESC LIMIT $n", ("$n", limit)))
-        using (var reader = cmd.ExecuteReader())
+        if (changed is null)
         {
+            entries.Clear();
+            using var cmd = Command(connection, tx,
+                "SELECT " + ListColumns + " FROM conversations WHERE deleted_at IS NULL ORDER BY updated_at DESC, last_seq DESC LIMIT $n", ("$n", limit));
+            using var reader = cmd.ExecuteReader();
             while (reader.Read())
+                entries[reader.GetString(0)] = ListEntry(reader);
+        }
+        else
+        {
+            using var cmd = Command(connection, tx, "SELECT " + ListColumns + " FROM conversations WHERE conversation_id = $c AND deleted_at IS NULL", ("$c", string.Empty));
+            foreach (var conversationId in changed)
             {
-                var id = reader.GetString(0);
-                if (Provider(id, reader.GetString(2)) is not { } provider)
-                    continue;
-                var owner = Text(reader, 1);
-                var meta = ParseMeta(id, reader.GetString(5));
-                // 臨時對話（瀏覽器版開的；面板的歷史清單另外讀，ListEphemeral）不列在清單
-                if (meta.Ephemeral)
-                    continue;
-                rows.Add(new ConversationListRow(id, owner, Account(links, owner, meta.LocalAccountId), provider, reader.GetString(3), reader.GetInt64(4),
-                    meta.CustomFolder, meta.WorkingDirectory, reader.GetInt64(6) != 0, reader.GetInt64(7) != 0, reader.GetInt64(8)));
+                cmd.Parameters["$c"].Value = conversationId;
+                using var reader = cmd.ExecuteReader();
+                if (reader.Read())
+                    entries[conversationId] = ListEntry(reader);
+                else
+                    entries.Remove(conversationId);
             }
         }
+        var rows = entries.Values.Where(e => e.Row is not null)
+            .Select(e => e.Row! with { AccountId = Account(links, e.Row!.OwnerDeviceId, e.LocalAccountId) })
+            .OrderByDescending(r => r.UpdatedAt).ThenByDescending(r => r.LastSeq).ToList();
         return new ConversationListRead(rows, ReadDeviceNames(connection, tx), MaxSeq(connection, tx));
+    }
+
+    /// <summary>
+    /// 清單的一列（帳戶還沒對照）；不列在清單的——provider 不認得、臨時對話（瀏覽器版開的；面板的歷史清單另外讀，<see cref="ListEphemeral"/>）——
+    /// <see cref="ConversationListEntry.Row"/> 是 null
+    /// </summary>
+    private ConversationListEntry ListEntry(SqliteDataReader reader)
+    {
+        var id = reader.GetString(0);
+        if (Provider(id, reader.GetString(2)) is not { } provider)
+            return ConversationListEntry.Hidden;
+        var meta = ParseMeta(id, reader.GetString(5));
+        if (meta.Ephemeral)
+            return ConversationListEntry.Hidden;
+        return new ConversationListEntry(new ConversationListRow(id, Text(reader, 1), null, provider, reader.GetString(3), reader.GetInt64(4),
+            meta.CustomFolder, meta.WorkingDirectory, reader.GetInt64(6) != 0, reader.GetInt64(7) != 0, reader.GetInt64(8)), meta.LocalAccountId);
     }
 
     /// <summary>
@@ -119,7 +150,7 @@ internal sealed class ConversationReader(SyncWriter writer, ILogger<Conversation
         var links = ReadLinks(connection, tx);
         var rows = new List<ConversationListRow>();
         using (var cmd = Command(connection, tx,
-            "SELECT conversation_id, owner_device_id, provider, title, updated_at, meta_json, running, waiting, last_seq FROM conversations "
+            "SELECT " + ListColumns + " FROM conversations "
             + "WHERE deleted_at IS NULL AND instr(meta_json, 'ephemeral') > 0 ORDER BY updated_at DESC, last_seq DESC"))
         using (var reader = cmd.ExecuteReader())
         {

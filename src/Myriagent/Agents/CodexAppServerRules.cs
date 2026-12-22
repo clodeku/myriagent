@@ -818,6 +818,48 @@ internal static partial class CodexAppServerRules
         return command;
     }
 
+    /// <summary>
+    /// 指令卡、背景工作清單的一行摘要：平常是指令的第一行。Codex 在 Windows 常把整支程式寫在 PowerShell 的多行字串裡再交給 python、node
+    /// （<c>@'</c>、程式、<c>'@ | python -X utf8 -</c>），或是 <c>node -e '</c> 換行接程式：第一行只有開頭的記號，看不出在做什麼
+    /// （實機 2026-12：一成多的背景指令名稱只有「@'」）。這種改成「執行它的程式：第一行有內容的程式碼」，前面設定編碼、import 的略過
+    /// </summary>
+    public static string CommandTitle(string? command)
+    {
+        var first = ClaudeStreamRules.FirstLine(command);
+        if (OpenStringRegex().Match(first) is not { Success: true } open)
+            return first;
+        var lines = command!.Replace("\r", string.Empty, StringComparison.Ordinal).Split('\n').SkipWhile(l => l.Trim().Length == 0).Skip(1).ToList();
+        var head = EncodingSetupRegex().Replace(open.Groups["lead"].Value, string.Empty).Trim();
+        if (open.Groups["here"].Success)
+        {
+            var close = open.Groups["here"].Value == "@'" ? "'@" : "\"@";
+            int end = lines.FindIndex(l => l.TrimStart().StartsWith(close, StringComparison.Ordinal));
+            if (end >= 0)
+            {
+                var consumer = lines[end].TrimStart()[2..].TrimStart(' ', '|', ')', ';').Trim();
+                head = head.EndsWith('=') || head.Length == 0 ? consumer : $"{head} {consumer}".Trim();
+                lines = lines[..end];
+            }
+        }
+        var code = lines.Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        var body = code.FirstOrDefault(l => !ImportLineRegex().IsMatch(l)) ?? code.FirstOrDefault();
+        if (body == null)
+            return first;
+        return ClaudeStreamRules.FirstLine(head.Length == 0 ? body : $"{head}：{body}");
+    }
+
+    /// <summary>第一行以多行字串的開頭結束：PowerShell 的 @'、@"，或 -e、-c 之後的引號</summary>
+    [GeneratedRegex(@"^(?<lead>.*?)(?:(?<here>@['""])|(?<=(?:^|\s)-(?:e|c)\s*)['""])$")]
+    private static partial Regex OpenStringRegex();
+
+    /// <summary>指令開頭設定編碼的句子（PYTHONUTF8、PYTHONIOENCODING、OutputEncoding）：不是在做的事</summary>
+    [GeneratedRegex(@"(?:^|(?<=;))\s*(?:\$env:PYTHON(?:UTF8|IOENCODING)|\$OutputEncoding|\[Console\]::(?:Input|Output)Encoding)\s*=[^;]*;", RegexOptions.IgnoreCase)]
+    private static partial Regex EncodingSetupRegex();
+
+    /// <summary>載入模組的行（Python 的 import、from … import，JavaScript 的 import、require，C# 的 using）</summary>
+    [GeneratedRegex(@"^(?:import\s|from\s+\S+\s+import\s|(?:const|let|var)\s.+=\s*(?:await\s+)?(?:require|import)\(|using\s+[\w.]+;|#!)")]
+    private static partial Regex ImportLineRegex();
+
     /// <summary>model/list 的結果 → 模型選單（略過隱藏的模型；預設模型排最前）</summary>
     public static List<AgentModelOption> ParseModels(JObject? modelListResult)
     {
@@ -1245,7 +1287,7 @@ internal sealed partial class CodexEventParser
             case "commandExecution":
             {
                 var command = CodexAppServerRules.DescribeCommand(item);
-                result.Events.Add(new AgentToolStartedEvent(itemId, "執行指令", "bash", ClaudeStreamRules.FirstLine(command), command));
+                result.Events.Add(new AgentToolStartedEvent(itemId, "執行指令", "bash", CodexAppServerRules.CommandTitle(command), command));
                 break;
             }
             case "fileChange":

@@ -87,7 +87,7 @@ internal static class RemoteFileGuardReasons
     /// <summary>開檔後取得的真實路徑不是本機磁碟代號的路徑、或換了磁碟代號（subst、掛載點）</summary>
     public const string FinalPath = "final_path";
 
-    /// <summary>檔案有多個硬連結（另一個名字可能在範圍外或在禁止清單裡）</summary>
+    /// <summary>檔案有多個硬連結，而且有名字不能給遠端（或列不出全部的名字；<see cref="RemoteFileGuardRules.AreLinkNamesAllowed"/>）</summary>
     public const string HardLink = "hardlink";
 
     /// <summary>超過這次允許的大小</summary>
@@ -264,6 +264,33 @@ internal static class RemoteFileGuardRules
         if (purpose is (RemoteFilePurpose.Media or RemoteFilePurpose.Thumb) && AgentAttachmentRules.GetMediaContentType(normalized!) == null)
             return RemoteFileGuardReasons.Type;
         return null;
+    }
+
+    /// <summary>
+    /// 有好幾個名字（硬連結）的檔能不能給遠端。硬連結本身不是問題——把內容相同的圖片合併成一份省空間（2026-12-22：`.kept` 副本、工作資料夾、
+    /// Codex 產生的圖片裡 17 萬個檔合併成硬連結，手機與其他電腦上全變成破圖）、pnpm、git worktree 都會有；要擋的是禁止清單裡的檔（金鑰、權杖、
+    /// 對話的狀態檔）換一個名字連進範圍裡。所以每一個名字都要過：字串層、檔名拒絕清單，再加上「本身就是可顯示的圖片／影片檔名」
+    /// （憑證不會叫這種名字；別的對話的副本、Codex 的產生圖片資料夾都在禁止清單裡，但內容就是圖）或「不在禁止清單的資料夾」。
+    /// 範圍外、不在禁止清單的名字不擋：能建硬連結的人本來就能把內容複製過來
+    /// </summary>
+    /// <param name="names">這個檔的所有名字（「磁碟代號:\…」；列不出來是 null，一律不收）</param>
+    /// <param name="linkCount">檔案系統說的硬連結數：和列出來的數目不同（列的途中變了、有列不到的）就不收</param>
+    /// <param name="finalPath">開檔後的真實路徑（呼叫端已經檢查過的那一個名字；不在 <paramref name="names"/> 裡就不收）</param>
+    /// <param name="folders">禁止清單；null＝只收圖片／影片檔名的（Codex 產生圖片的原檔）</param>
+    public static bool AreLinkNamesAllowed(IReadOnlyList<string>? names, long linkCount, string finalPath, RemoteDriveKind driveKind, RemoteFolderContext? folders)
+    {
+        if (names is null || names.Count != linkCount || !names.Contains(finalPath, StringComparer.OrdinalIgnoreCase))
+            return false;
+        return names.All(name => string.Equals(name, finalPath, StringComparison.OrdinalIgnoreCase) || IsLinkNameAllowed(name, driveKind, folders));
+    }
+
+    private static bool IsLinkNameAllowed(string name, RemoteDriveKind driveKind, RemoteFolderContext? folders)
+    {
+        if (CheckSyntax(name, out var normalized) != null || IsForbiddenFileName(normalized))
+            return false;
+        if (AgentAttachmentRules.GetMediaContentType(normalized!) != null)
+            return true;
+        return folders != null && !InConversationFolderOutsideSubtrees(normalized!, folders) && !RemoteFolderRules.IsForbidden(normalized, driveKind, folders);
     }
 
     /// <summary>

@@ -155,4 +155,14 @@ public sealed class CsrfTests
         OriginRules.IsSameOrigin("https://hub.example.com/path", self).Should().BeFalse();
         OriginRules.IsSameOrigin("https://user@hub.example.com", self).Should().BeFalse();
     }
+
+    [Fact]
+    public void 被拒的請求寫進記錄的標頭_控制字元換成空白_太長截斷()
+    {
+        OriginRules.ForLog(null).Should().Be("（無）");
+        OriginRules.ForLog(" ").Should().Be("（無）");
+        OriginRules.ForLog("https://evil.example").Should().Be("https://evil.example");
+        OriginRules.ForLog("a\r\nb\u2028c").Should().Be("a  b c", "不能在記錄裡偽造另一行");
+        OriginRules.ForLog(new string('x', 500)).Should().Be(new string('x', 160) + "…");
+    }
 }

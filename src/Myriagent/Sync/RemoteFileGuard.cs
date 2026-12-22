@@ -46,7 +46,7 @@ internal sealed class GuardedFile(FileStream stream, string finalPath, long leng
 /// <item>重新解析點：從根目錄逐層以 FILE_FLAG_OPEN_REPARSE_POINT 讀屬性與標籤，符號連結、junction、掛載點一律拒絕，OneDrive 佔位檔放行。</item>
 /// <item>範圍與禁止清單：<see cref="RemoteFileGuardRules.CheckString"/>（以實際的磁碟種類）。</item>
 /// <item>開檔（唯讀、共用讀寫刪）之後以 GetFinalPathNameByHandle 取真實路徑重跑第 1、4、5 步（防開檔前一刻被換成 junction），
-/// 另外拒絕多個硬連結、超過上限的檔；不通過就關掉串流。</item>
+/// 有多個硬連結時每個名字都要能給（<see cref="RemoteFileGuardRules.AreLinkNamesAllowed"/>），另外拒絕超過上限的檔；不通過就關掉串流。</item>
 /// </list>
 /// 每個碰檔案系統的階段都在背景執行緒、各自有逾時（<c>timeout</c>，預設 2 秒；網路磁碟機與 SMB 會卡住）；逾時之後才完成的開檔會被關掉。
 /// 不碰中樞、SignalR 與 SQLite，可以從任何執行緒呼叫
@@ -68,7 +68,14 @@ internal sealed class RemoteFileGuard
     private const int FileAttributeTagInfoClass = 9;
     private const int ErrorFileNotFound = 2;
     private const int ErrorPathNotFound = 3;
+    private const int ErrorHandleEof = 38;
     private const string LongPrefix = @"\\?\";
+
+    /// <summary>一個檔最多列幾個名字（NTFS 的上限是 1024 個硬連結）：更多的不列、不收</summary>
+    private const int MaxLinkNames = 1024;
+
+    /// <summary>列硬連結名字時的緩衝（字元）：路徑的上限，一次就放得下</summary>
+    private const int LinkNameBuffer = 32768;
 
     private readonly Func<string, RemoteDriveKind> driveKind;
     private readonly TimeSpan timeout;
@@ -118,7 +125,7 @@ internal sealed class RemoteFileGuard
     /// <summary>
     /// Codex 產生圖片的原檔（WP4.7 Q2-A，只給 <see cref="GeneratedMediaCopier"/> 讀來複製，不轉送原檔）：原檔在禁止清單的設定資料夾裡，
     /// 所以不跑範圍與禁止清單，改成更窄的檢查——字串層（8.3 短名也拒絕）、在某個產生圖片的根目錄底下（<paramref name="generatedRoots"/>，已正規化）、
-    /// 副檔名是 PNG／JPEG／GIF／WebP、固定或卸除式磁碟、路徑上沒有重新解析點；開檔之後真實路徑仍在根目錄底下、只有一個硬連結、不超過 <paramref name="maxBytes"/>。
+    /// 副檔名是 PNG／JPEG／GIF／WebP、固定或卸除式磁碟、路徑上沒有重新解析點；開檔之後真實路徑仍在根目錄底下、有多個硬連結時每個名字都是圖片／影片、不超過 <paramref name="maxBytes"/>。
     /// 內容格式由複製的一方再驗
     /// </summary>
     public async Task<RemoteFileOpen> OpenGeneratedSourceAsync(string path, IReadOnlyList<string> generatedRoots, long maxBytes, CancellationToken ct)
@@ -381,7 +388,7 @@ internal sealed class RemoteFileGuard
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.Unreadable);
             if ((info.FileAttributes & FileAttributeDirectory) != 0)
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.NotFile);
-            if (info.NumberOfLinks > 1)
+            if (info.NumberOfLinks > 1 && !RemoteFileGuardRules.AreLinkNamesAllowed(ListLinkNames(final, info.NumberOfLinks), info.NumberOfLinks, final, kind, scope.Folders))
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.HardLink);
             var length = ((long)info.FileSizeHigh << 32) | info.FileSizeLow;
             if (length > maxBytes)
@@ -397,7 +404,7 @@ internal sealed class RemoteFileGuard
         }
     }
 
-    /// <summary>產生圖片原檔的開檔（<see cref="OpenGeneratedSourceAsync"/>）：真實路徑仍在根目錄底下、只有一個硬連結、不是資料夾、不超過上限；不通過就關掉</summary>
+    /// <summary>產生圖片原檔的開檔（<see cref="OpenGeneratedSourceAsync"/>）：真實路徑仍在根目錄底下、每個硬連結的名字都是圖片／影片、不是資料夾、不超過上限；不通過就關掉</summary>
     private static RemoteFileOpen OpenGeneratedAndVerify(string normalized, IReadOnlyList<string> generatedRoots, long maxBytes)
     {
         FileStream stream;
@@ -432,7 +439,8 @@ internal sealed class RemoteFileGuard
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.Unreadable);
             if ((info.FileAttributes & FileAttributeDirectory) != 0)
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.NotFile);
-            if (info.NumberOfLinks > 1)
+            if (info.NumberOfLinks > 1 && !RemoteFileGuardRules.AreLinkNamesAllowed(ListLinkNames(final, info.NumberOfLinks), info.NumberOfLinks, final,
+                    RemoteDriveKind.Fixed, folders: null))
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.HardLink);
             var length = ((long)info.FileSizeHigh << 32) | info.FileSizeLow;
             if (length > maxBytes)
@@ -483,6 +491,33 @@ internal sealed class RemoteFileGuard
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// 一個檔的所有名字（硬連結；FindFirstFileNameW 回的是磁碟區裡的路徑，補上 <paramref name="final"/> 的磁碟代號）。列不出來、比
+    /// <see cref="MaxLinkNames"/> 多、途中出錯回 null。磁碟區掛在資料夾底下時補出來的路徑不對，裡面不會有 <paramref name="final"/> 本身，
+    /// <see cref="RemoteFileGuardRules.AreLinkNamesAllowed"/> 因此不收
+    /// </summary>
+    internal static IReadOnlyList<string>? ListLinkNames(string final, long linkCount)
+    {
+        if (linkCount > MaxLinkNames)
+            return null;
+        var buffer = new char[LinkNameBuffer];
+        var length = (uint)buffer.Length;
+        using var search = FindFirstFileNameW(LongPrefix + final, 0, ref length, buffer);
+        if (search.IsInvalid)
+            return null;
+        var names = new List<string>((int)linkCount);
+        while (true)
+        {
+            var end = Array.IndexOf(buffer, '\0');
+            if (end <= 0 || names.Count >= MaxLinkNames)
+                return null;
+            names.Add(final[..2] + new string(buffer, 0, end));
+            length = (uint)buffer.Length;
+            if (!FindNextFileNameW(search, ref length, buffer))
+                return Marshal.GetLastWin32Error() == ErrorHandleEof ? names : null;
+        }
     }
 
     /// <summary>GetLongPathName（以 \\?\ 前綴，不受 MAX_PATH 限制）；不存在或失敗回 null。只能對已確認是本機固定或卸除式磁碟的路徑呼叫</summary>
@@ -555,6 +590,23 @@ internal sealed class RemoteFileGuard
         public uint FileIndexHigh;
         public uint FileIndexLow;
     }
+
+    /// <summary>FindFirstFileNameW 的搜尋把手（以 FindClose 關閉）</summary>
+    private sealed class LinkSearchHandle() : SafeHandleZeroOrMinusOneIsInvalid(ownsHandle: true)
+    {
+        protected override bool ReleaseHandle() => FindClose(handle);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern LinkSearchHandle FindFirstFileNameW(string fileName, uint flags, ref uint length, [Out] char[] linkName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindNextFileNameW(LinkSearchHandle search, ref uint length, [Out] char[] linkName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(IntPtr search);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetDriveTypeW(string rootPathName);

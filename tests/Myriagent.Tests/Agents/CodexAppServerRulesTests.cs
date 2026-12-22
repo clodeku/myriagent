@@ -7,6 +7,29 @@ namespace Myriagent.Tests.Agents;
 /// <summary>Codex app-server（JSON-RPC over stdio）協定（codex-cli 0.160.1 探針實錄）</summary>
 public class CodexAppServerRulesTests
 {
+    /// <summary>實機 2026-12 的背景指令：第一行只有「@'」的一成多，工具卡與背景工作清單看不出在做什麼</summary>
+    [Theory]
+    [InlineData("npm test", "npm test")]
+    [InlineData("\n  git status\ngit diff", "git status")]
+    [InlineData("@'\nimport json,pathlib\nfrom pathlib import Path\nroot=Path('artifacts')\nprint(root)\n'@ | python -X utf8 -", "python -X utf8 -：root=Path('artifacts')")]
+    [InlineData("@'\r\nimport json\r\n\r\nprint(1)\r\n'@ | python -X utf8 -\r\n", "python -X utf8 -：print(1)")]
+    [InlineData("$env:PYTHONUTF8=1;@'\nimport json\n# 檢查回片\nprint(1)\n'@ | python -", "python -：# 檢查回片")]
+    [InlineData("$OutputEncoding=[System.Text.UTF8Encoding]::new($false); @'\nprint(1)\n'@ | python -X utf8 -", "python -X utf8 -：print(1)")]
+    [InlineData("Set-Location tools/product-photo-repair; @'\nprint(1)\n'@ | python -X utf8 -", "Set-Location tools/product-photo-repair; python -X utf8 -：print(1)")]
+    [InlineData("$p=@'\nprint(1)\n'@\n$p | python -", "print(1)")]
+    [InlineData("python -X utf8 -c @'\nimport os\nprint(os.getcwd())\n'@", "python -X utf8 -c：print(os.getcwd())")]
+    [InlineData("@\"\nSELECT 1\n\"@ | sqlcmd -S .", "sqlcmd -S .：SELECT 1")]
+    [InlineData("node -e '\nconst fs = require(\"fs\");\nconsole.log(fs.existsSync(\"a\"));\n'", "node -e：console.log(fs.existsSync(\"a\"));")]
+    [InlineData("@'\nimport json\n'@ | python -", "python -：import json")]
+    [InlineData("@'", "@'")]
+    [InlineData("@'\n\n'@ | python -", "@'")]
+    [InlineData("echo 'abc'", "echo 'abc'")]
+    [InlineData("Write-Output 'it''s'", "Write-Output 'it''s'")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    public void 指令標題_整支程式寫在多行字串裡時取執行的程式與第一行程式碼(string? command, string expected) =>
+        CodexAppServerRules.CommandTitle(command).Should().Be(expected);
+
     [Fact]
     public void 啟動參數_功能開關用設定覆寫而不是Enable旗標()
     {
