@@ -40,8 +40,10 @@
 .acard-id { flex: 1; min-width: 0; }
 .acard-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .acard-name { margin: 0; min-width: 0; font-size: 15px; font-weight: 600; color: var(--text-hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.acard-sub { display: flex; flex-wrap: wrap; align-items: center; margin-top: 3px; font-size: 12px; color: var(--text-2); }
-.acard-sub .sep { padding: 0 3px; color: var(--text-3); }
+/* 方案的標籤和前面的字之間以欄距隔開：放不下換到下一行時靠左緣，不會多縮一段 */
+.acard-sub { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; margin-top: 3px; font-size: 12px; color: var(--text-2); }
+.acard-sub .sep { margin: 0 -8px; padding: 0 3px; color: var(--text-3); }
+.acard-sub .tag { margin-left: 0; }
 /* 設定資料夾的路徑（dashboard.js 的 acard-path）：一行、太長從前面省略不了就尾端省略，點了用檔案總管開 */
 .acard-path {
   display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; margin-top: 3px; padding: 1px 4px 1px 2px; margin-left: -2px;
@@ -85,6 +87,11 @@
 .ring-label { margin-top: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-hi); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ring-reset { margin-top: 1px; font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ring-meta { display: flex; flex-direction: column; align-items: center; width: 100%; min-width: 0; }
+/* 並排的時間窗：走勢線對齊同一條底線（2026-12-22）。有的時間窗多一行「約幾小時後用完」或倒數條，以前走勢線跟著往下掉、一排高低不齊；
+   現在每一欄撐到同樣高，多出來的高度由走勢線上面的空白吸收（至少 10px） */
+.rings:not([data-count="1"]) .ring-meta { flex: 1; }
+.rings:not([data-count="1"]) .ring-meta::after { content: ""; order: 1; flex: 1 0 10px; }
+.rings:not([data-count="1"]) .spark { order: 2; flex: none; margin-top: 0; }
 /* 只有一個時間窗（例如 Codex 每週）：圓環在左、說明與較寬的走勢線在右 */
 .rings[data-count="1"] .ring-col { flex-direction: row; justify-content: flex-start; gap: 26px; padding: 2px 0 0 6px; text-align: left; }
 .rings[data-count="1"] .ring-meta { align-items: flex-start; flex: 1; max-width: 320px; }

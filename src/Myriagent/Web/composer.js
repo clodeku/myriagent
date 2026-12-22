@@ -3,7 +3,7 @@
 import { h, iconButton, debounce, highlight, reconcile, extOf, fmtBytes, fmtReset, replayClass, setHidden, setAcc } from './util.js';
 import { icon, FILE_ICON } from './icons.js';
 import { post, postWithFiles, state, accountOf, EFFORT_LABEL, EFFORT_DESC, permissionTone, nextRequestId, isHub, isCollaborator, newId, peerId } from './store.js';
-import { modelText, effortText } from './settingsrules.js';
+import { modelText, modelButtonText, effortText } from './settingsrules.js';
 import { openMenu, openDialog, confirmDialog, toast, spinner, hasLayer } from './ui.js';
 import { codexShown } from './codexrules.js';
 import { openCodexMenu, openCodexPanel, refreshCodexPanel } from './codexcontrols.js';
@@ -290,7 +290,7 @@ export class Composer {
     this.modelBtn.addEventListener('click', () => this.openModelMenu());
     this.codexBtn = h('button', { type: 'button', class: 'pick codex-tools', 'aria-haspopup': 'menu', title: 'Codex 對話工具', hidden: true }, h('span', { class: 'pick-label', text: 'Codex 工具' }), icon('chevDown', 'pick-chev'));
     this.codexBtn.addEventListener('click', () => openCodexMenu(this, this.codexBtn));
-    this.effortBtn = h('button', { type: 'button', class: 'pick', 'aria-haspopup': 'menu', title: '推理強度', hidden: true }, h('span', { class: 'pick-pre', text: '推理' }), h('span', { class: 'pick-label' }), icon('chevDown', 'pick-chev'));
+    this.effortBtn = h('button', { type: 'button', class: 'pick effort', 'aria-haspopup': 'menu', title: '推理強度', hidden: true }, h('span', { class: 'pick-pre', text: '推理' }), h('span', { class: 'pick-label' }), icon('chevDown', 'pick-chev'));
     this.effortBtn.addEventListener('click', () => this.openEffortMenu());
     this.agentBtn = h('button', { type: 'button', class: 'pick', 'aria-haspopup': 'menu', title: '自訂代理', hidden: true, dataset: { field: 'agent' } }, h('span', { class: 'pick-pre', text: '代理' }), h('span', { class: 'pick-label' }), icon('chevDown', 'pick-chev'));
     this.agentBtn.addEventListener('click', () => this.openAgentMenu());
@@ -1043,7 +1043,8 @@ export class Composer {
 
     const models = hd.models || [];
     const m = models.find((x) => x.value === (hd.model || 'default'));
-    this.modelBtn.querySelector('.pick-label').textContent = m ? modelText(m) : (hd.model && hd.model !== 'default' ? hd.model : '預設模型');
+    const other = hd.model && hd.model !== 'default' ? hd.model : '預設模型';
+    this.modelBtn.querySelector('.pick-label').textContent = m ? modelButtonText(m) : other;
     this.modelBtn.title = '模型：' + (m ? modelText(m) + (m.description ? '（' + m.description + '）' : '') : (hd.model || '預設'));
     this.modelBtn.hidden = !models.length;
 

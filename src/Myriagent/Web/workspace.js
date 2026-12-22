@@ -367,6 +367,7 @@ function renderPanes() {
     // 多窗格時焦點換到這一格：角框閃一下（看得出打字會進哪一格；fx.css 的 .pane.fx-focus）
     const was = p.el.classList.contains('focused');
     p.el.classList.toggle('focused', p.id === focusedId && panes.length > 1);
+    p.el.classList.toggle('unfocused', p.id !== focusedId && panes.length > 1); // 其他窗格的標題退一階（chat.css）
     if (!was && p.el.classList.contains('focused')) replayClass(p.el, 'fx-focus', 800);
   }
 }

@@ -21,7 +21,9 @@ import { runHistoryScroll, installMeter } from './older-scroll.mjs';
 import { png } from './lightbox-mem.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const OUT = path.join(here, 'out', 'live');
+// MYRIAGENT_PROBE_OUT=<名稱>：輸出改到 out-<名稱>/（同 probe.mjs），把情境以 --only 拆開同時跑
+const OUT_NAME = String(process.env.MYRIAGENT_PROBE_OUT || '').replace(/[^\w-]/g, '');
+const OUT = OUT_NAME ? path.join(here, 'out-' + OUT_NAME) : path.join(here, 'out', 'live');
 const ONLY = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? String(process.argv[i + 1] || '').split(',').filter(Boolean) : null; })();
 const onlyMatch = (name) => !ONLY || ONLY.some((p) => name.startsWith(p));
 const HEADED = process.argv.includes('--headed');

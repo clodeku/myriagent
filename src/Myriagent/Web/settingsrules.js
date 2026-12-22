@@ -83,6 +83,20 @@ export function modelText(m) {
 }
 
 /**
+ * 模型鈕上的字（2026-12-22）：「預設（Opus 5.5）」只寫 Opus 5.5——九宮格的窗格放不下整段，看到的是「預設（Op…」，最要緊的模型名稱反而不見了。
+ * 是不是預設寫在滑過的說明與選單裡（照 modelText）
+ */
+export function modelButtonText(m) {
+  if (!m) return '';
+  if (m.value === 'default') {
+    if (m.resolved) return m.resolved;
+    const inner = /^預設（(.+)）$/.exec(m.label || ''); // Codex 的清單把模型寫在名稱裡；「建議」不是模型名稱
+    if (inner && inner[1] !== '建議') return inner[1];
+  }
+  return modelText(m);
+}
+
+/**
  * 推理強度鈕的文字（2026-11-12 使用者要求：選「預設」時也顯示實際是哪個強度）：預設而且知道它是哪個強度時「預設（中）」，
  * 不知道時「預設」；其他照名稱，目前的模型不支援時加「（不支援）」。labels 是強度的中文名稱（store.EFFORT_LABEL）
  */

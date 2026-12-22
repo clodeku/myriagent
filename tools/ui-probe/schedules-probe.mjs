@@ -175,6 +175,16 @@ export async function runSchedules(ctx, vp) {
   check('schedDetailAgentTasks', st.agentTasks.length === 5 && /診斷最近一次失敗/.test(st.agentTasks[0]), st.agentTasks);
   check('schedDetailLinks', st.links.some((t) => /建立它的對話：筆記庫同步/.test(t)), st.links);
   check('schedNoHorizontalScroll', st.overflowX === false, st.overflowX);
+  // 每一張表的表頭與各列欄位左緣都對齊（2026-12-22：以前每一列各算各的欄寬，表頭和內容歪掉）；最後一欄的按鈕沒有被裁掉
+  const colsOf = () => page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('#schedules .sch-table > .sch-row'));
+    const left = (r) => Array.from(r.children).filter((c) => getComputedStyle(c).display !== 'none').map((c) => Math.round(c.getBoundingClientRect().left * 2) / 2);
+    const table = rows[0].parentElement.getBoundingClientRect();
+    return { tables: new Set(rows.map((r) => r.parentElement)).size, head: rows[0].classList.contains('sch-th'), kinds: [...new Set(rows.map((r) => left(r).join(',')))],
+      actsInside: rows.every((r) => { const a = r.querySelector('.sch-acts'); return !a || Math.max(...Array.from(a.children).map((x) => x.getBoundingClientRect().right)) <= table.right - 8; }) };
+  });
+  const cols = await colsOf();
+  check('schedColumnsAligned', cols.tables === 2 && cols.head && cols.kinds.length === 1 && cols.kinds[0].split(',').length === (vp.w > 1280 ? 8 : 7) && cols.actsInside, cols);
   check('schedTitle', (await page.title()) === 'Clode Myriagent － 排程', await page.title());
   const layout = await until(() => host.last('layout', (m) => m.layout && m.layout.view === 'schedules'), 3000);
   check('schedViewSavedInLayout', !!layout, layout && layout.layout);

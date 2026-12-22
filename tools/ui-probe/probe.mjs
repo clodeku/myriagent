@@ -43,7 +43,8 @@ import { fakeMic } from './fake-mic.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 // MYRIAGENT_PROBE_WEB：改用別的網頁資料夾（例如 git archive 取出的舊版，做前後比較；--perf 的量測用）
 const WEB = process.env.MYRIAGENT_PROBE_WEB || path.resolve(here, '..', '..', 'src', 'Myriagent', 'Web');
-const OUT = path.join(here, 'out');
+// MYRIAGENT_PROBE_OUT=<名稱>：輸出改寫到 out-<名稱>/（開頭只清空它），不同模組就能同時跑（例如 --fx 與 --dash 各給一個名稱；別用 remote、conv）
+const OUT = path.join(here, process.env.MYRIAGENT_PROBE_OUT ? 'out-' + process.env.MYRIAGENT_PROBE_OUT.replace(/[^\w-]/g, '') : 'out');
 const ORIGIN = F.ORIGIN;
 // 與宿主回應 index.html 時帶的 CSP 相同
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; " +
@@ -2137,6 +2138,33 @@ async function runSideTabs(vp) {
     && !b.left && !b.pressed && b.title === '分頁改到左側' && b.stripH === 35, st);
   await shot(page, 'side-tabs-' + vp.w);
 
+  // 2026-12-22：沒有狀態的分頁不留狀態圖示的空位，標題用到右緣；滑過時關閉鈕疊在右端、標題的寬度不變。
+  // 多窗格時看得出目前在哪一格：作用中的窗格標題列上緣一條帳戶色（分頁在左側時），其他窗格的標題退一階
+  const room = () => page.evaluate(() => {
+    const t = Array.from(document.querySelectorAll('#workspace .pane[data-pane="p1"] .tab')).find((x) => !x.classList.contains('active') && !x.classList.contains('has-state'));
+    if (!t) return null;
+    const r = t.getBoundingClientRect(), n = t.querySelector('.tab-title').getBoundingClientRect(), x = t.querySelector('.tab-x').getBoundingClientRect();
+    return { key: t.dataset.key, title: Math.round(n.width), gap: Math.round(r.right - n.right), x: x.width > 0, xInside: x.right <= r.right && x.top >= r.top && x.bottom <= r.bottom };
+  });
+  const room0 = await room();
+  if (room0) await page.hover(`#workspace .pane[data-pane="p1"] .tab[data-key="${room0.key}"] .tab-dot`);
+  const room1 = await room();
+  await page.mouse.move(vp.w - 20, 10);
+  check('sideTabsTitleRoom', !!room0 && room0.gap <= 8 && !room0.x && room1.x && room1.xInside && room1.title === room0.title, { room0, room1 });
+  const cueOf = () => page.evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll('#workspace .pane')).map((p) => {
+    const v = (name) => { const i = document.createElement('i'); i.style.color = 'var(' + name + ')'; p.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+    const ch = p.querySelector('.conv:not([hidden]) .ch'), t = getComputedStyle(ch.querySelector('.ch-title')).color;
+    return [p.dataset.pane, { line: /inset/.test(getComputedStyle(ch).boxShadow), title: t === v('--text-hi') ? 'hi' : t === v('--text-2') ? '2' : t }];
+  })));
+  const cue0 = await cueOf();
+  await page.click('#workspace .pane[data-pane="p2"] .ch-sub');
+  await settle(page, 200);
+  const cue1 = await cueOf();
+  await page.click('#workspace .pane[data-pane="p1"] .conv:not([hidden]) .ch-sub', { position: { x: 4, y: 4 } });
+  await settle(page, 200);
+  check('paneFocusCue', cue0.p1.line && cue0.p1.title === 'hi' && !cue0.p2.line && cue0.p2.title === '2'
+    && !cue1.p1.line && cue1.p1.title === '2' && !cue1.p2.line && cue1.p2.title === 'hi', { cue0, cue1 });
+
   // 回覆裡一行不換行的長指令不能把內容區撐寬（2026-11-07 使用者回報：分頁放左側時對話框右邊被截掉）
   const fit = await page.evaluate(() => {
     const pane = document.querySelector('#workspace .pane[data-pane="p1"]');
@@ -3287,6 +3315,13 @@ async function runTokens(vp) {
   check('tokensFit', Object.values(r0).filter((r) => r.shown).every((r) => r.fit && r.fit.ok && !r.fit.clipped)
     && !!r0.a2.fit && r0.a2.fit.nextLeft !== null && r0.a2.tags.length === 0 && r0.a2.sep && r0.a1.tags.length === 0 && r0.a1.sep && r0.a6.tags.join('/') === 'in/out',
     Object.fromEntries(Object.entries(r0).map(([k, v]) => [k, { fit: v.fit, tags: v.tags, sep: v.sep }])));
+  // 小數點、逗號在自己那一格的正中間、佔的寬度是 .55 個字（2026-12-22：以前格子比字窄，符號往右溢出、貼著後面的數字）
+  const seps = await page.evaluate(() => Array.from(document.querySelectorAll('#sidebar .macct-tok .mtok-c.sep')).filter((e) => e.getBoundingClientRect().width > 0).map((e) => {
+    const g = document.createRange(); g.selectNodeContents(e);
+    const a = e.previousElementSibling.getBoundingClientRect(), b = e.nextElementSibling.getBoundingClientRect(), t = g.getBoundingClientRect();
+    return { ch: e.textContent, off: Math.round(((t.left + t.right) / 2 - (a.right + b.left) / 2) * 100) / 100, room: Math.round((b.left - a.right) / a.width * 100) / 100 };
+  }));
+  check('tokensSepCentered', seps.length >= 3 && seps.every((x) => Math.abs(x.off) <= 0.3 && Math.abs(x.room - 0.55) <= 0.05), seps);
   // 狀態那一行的方案名稱換成 token 數，卡片背景沒有淡淡的方案名稱（2026-10-23 拿掉）；卡片還是兩行高（跟沒有 token 的 a4 一樣高）；沒有數字雨的 canvas
   check('tokensReplacePlan', r0.a1.subText === null && Object.values(r0).every((r) => !r.mark)
     && r0.a1.height === r0.a4.height && Object.values(r0).every((r) => !r.canvas),
@@ -3483,7 +3518,11 @@ function dashGridOf() {
     // 按鈕列看得到的按鈕都要看得到圖示（窄卡片只留圖示時不能連圖示一起藏掉）
     const blankButtons = Array.from(c.querySelectorAll('.acard-foot .btn')).filter((b) => b.getBoundingClientRect().width > 0)
       .filter((b) => { const ic = b.querySelector('.ic'); return !ic || ic.getBoundingClientRect().width === 0; }).map((b) => b.className);
-    return { key: c.dataset.key, width: Math.round(c.getBoundingClientRect().width), ringRows: ringTops.size, footRows: footTops.size, overflow, wide, blankButtons };
+    // 並排的時間窗：走勢線同一條底線，和上面的字至少隔 10px
+    const sparks = Array.from(c.querySelectorAll('.rings > .ring-col')).map((x) => ({ bottom: Math.round(x.querySelector('.spark').getBoundingClientRect().bottom),
+      gap: x.querySelector('.spark').getBoundingClientRect().top - Math.max(...Array.from(x.querySelectorAll('.ring-meta > :not(.spark)')).map((y) => y.getBoundingClientRect().bottom)) }));
+    const sparkLine = new Set(sparks.map((s) => s.bottom)).size <= 1 && sparks.every((s) => s.gap >= 9.5);
+    return { key: c.dataset.key, width: Math.round(c.getBoundingClientRect().width), ringRows: ringTops.size, footRows: footTops.size, overflow, wide, blankButtons, sparkLine, sparks };
   });
   return { cols, cards };
 }
@@ -3543,7 +3582,7 @@ async function runDashGrid() {
     await settle(app.page, 1300); // 圓環長出、卡片開場的掃描
     const g = await app.page.evaluate(dashGridOf);
     grids[s.w] = g;
-    if (g.cols !== s.cols || g.cards.some((c) => c.ringRows > 1 || c.footRows !== 1 || c.overflow || c.blankButtons.length)) ok = false;
+    if (g.cols !== s.cols || g.cards.some((c) => c.ringRows > 1 || c.footRows !== 1 || c.overflow || c.blankButtons.length || !c.sparkLine)) ok = false;
     await shot(app.page, 'dash-grid-' + s.w);
     await closeApp(app);
   }
@@ -3825,6 +3864,16 @@ async function runVisualChecks() {
     // 輸入框下方的 token 數：2026-10-25 曾是深藍偏靛（深色底上約 3:1，門檻放寬到 2.8），2026-10-26 改回綠、再深一點，深淺色都要 4.5（同 fx-probe 的 fxTokenGreen）
     const tok = await page.evaluate(contrastOf, '.cinfo .ci-turn');
     if (tok === null || tok < 4.5) low[theme + ' .cinfo .ci-turn'] = tok;
+    // 側欄過時的用量圓環（只有圓環變淡、字不變淡）；執行中一明一暗的字停在最暗的那一刻量
+    for (const s of ['.macct-meters.stale .mmeter-n', '.macct-meters.stale .mmeter-reset', '.macct-tok .mtok-n.zero']) {
+      const r = await page.evaluate(contrastOf, s);
+      if (r === null || r < 4.5) low[theme + ' ' + s] = r;
+    }
+    for (const s of ['.runline:not(.idle) .run-text', '.conv.running .todo-cur']) {
+      await page.evaluate((x) => { for (const a of document.querySelector(x).getAnimations()) { a.pause(); a.currentTime = a.effect.getTiming().duration / 2; } }, s);
+      const r = await page.evaluate(contrastOf, s);
+      if (r === null || r < 4.5) low[theme + ' ' + s] = r;
+    }
     await page.click('#viewSwitch [data-view="dashboard"]');
     await sleep(500);
     for (const s of ['.note.dim', '.pill.st-ready', '.pill.st-notLoggedIn', '.ccard-rows dt']) {
@@ -6599,6 +6648,30 @@ async function runContext(vp) {
   const none = await state();
   check('contextHiddenWithoutData', !!none && !none.shown, none);
   await closeApp(app);
+
+  // 九宮格的窗格（對話欄約 510px，2026-12-22）：收起「@」鈕與百分比，權限與模型的名稱完整看得到；
+  // 按鈕最多的情況（執行中的停止鈕＋Codex 工具）先縮「Codex 工具」，送出鈕照樣在輸入列裡
+  const mid = await openApp('composer-mid', { vp: { w: 1500, h: 800 }, layout: { panes: [{ id: 'p1', tabs: ['c1'], active: 'c1' }, { id: 'p2', tabs: ['c2'], active: 'c2' }], focusedPane: 'p1', sidebarCollapsed: false, view: 'chat' } });
+  await waitConv(mid.page, 'c1');
+  await waitConv(mid.page, 'c2');
+  mid.host.data.c2.header = Object.assign({}, mid.host.data.c2.header, { running: true, status: '思考中', startedAt: Date.now() });
+  mid.host.pushHeader('c2');
+  await mid.page.fill('.conv[data-conv="c2"] .cinput', '再加一則');
+  await settle(mid.page, 300);
+  const barOf = (id) => mid.page.evaluate((s) => {
+    const root = document.querySelector(s), vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+    const full = (e) => vis(e) && e.scrollWidth <= e.clientWidth + 1;
+    const bar = root.querySelector('.cbar').getBoundingClientRect(), send = root.querySelector('.cbtn.send'), model = root.querySelector('.pick[title^="模型"]');
+    return { col: root.querySelector('.conv-col').clientWidth, at: vis(root.querySelector('.cbar > .ibtn.at')), pct: vis(root.querySelector('.ctxm-n')), perm: full(root.querySelector('.perm-label')),
+      model: model.querySelector('.pick-label').textContent, modelFull: full(model.querySelector('.pick-label')), effortFull: full(root.querySelector('.pick.effort .pick-label')), modelTitle: model.title,
+      codex: vis(root.querySelector('.codex-tools')), stop: vis(root.querySelector('.cbtn.stop')), send: vis(send), sendInside: send.getBoundingClientRect().right <= bar.right - 4 };
+  }, '.conv[data-conv="' + id + '"]');
+  const midBars = { c1: await barOf('c1'), c2: await barOf('c2') };
+  await mid.page.locator('.conv[data-conv="c2"] .cbox').screenshot({ path: path.join(OUT, 'composer-mid-dark.png') });
+  report.screenshots.push('composer-mid-dark.png');
+  check('composerMidPane', Object.values(midBars).every((b) => b.col > 500 && b.col <= 580 && !b.at && !b.pct && b.perm && b.modelFull && b.effortFull && b.send && b.sendInside)
+    && midBars.c1.model === 'Opus 5.5' && /^模型：預設（Opus 5\.5）/.test(midBars.c1.modelTitle) && midBars.c2.codex && midBars.c2.stop, midBars);
+  await closeApp(mid);
 
   // 4 個窗格的窄對話欄（500px 以下）：平常收起（權限、模型、推理強度的字不會因為多了圓環而被擠短）；
   // 接近上限才出現，只留圓環（百分比在說明裡），送出鈕照樣在窗格內

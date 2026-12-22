@@ -11,7 +11,7 @@ namespace MyriagentHub.Sync;
 /// （<see cref="CommandResults.ForwardFinal"/>）。判斷依 sync.db，不靠記憶體：追蹤被擠掉、伺服器重啟前送出的列也會結束。候選先以唯讀連線找（不在寫入者裡掃表）。</item>
 /// <item>durable 的 busy／expired 重送：到期的排進 <see cref="DurableCommands"/>（<see cref="DurableCommands.RunDue"/>）。</item>
 /// <item>每 <see cref="CommandStateRules.RescanIntervalMs"/>（60 秒）：durable 超過 7 天的標成 expired、重掃 pending（<see cref="DurableCommands.Rescan"/>）。</item>
-/// <item>每 <see cref="PruneIntervalMs"/>（24 小時）：清掉結束滿 30 天的列（<see cref="PruneAsync"/>；啟動時另由 <see cref="CommandStartup"/> 做第一次）。</item>
+/// <item>每 <see cref="PruneIntervalMs"/>（24 小時）：清掉結束滿 30 天的列（<see cref="PruneAsync"/>；第一次在啟動 <see cref="FirstPruneDelayMs"/> 之後）。</item>
 /// <item>整理追蹤（<see cref="CommandTracker.Prune"/>）。</item>
 /// </list>
 /// 啟動掃描（<see cref="StartupScanAsync"/>）也在這裡，由啟動工作在任何連線之前呼叫
@@ -25,13 +25,19 @@ internal sealed class CommandMaintenance(SyncWriter writer, CommandStore store, 
     /// <summary>多久清理一次（D28）</summary>
     public const long PruneIntervalMs = 24L * 60 * 60 * 1000;
 
+    /// <summary>
+    /// 啟動多久之後做第一次清理。不在啟動步驟裡做：逐列讀寫，停機複製資料庫之後磁碟快取是冷的，一批 500 列就可能超過部署的 60 秒健康閘門
+    /// （2026-12-22 實際發生過，部署因此回滾）；晚幾分鐘清沒有差別
+    /// </summary>
+    public const long FirstPruneDelayMs = 5L * 60 * 1000;
+
     private readonly SemaphoreSlim sweepGate = new(1, 1);
 
     /// <summary>上一次重掃 durable 的時間（第一次在啟動 60 秒後：剛上線的連線由 Prove 處理）</summary>
     private long lastRescanAt = time.GetUtcNow().ToUnixTimeMilliseconds();
 
-    /// <summary>上一次清理的時間（啟動時由啟動工作做第一次）</summary>
-    private long lastPruneAt = time.GetUtcNow().ToUnixTimeMilliseconds();
+    /// <summary>上一次清理的時間（一開始往前推，讓第一次落在啟動 <see cref="FirstPruneDelayMs"/> 之後）</summary>
+    private long lastPruneAt = time.GetUtcNow().ToUnixTimeMilliseconds() - PruneIntervalMs + FirstPruneDelayMs;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

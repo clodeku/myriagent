@@ -38,7 +38,7 @@ node conv-probe.mjs --control                   # 陽性對照：另放一個沒
 node --test filelinks.test.mjs && node filelinks-probe.mjs   # 回覆中的本機檔案連結：桌面另存／開啟／燈箱、網頁 fileFetch 下載與燈箱預覽，輸出 out/filelinks/
 ```
 
-`probe.mjs` 開頭清掉整個 `out/`（含 `out/live/`），所以 `probe.mjs` 與 `live-probe.mjs` 不要同時跑；其他各自只清自己的資料夾。`conv-probe.mjs` 和 `tools/hub-e2e` 的工具共用序列化鎖（`../hub-e2e/lock.mjs`）。改到網頁（`src/Myriagent/Web/**`）或 `src/MyriagentHub/wwwroot/` 時，這幾支都要過（另見根目錄 `CLAUDE.md`）。
+`probe.mjs` 開頭清掉整個 `out/`（含 `out/live/`），所以 `probe.mjs` 與 `live-probe.mjs` 不要同時跑（要同時跑幾個 `probe.mjs` 模組、或把 `live-probe.mjs` 的情境以 `--only` 拆成幾份同時跑時，各給一個 `MYRIAGENT_PROBE_OUT=<名稱>`，輸出改寫到 `out-<名稱>/`；`live-probe` 拆成五份約 3 分鐘，`hubLongTasks` 量長工作、電腦忙時要單獨重跑；量效能的 `--perf` 還是單獨跑）；其他各自只清自己的資料夾。`conv-probe.mjs` 和 `tools/hub-e2e` 的工具共用序列化鎖（`../hub-e2e/lock.mjs`）。改到網頁（`src/Myriagent/Web/**`）或 `src/MyriagentHub/wwwroot/` 時，這幾支都要過（另見根目錄 `CLAUDE.md`）。
 
 | 檔案 | 內容 |
 |---|---|

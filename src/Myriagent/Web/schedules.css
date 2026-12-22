@@ -67,14 +67,19 @@
 .sch-tl-axis { position: relative; height: 16px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .sch-tl-axis .tick { position: absolute; transform: translateX(-50%); }
 
-/* 清單 */
+/* 清單。欄寬由整張表決定、每一列以 subgrid 沿用（2026-12-22）：以前每一列各自是一個 grid，最後一欄的按鈕有幾顆、「1fr」就各算各的，
+   表頭（最後一欄是空的）因此和下面的欄位對不上。第一欄與最後一欄含列的左右內距（subgrid 的內距算在邊上的欄裡）；
+   最後一欄至少留兩顆按鈕加「交給代理」的寬度，同一頁的幾張表（各電腦、定時訊息）也對得齊 */
 .sch-group { margin-bottom: 16px; }
 .sch-gh { display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; color: var(--text-hi); }
 .sch-gh .gdot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
-.sch-table { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-app); }
+.sch-table {
+  display: grid; grid-template-columns: 34px minmax(150px, 1.4fr) minmax(110px, 1fr) minmax(110px, .9fr) 92px 80px minmax(110px, 1fr) minmax(150px, auto); column-gap: 10px;
+  border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-app);
+}
 .sch-row {
-  display: grid; grid-template-columns: 22px minmax(150px, 1.4fr) minmax(110px, 1fr) minmax(110px, .9fr) 92px 80px minmax(110px, 1fr) auto;
-  align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; cursor: pointer;
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
+  align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12.5px; cursor: pointer;
 }
 .sch-row:last-child { border-bottom: 0; }
 .sch-row:hover:not(.sch-th) { background: var(--bg-hover); }
@@ -105,7 +110,7 @@
 .sch-empty { display: flex; align-items: center; gap: 8px; padding: 18px 4px; color: var(--text-3); font-size: 13px; }
 .sch-empty.err { color: var(--red); }
 @media (max-width: 1280px) {
-  .sch-row { grid-template-columns: 22px minmax(140px, 1.4fr) minmax(100px, 1fr) minmax(100px, .9fr) 80px minmax(100px, 1fr) auto; }
+  .sch-table { grid-template-columns: 34px minmax(140px, 1.4fr) minmax(100px, 1fr) minmax(100px, .9fr) 80px minmax(100px, 1fr) minmax(150px, auto); }
   .sch-row > :nth-child(5) { display: none; }
 }
 

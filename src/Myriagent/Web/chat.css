@@ -23,6 +23,10 @@
 .conv.short-head.with-launch .ch-top > .grow + .ibtn { margin-left: auto; }
 .conv.short-head .lbar { order: 3; flex-basis: 100%; }
 .ch-title { flex: 0 1 auto; min-width: 48px; display: flex; font-size: 13.5px; font-weight: 600; color: var(--text-hi); }
+/* 多窗格時看得出目前在哪一格（2026-12-22；workspace.js 的 .focused／.unfocused，只有一格時兩個都沒有）：其他窗格的標題退一階；
+   分頁在上方時作用中的分頁上緣已經有一條帳戶色（app.css 的 .tab.focused），分頁在左側時畫在標題列上緣 */
+.pane.unfocused .ch-title { color: var(--text-2); }
+.pane.focused.tabs-left .ch { box-shadow: inset 0 2px 0 var(--acc); }
 .ch-title-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 /* 標題放不下時的跑馬燈（conversation.js 的 fitTitle 加 .marquee、算好 --mq-dist 與 --mq-dur）：來回捲動、兩端停一下，滑鼠移上去暫停。
    無限循環只動 transform；減少動態或關掉動態效果（data-fx="off"）時不捲動，照舊以「…」截斷 */
@@ -790,14 +794,14 @@
 /* ───── 輸入區 ───── */
 .dock { position: relative; flex: none; width: 100%; max-width: 800px; margin: 0 auto; padding: 0 24px 10px; }
 .jump {
-  position: absolute; left: 50%; bottom: calc(100% + 10px); z-index: 6; transform: translateX(-50%);
+  position: absolute; right: 24px; bottom: calc(100% + 10px); z-index: 6; /* 靠右、對齊輸入框右緣：在正中間會蓋住正在讀的那幾行（2026-12-22） */
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 10px; border-radius: 999px;
   background: var(--bg-elev); box-shadow: var(--shadow-2); color: var(--text-hi); font-size: 12px;
   transition: transform 160ms var(--ease-out), opacity 160ms var(--ease-out);
 }
-@starting-style { .jump { opacity: 0; transform: translateX(-50%) translateY(4px); } }
+@starting-style { .jump { opacity: 0; transform: translateY(4px); } }
 .jump .ic { width: 14px; height: 14px; }
-.jump:active { transform: translateX(-50%) scale(.96); }
+.jump:active { transform: scale(.96); }
 
 /* ───── 執行列（launchbar.js）：標題列第二行、git 晶片後面，工作資料夾是視窗程式專案時才出現；「輸出」鈕靠右。
    和晶片一樣高（24px），標題列不因它長高；窗格窄到第二行放不下、或標題列擠回一行時，自己換到下一行（窄窗格的 @container pane、
@@ -905,7 +909,7 @@
   --tone: var(--tone-neutral);
   height: 24px; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; gap: 6px; padding: 0 7px 0 9px; margin: 0 2px; border-radius: 999px;
   color: var(--tone); background: color-mix(in srgb, var(--tone) 12%, transparent); border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
-  font-size: 12px; white-space: nowrap; flex: 0 1 auto;
+  font-size: 12px; white-space: nowrap; flex: none; /* 權限模式最多四個字，放不下時由後面的代理、模型等名稱縮短；很窄的窗格才跟著縮（下面的 440px） */
 }
 .perm[data-tone="edit"] { --tone: var(--tone-edit); }
 .perm[data-tone="plan"] { --tone: var(--tone-plan); }
@@ -920,6 +924,10 @@
   height: 24px; min-width: 0; max-width: 180px; overflow: hidden; display: inline-flex; align-items: center; gap: 4px; padding: 0 5px 0 8px;
   border-radius: 6px; color: var(--text-2); font-size: 12px; white-space: nowrap; flex: 0 1 auto;
 }
+/* 放不下時縮短的先後（flex-shrink 的比重）：先縮「Codex 工具」（字是固定的），再縮代理與風格的名稱、模型，最後才是推理強度 */
+.pick.codex-tools { flex-shrink: 8; }
+.pick[data-field] { flex-shrink: 2; }
+.pick.effort { flex-shrink: .25; }
 .pick:hover, .pick.is-open { background: var(--bg-hover); color: var(--text-hi); }
 .pick-pre { color: var(--text-3); flex: none; }
 .pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1078,9 +1086,18 @@
   .thread { padding: 16px 16px 10px; }
   .lp-inner { padding: 6px 10px 6px 16px; }
   .dock { padding: 0 14px 8px; }
+  .jump { right: 14px; }
   .pick-pre { display: none; }
   .pick { max-width: 120px; }
   .draft { padding-top: 5vh; }
+}
+/* 九宮格的窗格（對話欄約 510px，2026-12-22）：先收「@」鈕（直接打 @ 一樣）與上下文的百分比（圓環還在、滑過有說明），
+   模型的名稱才看得到；Codex 的對話多一顆「Codex 工具」，再拿掉下拉箭頭（點了照樣開選單） */
+@container col (max-width: 580px) {
+  .cbar > .ibtn.at { display: none; }
+  .ctxm-n { display: none; }
+  .ctxm { padding: 0 4px; }
+  .cbar:has(> .codex-tools:not([hidden])) :is(.perm-chev, .pick-chev) { display: none; }
 }
 /* 輸入框下方那一行：燈號只留顏色點（名稱與量到的速率在滑過的說明裡），token 數與速度才放得下 */
 @container col (max-width: 560px) {
@@ -1088,21 +1105,21 @@
   .ci-leds { gap: 6px; }
 }
 @container col (max-width: 500px) {
-  .cbar > .ibtn.at { display: none; }
   /* 上下文提示：平常收起（權限與模型的名稱不被擠短），接近上限（warn 以上）才出現，只留圓環（百分比在滑過的說明裡） */
   .ctxm[data-sev="ok"] { display: none; }
-  .ctxm-n { display: none; }
-  .ctxm { padding: 0 4px; }
   .perm-label { max-width: 76px; }
   .pick { max-width: 92px; }
   .card-keys { display: none; }
   .att-img, .att-vid { width: 110px; height: 80px; }
 }
-/* 很窄（4 欄的窗格）：權限、模型、推理強度拿掉下拉箭頭（點了照樣開選單），名稱多留幾個字；
-   「繼續」鈕收起來——執行中多了停止鈕，再多它一顆，送出鈕就被擠出窗格（12 個窗格時每欄約 250px） */
-@container col (max-width: 360px) {
+/* 一列放不下所有固定寬度的鈕：權限名稱也跟著縮，停止、送出鈕才不會被擠出窗格；
+   權限、模型、推理強度拿掉下拉箭頭（點了照樣開選單），名稱多留幾個字 */
+@container col (max-width: 440px) {
+  .perm { flex-shrink: .5; padding: 0 8px; }
   .perm-chev, .pick-chev { display: none; }
-  .perm { padding: 0 8px; }
+}
+/* 很窄（4 欄的窗格）：「繼續」鈕收起來——執行中多了停止鈕，再多它一顆，送出鈕就被擠出窗格（12 個窗格時每欄約 250px） */
+@container col (max-width: 360px) {
   .cbar > .ibtn.cont { display: none; }
 }
 /* 窄到放不下（小視窗又開了 4 欄）：模型與推理強度收起來、權限只留顏色點（標題寫著模式）、圖示鈕只留第一個（附件），

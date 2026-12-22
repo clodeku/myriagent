@@ -5,6 +5,7 @@ using Myriagent.Security;
 using Myriagent.Sync;
 using MyriagentHub.Audit;
 using MyriagentHub.Data;
+using MyriagentHub.Hosting;
 using MyriagentHub.Realtime;
 using MyriagentHub.Sync;
 using MyriagentHub.Tests.TestSupport;
@@ -572,6 +573,27 @@ public sealed class DurableCommandTests
         });
         (await maintenance.PruneAsync()).Should().Be(more.Count);
         EventLogTests.Count(host, "SELECT COUNT(*) FROM commands").Should().Be(2);
+    }
+
+    [Fact]
+    public async Task 啟動步驟不清理_啟動幾分鐘後的維護才做第一次清理()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        var writer = host.Services.GetRequiredService<SyncWriter>();
+        var store = host.Services.GetRequiredService<CommandStore>();
+        var maintenance = host.Services.GetRequiredService<CommandMaintenance>();
+        var now = host.Clock.NowMs;
+        await writer.WriteAsync(context => InsertFinished(context, store, SyncIds.NewUlid(now - 40 * Day), SyncIds.NewDeviceId(), doneAt: now - 40 * Day));
+
+        // 清理逐列讀寫、會隨資料長大：放在啟動步驟裡，磁碟快取冷的時候就過不了部署的 60 秒健康閘門
+        await host.Services.GetServices<IStartupTask>().OfType<CommandStartup>().Single().RunAsync(CancellationToken.None);
+        host.Clock.Advance(TimeSpan.FromMilliseconds(CommandMaintenance.FirstPruneDelayMs / 2));
+        await maintenance.SweepAsync();
+        EventLogTests.Count(host, "SELECT COUNT(*) FROM commands").Should().Be(1, "還沒到第一次清理的時間");
+
+        host.Clock.Advance(TimeSpan.FromMilliseconds(CommandMaintenance.FirstPruneDelayMs));
+        await maintenance.SweepAsync();
+        EventLogTests.Count(host, "SELECT COUNT(*) FROM commands").Should().Be(0);
     }
 
     // ───── 營運計數（D30） ─────

@@ -542,8 +542,8 @@
     opacity: 0; animation: fx-glide 3s linear infinite;
   }
 
-  /* 執行列：文字一明一暗、尾端的方塊音量計（兩組高低不同的四根方塊輪流顯示，看起來在跳） */
-  .runline:not(.idle) .run-text, .it-thinking.running .think-label, .conv.running .todo-cur { animation: fx-dim 2.2s ease-in-out infinite; }
+  /* 執行列：文字一明一暗（最暗的時候也看得清楚：顏色取內文與次要文字之間、只暗到 .82）、尾端的方塊音量計（兩組高低不同的四根方塊輪流顯示，看起來在跳） */
+  .runline:not(.idle) .run-text, .it-thinking.running .think-label, .conv.running .todo-cur { color: color-mix(in srgb, var(--text), var(--text-2)); animation: fx-dim-text 2.2s ease-in-out infinite; }
   .runline:not(.idle)::before, .runline:not(.idle)::after {
     content: ""; flex: none; width: 15px; height: 11px;
     mask: repeating-linear-gradient(to top, #000 0 2px, transparent 2px 3px);
@@ -610,7 +610,7 @@
   .bg-ring { animation: fx-rot 6s linear infinite; }
   .conv.bg-wait .cbox { --fx-bracket: color-mix(in srgb, var(--acc) 60%, transparent); --fx-led: color-mix(in srgb, var(--acc) 75%, transparent); }
   .conv.bg-wait .cbox::after { animation: fx-breathe 3.2s ease-in-out infinite; }
-  .runline.bg .run-text { animation: fx-dim 3.2s ease-in-out infinite; }
+  .runline.bg .run-text { color: color-mix(in srgb, var(--text), var(--text-2)); animation: fx-dim-text 3.2s ease-in-out infinite; }
 
   /* 瀏覽器版重新連線中（hub-status 的 reconnecting、connecting）：下緣一道光滑過，連上就停（同執行中的光帶，只動 transform） */
   .hub-status:is([data-kind="reconnecting"], [data-kind="connecting"])::after {
@@ -997,6 +997,7 @@
 /* 25% 寬的光帶從容器左緣滑到右緣（自身寬度的 3 倍）、頭尾淡入淡出 */
 @keyframes fx-glide { 0% { transform: translateX(0); opacity: 0; } 12%, 88% { opacity: 1; } 100% { transform: translateX(300%); opacity: 0; } }
 @keyframes fx-dim { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+@keyframes fx-dim-text { 0%, 100% { opacity: 1; } 50% { opacity: .82; } } /* 給人讀的字用這個：fx-dim 最暗時只剩 2.5～3.1:1 */
 @keyframes fx-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 /* 方塊音量計的兩組輪流顯示 */
 @keyframes fx-vu-a { 0% { opacity: .9; } 50% { opacity: 0; } }
@@ -1199,8 +1200,8 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 .ci-turn, .ci-rate { --tk: var(--mx); --tk-hi: var(--mx-hi); --tk-dim: var(--mx-dim); --tk-glow: var(--mx-glow); }
 /* 側欄帳戶卡的今日 token（2026-10-25 使用者要求：依各帳戶設定的顏色色系呈現、深淺色主題分開；2026-10-26 再要求 in 與 out 一深一淺）：
    由卡片的帳戶色（--acc）算出同色系的兩階——out 是主色、in 退一階：
-   深色主題 out 取帳戶的色相、oklch 0.64（在側欄底上約 5:1），in 暗一階（0.53，約 3.2:1、彩度也收一點）；
-   淺色主題 out 最深（0.40，約 9:1），in 淡一階（0.52，約 5:1，仍過 4.5:1）；兩階的亮度差約 1.55 倍（深色）／1.7 倍（淺色）。
+   深色主題 out 取帳戶的色相、oklch 0.71（在側欄底上約 6.5:1），in 暗一階（0.62，至少 4.5:1、彩度也收一點；2026-12-22 以前是 0.64／0.53，in 只有約 3.2:1）；
+   淺色主題 out 最深（0.40，約 9:1），in 淡一階（0.52，約 5:1）；兩階的亮度差約 1.45 倍（深色）／1.7 倍（淺色）。
    彩度設上限，黃、綠這類亮色不刺眼。解碼鎖定那一下的高亮兩個共用：深色主題是很淡的同色、淺色主題是更深的同色。
    亂碼、標籤、發光由各自的 --tk 算（in 的標籤與數字掛 .mtok-in，--tk 換成 --tk-in 後重算 --tk-dim、--tk-glow；自訂屬性繼承的是算好的值，不重算就會沿用 out 的）。
    不支援相對色語法（oklch(from …)）的瀏覽器以 color-mix 往黑調 */
@@ -1217,7 +1218,7 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 }
 @supports (color: oklch(from red l c h)) {
   .macct-tok {
-    --tk-out: oklch(from var(--acc) 0.64 min(c, 0.18) h); --tk-in: oklch(from var(--acc) 0.53 min(c, 0.12) h);
+    --tk-out: oklch(from var(--acc) 0.71 min(c, 0.17) h); --tk-in: oklch(from var(--acc) 0.62 min(c, 0.12) h);
     --tk-hi: oklch(from var(--acc) 0.88 min(c, 0.05) h);
   }
   :root[data-theme="light"] .macct-tok {

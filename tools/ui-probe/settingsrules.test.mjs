@@ -154,6 +154,16 @@ test('modelText：「預設」有 resolved 時寫成「預設（模型）」，�
   assert.equal(R.modelText(null), '');
 });
 
+test('modelButtonText：按鈕上的「預設」只寫實際的模型名稱，其他和 modelText 一樣', () => {
+  assert.equal(R.modelButtonText({ value: 'default', label: '預設（建議）', resolved: 'Opus 5.5' }), 'Opus 5.5');
+  assert.equal(R.modelButtonText({ value: 'default', label: '預設（gpt-6.1-sol）' }), 'gpt-6.1-sol', 'Codex 的清單把模型寫在名稱裡');
+  assert.equal(R.modelButtonText({ value: 'default', label: '預設（建議）' }), '預設（建議）', '「建議」不是模型');
+  assert.equal(R.modelButtonText({ value: 'default', label: '預設' }), '預設');
+  assert.equal(R.modelButtonText({ value: 'opus', label: 'Opus 5.5', resolved: 'x' }), 'Opus 5.5');
+  assert.equal(R.modelButtonText({ value: 'gpt-6-astra' }), 'gpt-6-astra');
+  assert.equal(R.modelButtonText(null), '');
+});
+
 test('effortText：「預設」知道實際強度時寫成「預設（中）」，不知道是「預設」；其他照名稱、不支援加註', () => {
   const L = { low: '低', medium: '中', high: '高', xhigh: '超高' };
   assert.equal(R.effortText('default', 'medium', L), '預設（中）');

@@ -13,12 +13,12 @@ namespace MyriagentHub.Sync;
 /// <item>訂閱 <see cref="OwnerAccountService.PasswordStateChanged"/> → <see cref="BrowserGateway.PushControl"/>（改密碼、重設擁有者時對每條已送過 init 的連線重送）。</item>
 /// <item>啟動掃描（<see cref="CommandMaintenance.StartupScanAsync"/>）：非 durable、還沒結束的標成 unknown，durable 的 delivered 改回 pending、到期的標成 expired。
 /// 失敗就讓啟動失敗（sync.db 寫不進去，伺服器本來就不能用）。</item>
-/// <item>第一次清理（<see cref="CommandMaintenance.PruneAsync"/>；之後每 24 小時）：失敗只記警告，下一次再清。</item>
+/// <item>清理（<see cref="CommandMaintenance.PruneAsync"/>）不在這裡做：會隨資料長大，由背景維護在啟動幾分鐘後做第一次（<see cref="CommandMaintenance.FirstPruneDelayMs"/>）。</item>
 /// <item>訂閱 <see cref="ConnectionRegistry.ConnectionProven"/>／<see cref="ConnectionRegistry.ConnectionRemoved"/> → <see cref="DurableCommands"/>（處理者只排工作）。</item>
 /// </list>
 /// </summary>
 internal sealed class CommandStartup(BrowserGateway gateway, OwnerAccountService owner, CommandMaintenance maintenance, DurableCommands durable,
-    ConnectionRegistry registry, ILogger<CommandStartup> log) : IStartupTask
+    ConnectionRegistry registry) : IStartupTask
 {
     /// <summary>
     /// 排在 sync.db（<see cref="StartupOrder.SyncDatabase"/>）、對話目錄（＋10）與對話未讀（＋20）之後：啟動掃描要讀寫 sync.db。
@@ -38,14 +38,6 @@ internal sealed class CommandStartup(BrowserGateway gateway, OwnerAccountService
         owner.PasswordStateChanged += gateway.PushControl;
 
         await maintenance.StartupScanAsync(cancellationToken);
-        try
-        {
-            await maintenance.PruneAsync(cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            log.LogWarning(ex, "遠端指令的第一次清理失敗（24 小時後再清）");
-        }
 
         registry.ConnectionProven -= durable.OnProven;
         registry.ConnectionProven += durable.OnProven;

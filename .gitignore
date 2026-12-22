@@ -12,8 +12,7 @@ TestResults/
 # 探針與量測的輸出（可由 tools/ 重新產生）
 tools/ui-probe/node_modules/
 tools/ui-probe/out/
-tools/ui-probe/out-remote/
-tools/ui-probe/out-conv/
+tools/ui-probe/out-*/
 tools/hub-e2e/node_modules/
 tools/**/out/
 *.log

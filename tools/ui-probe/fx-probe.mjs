@@ -1578,7 +1578,7 @@ export async function runFx(ctx, vp) {
     { kana, turnColor, greenSoft, greenBright, hues: [hueOf(greenSoft), hueOf(greenBright)], lum: [lum(greenSoft), lum(greenBright)], contrast: [contrast(greenSoft), contrast(greenBright)] });
 
   // 側欄帳戶卡的今日 token 依各帳戶的顏色色系（2026-10-25 使用者要求）、in 與 out 一深一淺（2026-10-26 使用者要求）：每張卡的兩個數字都和它的帳戶色同色相（±25°，帳戶色不是灰的才比），
-  // 深色主題 out 是主色（oklch 0.64；相對亮度依色相差一點，上限 0.31）、in 暗一階（out 的相對亮度至少是 in 的 1.3 倍），兩個都看得清楚（和窗格底色對比 ≥ 2.8）；
+  // 深色主題 out 是主色（oklch 0.71；相對亮度依色相差一點，上限 0.42）、in 暗一階（out 的相對亮度至少是 in 的 1.3 倍），兩個和 in／out 標籤在側欄底上都 ≥ 4.5:1（2026-12-22 以前 in 約 3.2、標籤約 2.0）；還沒有用量的 0 是灰色，只看對比；
   // in 的標籤也跟著暗一階（--tk-dim 在 .mtok-in 重算，沒重算會沿用 out 的）；幾張卡的顏色不一樣。淺色主題反過來（fxTokenAccountHueLight，在下面淺色的那一頁）。顏色以 canvas 換成 sRGB（算出來的是 oklch）
   const tokShades = (pg) => pg.evaluate(() => {
     const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
@@ -1589,7 +1589,7 @@ export async function runFx(ctx, vp) {
       const ns = t ? t.querySelectorAll(':scope > .mtok-v > .mtok-n') : [];
       const tags = t ? t.querySelectorAll(':scope > .mtok-tag') : [];
       return ns.length === 2 && tags.length === 2 ? { key: card.dataset.key, acc: rgb(getComputedStyle(card).getPropertyValue('--acc').trim()),
-        tin: col(ns[0]), tout: col(ns[1]), tagIn: col(tags[0]), tagOut: col(tags[1]), inMarked: ns[0].parentElement.classList.contains('mtok-in') && tags[0].classList.contains('mtok-in') } : null;
+        zero: ns[0].classList.contains('zero') && ns[1].classList.contains('zero'), tin: col(ns[0]), tout: col(ns[1]), tagIn: col(tags[0]), tagOut: col(tags[1]), inMarked: ns[0].parentElement.classList.contains('mtok-in') && tags[0].classList.contains('mtok-in') } : null;
     }).filter(Boolean);
   });
   const hsl = ([r, g, b]) => {
@@ -1604,15 +1604,16 @@ export async function runFx(ctx, vp) {
     const a = hsl(x.acc);
     const hueDiff = (v) => { const t = hsl(v); return a.h === null || t.h === null ? null : Math.round(Math.min(Math.abs(a.h - t.h), 360 - Math.abs(a.h - t.h))); };
     const cr = (v) => { const p = lum(rgbStr(v)), q = lum(bg); return Math.round((Math.max(p, q) + 0.05) / (Math.min(p, q) + 0.05) * 100) / 100; };
-    return { key: x.key, acc: rgbStr(x.acc), tin: rgbStr(x.tin), tout: rgbStr(x.tout), gray: a.s < 0.2, inMarked: x.inMarked,
+    return { key: x.key, zero: x.zero, acc: rgbStr(x.acc), tin: rgbStr(x.tin), tout: rgbStr(x.tout), gray: a.s < 0.2, inMarked: x.inMarked,
       hueIn: hueDiff(x.tin), hueOut: hueDiff(x.tout), lumIn: round3(lum(rgbStr(x.tin))), lumOut: round3(lum(rgbStr(x.tout))),
-      tagLumIn: round3(lum(rgbStr(x.tagIn))), tagLumOut: round3(lum(rgbStr(x.tagOut))), crIn: cr(x.tin), crOut: cr(x.tout) };
+      tagLumIn: round3(lum(rgbStr(x.tagIn))), tagLumOut: round3(lum(rgbStr(x.tagOut))), crIn: cr(x.tin), crOut: cr(x.tout), crTagIn: cr(x.tagIn), crTagOut: cr(x.tagOut) };
   });
   const sameHue = (r) => r.gray || (r.hueIn !== null && r.hueIn <= 25 && r.hueOut !== null && r.hueOut <= 25);
-  const accRows = shadeRows(await tokShades(page), paneBg);
+  const sideBg = await page.evaluate(() => { const i = document.createElement('i'); i.style.color = 'var(--bg-app)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; });
+  const accRows = shadeRows(await tokShades(page), sideBg);
   check('fxTokenAccountHue', accRows.length >= 3 && new Set(accRows.map((r) => r.tout)).size >= 3
-    && accRows.every((r) => r.inMarked && sameHue(r) && r.lumOut <= 0.31 && r.lumOut >= r.lumIn * 1.3 && r.tagLumOut > r.tagLumIn
-      && r.crIn >= 2.8 && r.crOut >= 2.8), accRows);
+    && accRows.every((r) => r.inMarked && (r.zero || (sameHue(r) && r.lumOut <= 0.42 && r.lumOut >= r.lumIn * 1.3)) && r.tagLumOut > r.tagLumIn
+      && r.crIn >= 4.5 && r.crOut >= 4.5 && r.crTagIn >= 4.5 && r.crTagOut >= 4.5), { sideBg, accRows });
   await page.locator('.sidebar .sb-sec-accts').screenshot({ path: outFile('fx-token-shades-dark.png') }).catch(() => {});
 
   // 輸出速度：一輪進行中輸出數一直增加，輸入框下方 token 數後面寫「N/s」（不寫 token 這個字）；結束就收起
@@ -2269,12 +2270,14 @@ export async function runFx(ctx, vp) {
     const sc = document.querySelector(sel + ' .scroller');
     const btn = document.querySelector(sel + ' .jump');
     const shown = !!btn && !btn.hidden;
+    // 靠右、對齊輸入框的右緣（2026-12-22：在正中間會蓋住正在讀的字）
+    const atRight = shown && Math.abs(btn.getBoundingClientRect().right - document.querySelector(sel + ' .dock .cbox').getBoundingClientRect().right) <= 2;
     if (btn) btn.click();
     requestAnimationFrame(() => {
       const v = sc.getBoundingClientRect();
       const its = [...sc.querySelectorAll('.items > .it')];
       const inView = its.filter((e) => { const r = e.getBoundingClientRect(); return (r.width || r.height) && r.bottom > v.top && r.top < v.bottom; });
-      resolve({ shown, dist: Math.round(sc.scrollHeight - sc.clientHeight - sc.scrollTop), inView: inView.length, farInView: inView.filter((e) => e.classList.contains('it-far')).length });
+      resolve({ shown, atRight, dist: Math.round(sc.scrollHeight - sc.clientHeight - sc.scrollTop), inView: inView.length, farInView: inView.filter((e) => e.classList.contains('it-far')).length });
     });
   }), SEL);
   await sleep(150);
@@ -2313,7 +2316,7 @@ export async function runFx(ctx, vp) {
   await page.evaluate((sel) => { const sc = document.querySelector(sel + ' .scroller'); sc.scrollTop = sc.scrollHeight; }, SEL);
   await sleep(400);
   check('fxFarItems', [farBottom, farTop, farMid].every((x) => x.far > 0 && x.badNear === 0) && farBottom.farCv === 'hidden' && farBottom.nearCv === 'auto'
-    && farJump.shown && farJump.dist < 2 && farJump.inView > 0 && farJump.farInView === 0
+    && farJump.shown && farJump.atRight && farJump.dist < 2 && farJump.inView > 0 && farJump.farInView === 0
     && farSel.during === 0 && farSel.after > 0
     && farPark.parkedOn && farPark.parked === farPark.before && farPark.back.badNear === 0 && farPark.back.far > farPark.parked, { farBottom, farTop, farMid, farJump, farSel, farPark });
 
@@ -3542,7 +3545,7 @@ export async function runFx(ctx, vp) {
   const lightPaneBg = await light.page.evaluate(() => { const i = document.createElement('i'); i.style.color = 'var(--bg-pane)'; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; });
   const lightTok = shadeRows(await tokShades(light.page), lightPaneBg);
   check('fxTokenAccountHueLight', lightTok.length >= 3 && new Set(lightTok.map((r) => r.tout)).size >= 3
-    && lightTok.every((r) => r.inMarked && sameHue(r) && r.lumIn >= r.lumOut * 1.3 && r.tagLumIn > r.tagLumOut && r.crOut >= 7 && r.crIn >= 3.5), { lightPaneBg, lightTok });
+    && lightTok.every((r) => r.inMarked && (r.zero || (sameHue(r) && r.lumIn >= r.lumOut * 1.3 && r.crOut >= 7)) && r.tagLumIn > r.tagLumOut && r.crIn >= 4.5 && r.crTagIn >= 4.5), { lightPaneBg, lightTok });
   await light.page.locator('.sidebar .sb-sec-accts').screenshot({ path: outFile('fx-token-shades-light.png') }).catch(() => {});
   await light.page.evaluate((s) => document.querySelector(s + ' .it[data-id="i12"] .code pre code [class^="tk-"]') || null, SEL);
   await light.page.evaluate((s) => document.querySelector(s + ' .it[data-id="i12"] .code').scrollIntoView({ block: 'center' }), SEL);
