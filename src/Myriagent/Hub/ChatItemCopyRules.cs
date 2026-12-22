@@ -32,6 +32,7 @@ internal static class ChatItemCopyRules
             Decision = item.Decision,
             CanAllowForSession = item.CanAllowForSession,
             AllowSessionLabel = item.AllowSessionLabel,
+            DefaultToNo = item.DefaultToNo,
             AnswerAsMessage = item.AnswerAsMessage,
             MediaPaths = item.MediaPaths is null ? null! : [.. item.MediaPaths],
             PlanSteps = CopyList(item.PlanSteps, step => new AgentPlanStep { Text = step.Text, Status = step.Status })!,
@@ -95,6 +96,7 @@ internal static class ChatItemCopyRules
             ForkedFromTitle = meta.ForkedFromTitle,
             ForkPointSeq = meta.ForkPointSeq,
             ForkSourceTranscript = meta.ForkSourceTranscript,
+            HistoryFromOtherAccount = meta.HistoryFromOtherAccount,
             PendingHandoffNote = meta.PendingHandoffNote,
             // 不可變的記錄，共用同一個
             QuotaHome = meta.QuotaHome,

@@ -110,6 +110,12 @@ internal sealed record AgentSessionSettings(
     public IAgentProcessHost? ProcessHost { get; init; }
 
     /// <summary>
+    /// 這個對話的紀錄是使用者換帳戶時從另一個 Claude 帳戶帶過來的（AgentConversation.HistoryFromOtherAccount）：啟動時告訴 CLI 不要因為
+    /// 「這個工作階段是另一個帳戶的」而停下。其他代理忽略；變了不必重開程序
+    /// </summary>
+    public bool HistoryFromOtherAccount { get; init; }
+
+    /// <summary>
     /// Claude：啟動程序時把工作資料夾裡專案設定的允許規則帶進去（ClaudeProjectAllowRules；中樞只對使用者選的工作資料夾打開，
     /// 對話自己的工作區不帶）。規則在程序啟動當下才讀：不是程序的設定，變了不重開程序
     /// </summary>

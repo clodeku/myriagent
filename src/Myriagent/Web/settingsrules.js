@@ -21,6 +21,7 @@ export const SETTING_KEYWORDS = Object.freeze({
   continueLocal: '繼續 指令 按鈕',
   autoSwitchAccount: '額度 用量 上限 換帳戶 備援 quota',
   autoSwitchCrossProvider: '額度 用量 備援 跨代理 換代理',
+  modelLimitStay: '額度 用量 模型 Fable Opus 換模型',
   claudeRemoteControl: '手機 遠端 remote claude.ai app 接手',
   instructions: '提示詞 prompt 系統提示 說明 指示',
   autoUpdateCli: '更新 升級 update',

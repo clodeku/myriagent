@@ -102,7 +102,7 @@ public class AgentHubAccountReturnTests
         s2.Disposed.Should().BeTrue("副帳戶的程序關掉");
         var notice = h.Items(id)[^1];
         notice.NoticeKind.Should().Be(AgentNoticeKind.AccountSwitch);
-        notice.Text.Should().Be("「Claude 主帳戶」的額度已恢復，已從「Claude 副帳戶」換回「Claude 主帳戶」繼續這個對話；接下來的訊息會附上先前對話的節錄，讓代理了解前情。");
+        notice.Text.Should().Be("「Claude 主帳戶」的額度已恢復，已從「Claude 副帳戶」換回「Claude 主帳戶」繼續這個對話；下一則訊息會附上先前對話的節錄，讓代理了解前情。");
         h.Store.LoadConversations().Single(m => m.Id == id).QuotaHome.Should().BeNull("換回之後存檔");
 
         Maintain(h);

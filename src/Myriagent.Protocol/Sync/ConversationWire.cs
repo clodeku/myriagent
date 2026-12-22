@@ -245,7 +245,8 @@ internal static class ConversationWire
             RequestDigest: Short(item.RequestDigest),
             Risk: item.Risk is { } risk && Enum.IsDefined(risk) ? risk.ToString() : null,
             Author: CollaboratorRules.CleanAuthor(item.Author),
-            ResolvedBy: CollaboratorRules.CleanAuthor(item.ResolvedBy));
+            ResolvedBy: CollaboratorRules.CleanAuthor(item.ResolvedBy),
+            DefaultToNo: item.DefaultToNo ? true : null);
         wire = JObject.FromObject(projected, Serializer);
         return true;
     }

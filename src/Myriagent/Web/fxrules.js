@@ -1383,7 +1383,7 @@ export function handoffLabels(text) {
   const s = typeof text === 'string' ? text : '';
   const to = s.match(/(?:改用|換回)(?:你選的)?「([^」]+)」/);
   if (!to) return null;
-  const from = s.match(/已從「([^」]+)」/) || s.match(/^「([^」]+)」的額度已用完/);
+  const from = s.match(/已從「([^」]+)」/) || s.match(/^「([^」]+)」的(?: [^「」]+ )?額度已用完/); // 只有一個模型用完的寫成「…的 Fable 額度已用完」
   return { from: from ? from[1] : null, to: to[1] };
 }
 

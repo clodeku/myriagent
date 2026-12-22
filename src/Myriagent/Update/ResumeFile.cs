@@ -28,6 +28,9 @@ internal sealed class ResumeAttached
     /// </summary>
     public Dictionary<string, string> Cards { get; set; } = new();
 
+    /// <summary>Claude 子代理的工具卡（tool_use_id → 項目 id；2026-12-22 起）：背景子代理在接回之後才結束時，結論還寫得回它的卡片</summary>
+    public Dictionary<string, string>? Subagents { get; set; }
+
     /// <summary>
     /// 放開時這個對話還在執行一輪（代理主機 H2，2026-11-26 起）：中樞這一輪的狀態，新版接回之前還原。null＝閒置、只是在等背景工作。
     /// 不認得這個欄位的舊版接不回執行中的一輪（會話的狀態它也讀不懂）：照 running.json 當成被中斷的一輪接續

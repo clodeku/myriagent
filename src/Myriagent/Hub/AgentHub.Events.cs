@@ -162,6 +162,8 @@ internal sealed partial class AgentHub
                     }
                     MarkItemDirty(c, toolItem);
                     KeepMediaLater(c, toolItem, markdown: false);
+                    if (done.AwaitingReport)
+                        RememberSubagentCard(c, done.ToolId, toolItem);
                     OnRunMarkerToolChanged(c, toolItem, started: false);
                     OnSubagentToolChanged(c, toolItem);
                 }
@@ -214,6 +216,7 @@ internal sealed partial class AgentHub
                     Diff = approval.Diff?.ToList(),
                     CanAllowForSession = approval.CanAllowForSession,
                     AllowSessionLabel = approval.AllowSessionLabel,
+                    DefaultToNo = approval.DefaultToNo,
                     RequestKey = approval.RequestKey,
                     ProcessInstance = c.Restart.Instance,
                 };
@@ -347,8 +350,12 @@ internal sealed partial class AgentHub
                 OnSubagentUsage(c, subagent.Usage);
                 break;
 
+            case AgentSubagentReportEvent report:
+                OnSubagentReport(c, report);
+                break;
+
             case AgentNoticeEvent notice:
-                AddItem(c, new AgentChatItem { Kind = notice.IsError ? AgentItemKind.Error : AgentItemKind.Notice, Text = notice.Message });
+                AddItem(c, new AgentChatItem { Kind = notice.IsError ? AgentItemKind.Error : AgentItemKind.Notice, Text = notice.Message, NoticeKind = notice.IsError ? null : notice.Kind });
                 break;
 
             case AgentNotifyUserEvent notify:
@@ -565,14 +572,16 @@ internal sealed partial class AgentHub
             c.LoginLostNoticeAccount = null;
         bool continueOnChosen = userSwitch != null && AccountSwitchRules.ContinuesAfterUserSwitch(userSwitch.AtTurnEnd, turn.Outcome, quotaExhausted);
         // 換帳戶接著做（或立即換、停止還沒生效就做完了）：佇列不暫停、拒絕的說明排進佇列；這一輪結束時才換、不接續的照一般的結束
-        bool switching = accountSwitch?.Account != null || userSwitch is { AtTurnEnd: false } || continueOnChosen;
+        // 單一模型的額度用完、留在同一個帳戶改用別的模型接著做的也一樣（AgentHub.ModelLimit.cs）
+        bool changingModel = accountSwitch is { StayNow: true };
+        bool switching = accountSwitch?.Account != null || changingModel || userSwitch is { AtTurnEnd: false } || continueOnChosen;
         // API 伺服器暫時無法服務（Claude 529、Antigravity 503）而失敗：等一下自動重試（AgentHub.OverloadRetry.cs）；按了停止、這一輪結束時要換帳戶的不重試
         var (overloadRetry, overloadGaveUp) = PlanOverloadRetry(c, turn, c.StopRequested, switching || userSwitch != null);
         c.StopRequested = false;
         c.DeniedThisTurn = false;
 
         // Codex 的背景指令（這一輪正常結束時還在跑）：卡片留在執行中，之後跑完才結束
-        var backgroundCards = KeepBackgroundToolCards(c, turn.Outcome, carrying: (switching || userSwitch != null) && CanCarry(c));
+        var backgroundCards = KeepBackgroundToolCards(c, turn.Outcome, carrying: !changingModel && (switching || userSwitch != null) && CanCarry(c));
         foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Running && !backgroundCards.Contains(i)).ToList())
         {
             item.Status = item.Kind == AgentItemKind.Tool && turn.Outcome != AgentTurnOutcome.Completed
@@ -643,6 +652,9 @@ internal sealed partial class AgentHub
         // 額度用完、沒有帳戶可以接手：等重置後自動接著做（AgentHub.QuotaWait.cs；使用者自己選了帳戶時不等）
         if (accountSwitch is { Account: null, WaitUntil: { } waitUntil } && userSwitch == null)
             ScheduleQuotaWait(c, waitUntil);
+        // 單一模型的額度用完、沒有自動接著做：輸入框上方給「改用 Opus 5.6 繼續」
+        if (accountSwitch is { Offer: { } offer, StayNow: false } && userSwitch == null)
+            c.ModelLimit = offer;
         // 畫面藏起這則之前的（含 /clear 那則使用者訊息），排在後面的訊息照常接著送。CLI 換成的新 session 沒有名稱：照對話標題命名
         if (cleared)
         {
@@ -716,6 +728,12 @@ internal sealed partial class AgentHub
                     ApplyChosenAccount(c, chosen, userSwitch.RememberAccount);
                 }
             }
+        }
+        // 只有一個模型的額度用完、設定要留在同一個帳戶：換成別的模型並隱藏送出接續訊息
+        else if (changingModel)
+        {
+            _ = ContinueOnOtherModelAsync(c, accountSwitch!.Offer!);
+            return;
         }
         // 額度用完、有帳戶可以接手：換過去並隱藏送出接續訊息（佇列與拒絕的說明等接續的一輪正常結束後照常送）
         else if (switching)

@@ -1570,6 +1570,15 @@ async function runMain(vp, full) {
   const cp3 = await until(() => host.last('setting', (m) => m.key === 'autoSwitchCrossProvider' && m.value === false), 2000);
   if (full) check('settingsAutoSwitchCrossProvider', cp0.checked === false && cp0.label === '同種代理都沒額度時跨代理備援' && /跨代理/.test(cp0.label)
     && !!cp1 && cp2 === true && !!cp3, { initial: cp0, on: cp1, afterOn: cp2, off: cp3 });
+  // 只有 Fable 的額度用完時留在同一個帳戶改用 Opus（預設關，2026-12-22）
+  const stayRow = '.dlg-settings .set-sec[data-sec="quota"] .set-row[data-setting="modelLimitStay"]';
+  const ml0 = await page.$eval(stayRow, (r) => ({ checked: r.querySelector('input').checked, label: r.querySelector('.set-label').textContent }));
+  await page.click(stayRow + ' .switch');
+  const ml1 = await until(() => host.last('setting', (m) => m.key === 'modelLimitStay' && m.value === true), 2000);
+  await sleep(120);
+  await page.click(stayRow + ' .switch');
+  const ml2 = await until(() => host.last('setting', (m) => m.key === 'modelLimitStay' && m.value === false), 2000);
+  if (full) check('settingsModelLimitStay', ml0.checked === false && /Fable/.test(ml0.label) && /Opus/.test(ml0.label) && !!ml1 && !!ml2, { initial: ml0, on: ml1, off: ml2 });
   await page.click('.dlg-settings .set-tab[data-tab="general"]');
   await page.click('.dlg-settings .seg-btn[data-value="light"]');
   const st2 = await until(() => host.last('setting', (m) => m.key === 'theme' && m.value === 'light'), 2000);

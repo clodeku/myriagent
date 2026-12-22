@@ -8,7 +8,7 @@ namespace Myriagent.Hub;
 /// <summary>
 /// 額度用完時自動換帳戶繼續（設定 autoSwitchAccount，預設開；規則在 AccountSwitchRules）：會話回報這一輪因為訂閱額度用完而失敗
 /// （AgentQuotaExhaustedEvent），這一輪結束時改用同一種代理、同一個模型、還有額度、下一次重置最早的帳戶，
-/// 隱藏送出接續訊息（前文節錄照換帳戶的規則附在前面），對話加一則 noticeKind accountSwitch 的提示。
+/// 隱藏送出接續訊息（Claude 之間帶著完整的對話紀錄，其他的照換帳戶的規則附前文節錄），對話加一則 noticeKind accountSwitch 的提示。
 /// 用完的帳戶記在記憶體到重置為止（不知道何時重置就 30 分鐘），這段時間不再被選，同一個對話連續用完也不會在帳戶之間來回。
 /// 登入失效（AgentLoginLostEvent：Claude 的登入到了約 30 天的使用期限、過期、被撤銷或已登出；2026-11-27 使用者要求）比照額度用完：
 /// 同一個設定、同樣的挑法與接續，原帳戶在 30 分鐘內不當候選；不等重置（不知道何時會重新登入），原帳戶重新登入、查得到用量之後換回去
@@ -45,8 +45,10 @@ internal sealed partial class AgentHub
     /// <summary>這一輪結束時要不要換帳戶：Account 不為 null＝換到它；NoCandidateNotice 不為 null＝換不了、要加的提示</summary>
     /// <param name="WaitUntil">換不了：等這個帳戶的額度重置到這個時間後自動接著做（AgentHub.QuotaWait.cs）；不等是 null</param>
     /// <param name="LoginLost">要換是因為登入失效（不是額度用完）：提示與接續訊息照這個寫</param>
+    /// <param name="LimitedModel">只有這一個模型的額度用完（不是整個帳戶）：提示照這個寫</param>
+    /// <param name="Offer">單一模型用完、不換帳戶時同一個帳戶可以改用的模型；<paramref name="StayNow"/> 是馬上改用（設定 modelLimitStay），不然只在輸入框上方提供按鈕</param>
     private sealed record AccountSwitchPlan(AgentAccount? Account, DateTimeOffset? FromResetsAt, DateTimeOffset? ToResetsAt, string? NoCandidateNotice,
-        DateTimeOffset? WaitUntil = null, AgentLoginLostEvent? LoginLost = null);
+        DateTimeOffset? WaitUntil = null, AgentLoginLostEvent? LoginLost = null, string? LimitedModel = null, ModelLimitOffer? Offer = null, bool StayNow = false);
 
     /// <summary>最近用完額度的帳戶與到什麼時候之前不當候選（只在記憶體；AccountSwitchRules.ExhaustedUntil）</summary>
     private readonly Dictionary<string, DateTimeOffset> exhaustedAccounts = new(StringComparer.Ordinal);
@@ -61,8 +63,12 @@ internal sealed partial class AgentHub
         var resets = ev.ResetsAt is { } r && r > now
             ? r
             : AccountSwitchRules.ExhaustedResetsAt(accounts.GetUsage(c.Meta.AccountId)?.Windows, c.Meta.Model, now);
-        exhaustedAccounts[c.Meta.AccountId] = AccountSwitchRules.ExhaustedUntil(resets, now);
-        Log.Info($"對話 {c.Meta.Id} 的帳戶 {c.Meta.AccountId} 額度用完（{(resets.HasValue ? resets.Value.ToString("O") : "重置時間不明")}）");
+        // 只有一個模型用完的（Fable）：用別的模型的對話照樣可以換到這個帳戶，不能把整個帳戶當成用完
+        if (ev.Model is { } limited)
+            RememberExhaustedModel(c.Meta.AccountId, limited, AccountSwitchRules.ExhaustedUntil(resets, now));
+        else
+            exhaustedAccounts[c.Meta.AccountId] = AccountSwitchRules.ExhaustedUntil(resets, now);
+        Log.Info($"對話 {c.Meta.Id} 的帳戶 {c.Meta.AccountId} {(ev.Model != null ? ev.Model + " " : string.Empty)}額度用完（{(resets.HasValue ? resets.Value.ToString("O") : "重置時間不明")}）");
         accounts.ReportQuotaExhausted(c.Meta.AccountId);
         if (c.Running)
             c.QuotaExhausted = ev with { ResetsAt = resets };
@@ -112,19 +118,30 @@ internal sealed partial class AgentHub
             return PlanLoginLostSwitch(c, login, outcome, stopRequested);
         if (quota == null || outcome == AgentTurnOutcome.Interrupted || stopRequested || c.IsDraft || c.IsReplica)
             return null;
+        // 只有一個模型的額度用完：同一個帳戶可以改用別的模型（AgentHub.ModelLimit.cs）；設定要留在原帳戶的馬上改
+        var offer = ModelLimitOfferOf(c, quota);
+        if (offer != null && settings.StayOnModelLimit && outcome == AgentTurnOutcome.Failed)
+            return new AccountSwitchPlan(null, quota.ResetsAt, null, null, LimitedModel: quota.Model, Offer: offer, StayNow: true);
         // 換不了帳戶時等重置後自動接著做（設定 autoResumeAfterQuota；12 小時內重置的）
         var wait = PlanQuotaWait(c, quota.ResetsAt);
         if (!settings.AutoSwitchAccountOnLimit || !AccountSwitchRules.Supports(c.Meta.Provider))
-            return wait != null ? new AccountSwitchPlan(null, quota.ResetsAt, null, null, wait) : null;
+        {
+            return wait != null || offer != null
+                ? new AccountSwitchPlan(null, quota.ResetsAt, null, offer != null ? ModelLimitRules.BuildOfferNotice(offer.Limited, offer.Fallback.Label, othersToo: false) : null, wait,
+                    LimitedModel: quota.Model, Offer: offer)
+                : null;
+        }
 
         var now = AccountSwitchClock();
         bool allowCross = settings.AutoSwitchCrossProviderOnLimit;
-        var choice = AccountSwitchRules.Choose(c.Meta.Provider, c.Meta.AccountId, c.Meta.Model, SwitchCandidates(now), exhaustedAccounts, now, allowCross);
+        var choice = AccountSwitchRules.Choose(c.Meta.Provider, c.Meta.AccountId, c.Meta.Model, SwitchCandidates(now), ExhaustedFor(c.Meta.Model), now, allowCross);
         if (choice != null && accounts.Find(choice.AccountId) is { } account)
-            return new AccountSwitchPlan(account, quota.ResetsAt, choice.ResetsAt, null);
+            return new AccountSwitchPlan(account, quota.ResetsAt, choice.ResetsAt, null, LimitedModel: quota.Model);
 
         bool hasOthers = HasOtherSwitchAccounts(c, allowCross);
         Log.Info($"對話 {c.Meta.Id} 額度用完，沒有可以接手的帳戶（{(hasOthers ? "其他帳戶都不合格" : "沒有其他可選帳戶")}）");
+        if (offer != null)
+            return new AccountSwitchPlan(null, quota.ResetsAt, null, ModelLimitRules.BuildOfferNotice(offer.Limited, offer.Fallback.Label, hasOthers), wait, LimitedModel: quota.Model, Offer: offer);
         // 會等重置的不另外說「可以等額度重置後按送出繼續」（等待的提示已經寫了沒有帳戶可以接手）
         if (wait != null)
             return new AccountSwitchPlan(null, quota.ResetsAt, null, null, wait);
@@ -147,7 +164,7 @@ internal sealed partial class AgentHub
         {
             var now = AccountSwitchClock();
             bool allowCross = settings.AutoSwitchCrossProviderOnLimit;
-            var choice = AccountSwitchRules.Choose(c.Meta.Provider, c.Meta.AccountId, c.Meta.Model, SwitchCandidates(now), exhaustedAccounts, now, allowCross);
+            var choice = AccountSwitchRules.Choose(c.Meta.Provider, c.Meta.AccountId, c.Meta.Model, SwitchCandidates(now), ExhaustedFor(c.Meta.Model), now, allowCross);
             if (choice != null && accounts.Find(choice.AccountId) is { } account)
                 return new AccountSwitchPlan(account, null, choice.ResetsAt, null, LoginLost: login);
             bool hasOthers = HasOtherSwitchAccounts(c, allowCross);
@@ -309,7 +326,7 @@ internal sealed partial class AgentHub
     }
 
     /// <summary>
-    /// 等背景工作結束才換的帳戶，現在能不能換、能換就換（ApplyChosenAccount：關掉程序、下一則訊息附前文節錄）：不在執行中、沒有存活的背景工作、
+    /// 等背景工作結束才換的帳戶，現在能不能換、能換就換（ApplyChosenAccount）：不在執行中、沒有存活的背景工作、
     /// 沒有在換版、沒有排著的過載重試、背景工作的接續或 CLI 換版後的背景確認（那些接續要先由原帳戶做完）、沒有等你回應的卡片。
     /// 選的帳戶已經不能用（移除、登出、沒安裝）就不再等、加提示
     /// </summary>
@@ -374,8 +391,9 @@ internal sealed partial class AgentHub
             settings.LastAccountId = account.Id;
         PublishAccountChange(c);
 
-        var notice = AccountSwitchRules.BuildIdleSwitchStoppedNotice(previous?.Label, account.Label, count);
-        var text = AccountSwitchRules.BuildIdleSwitchContinuation(fromProvider, account.Provider, steps, stopped);
+        var history = HistoryOf(c);
+        var notice = AccountSwitchRules.BuildIdleSwitchStoppedNotice(previous?.Label, account.Label, count, history);
+        var text = AccountSwitchRules.BuildIdleSwitchContinuation(fromProvider, account.Provider, steps, stopped, history.Full);
         _ = SendCoreAsync(c, text, new List<AgentAttachment>(), hiddenNotice: notice, hiddenNoticeKind: AgentNoticeKind.AccountSwitch,
             rememberLocal: rememberAccount);
     }
@@ -403,13 +421,14 @@ internal sealed partial class AgentHub
             settings.LastAccountId = account.Id;
         PublishAccountChange(c);
 
+        var history = HistoryOf(c);
         var notice = (pending.AtTurnEnd
-            ? AccountSwitchRules.BuildChosenAfterQuotaNotice(previous?.Label, account.Label, loginLost)
-            : AccountSwitchRules.BuildUserSwitchNotice(previous?.Label, account.Label))
+            ? AccountSwitchRules.BuildChosenAfterQuotaNotice(previous?.Label, account.Label, loginLost, history)
+            : AccountSwitchRules.BuildUserSwitchNotice(previous?.Label, account.Label, history))
             + (carried != null ? CarriedWorkRules.KeptSentence(previous?.Label, account.Label, carried.Work.Count) : string.Empty);
         var text = pending.AtTurnEnd
-            ? AccountSwitchRules.BuildChosenAfterQuotaContinuation(fromProvider, account.Provider, steps, backgroundStopped, loginLost: loginLost != null)
-            : AccountSwitchRules.BuildUserSwitchContinuation(account.Provider, steps, backgroundStopped, fromProvider);
+            ? AccountSwitchRules.BuildChosenAfterQuotaContinuation(fromProvider, account.Provider, steps, backgroundStopped, loginLost: loginLost != null, history.Full)
+            : AccountSwitchRules.BuildUserSwitchContinuation(account.Provider, steps, backgroundStopped, fromProvider, history.Full);
         // 遠端換的（RememberAccount＝false）：接續的送出也不寫「上次使用的帳戶」（D23）
         _ = SendCoreAsync(c, text, new List<AgentAttachment>(), hiddenNotice: notice, hiddenNoticeKind: AgentNoticeKind.AccountSwitch,
             rememberLocal: pending.RememberAccount);
@@ -417,7 +436,7 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 換到接手的帳戶並隱藏送出接續訊息（這一輪已收尾、Running 已是 false）：中斷前的步驟與背景工作要在關掉舊程序之前記下；
-    /// 換帳戶同手動（ApplyAccountChange：關舊程序、新帳戶開新 session，送出時附前文節錄），不寫「上次使用的帳戶」以外的設定。
+    /// 換帳戶同手動（ApplyAccountChange），不寫「上次使用的帳戶」以外的設定。
     /// 記下原帳戶（meta 的 QuotaHome；連續換了好幾個帳戶時一直是第一個），它的額度恢復（登入失效換走的：重新登入）後換回去（TryReturnHome）；
     /// 接手的就是原帳戶時當成換回
     /// </summary>
@@ -450,10 +469,11 @@ internal sealed partial class AgentHub
         PublishAccountChange(c);
 
         var homeLabel = backHome ? null : accounts.Find(home.AccountId)?.Label;
+        var history = HistoryOf(c);
         var notice = AccountSwitchRules.BuildNotice(previous?.Label, plan.FromResetsAt, account.Label, plan.ToResetsAt, now, homeLabel: homeLabel,
-            loginLost: plan.LoginLost, homeLoginLost: home.LoginLost)
+            loginLost: plan.LoginLost, homeLoginLost: home.LoginLost, history: history, limitedModel: plan.LimitedModel)
             + (carried != null ? CarriedWorkRules.KeptSentence(previous?.Label, account.Label, carried.Work.Count) : string.Empty);
-        var text = AccountSwitchRules.BuildContinuation(account.Provider, steps, backgroundStopped, fromProvider, loginLost: plan.LoginLost != null);
+        var text = AccountSwitchRules.BuildContinuation(account.Provider, steps, backgroundStopped, fromProvider, loginLost: plan.LoginLost != null, fullHistory: history.Full, limitedModel: plan.LimitedModel);
         _ = SendCoreAsync(c, text, new List<AgentAttachment>(), hiddenNotice: notice, hiddenNoticeKind: AgentNoticeKind.AccountSwitch, rememberLocal: false);
     }
 
@@ -461,7 +481,7 @@ internal sealed partial class AgentHub
     /// 額度用完自動換到別的帳戶之後，原帳戶的額度恢復了就換回去（2026-10-26 使用者要求；登入失效換走的：重新登入、查得到用量之後）。只在安全的時候換：不在執行中、
     /// 沒有存活的背景工作（換帳戶會關掉程序，背景工作跟著停）、沒有等你回應的卡片、沒有在換版、沒有排著過載重試或 CLI 換版後的背景確認、
     /// 沒有回溯點、沒有進行中的 /goal 目標、使用者沒有選了別的帳戶在等背景工作結束才換；閒置時（維護）另外避開 10 分鐘內有動靜的 Remote Control（AccountSwitchRules.ReturnRemoteIdle）。
-    /// 換回時同手動換帳戶（關掉程序、下一則訊息附前文節錄），跨代理換回的另外還原換走之前的模型、推理強度、權限模式等，加一則提示。
+    /// 換回時同手動換帳戶（ApplyAccountChange），跨代理換回的另外還原換走之前的模型、推理強度、權限模式等，加一則提示。
     /// 設定「額度用完時自動換帳戶繼續」關著時不換（記著的原帳戶留著）；原帳戶已移除時不再記著
     /// </summary>
     /// <param name="fromSend">送出之前（使用者的訊息、從佇列接著送的；SendCoreAsync 接著存檔）；false＝閒置時的維護</param>
@@ -487,7 +507,7 @@ internal sealed partial class AgentHub
         if (!fromSend && session is { HasRemoteControl: true } && localNow - c.LastActivity < AccountSwitchRules.ReturnRemoteIdle)
             return false;
         var now = AccountSwitchClock();
-        DateTimeOffset? exhaustedUntil = exhaustedAccounts.TryGetValue(account.Id, out var until) ? until : null;
+        DateTimeOffset? exhaustedUntil = ExhaustedFor(home.Model).TryGetValue(account.Id, out var until) ? until : null;
         var homeState = accounts.GetState(account.Id);
         if (!AccountSwitchRules.HomeRecovered(home, AccountSwitchRules.SwitchStatus(homeState.Status, homeState.LoginExpiresAt, now), accounts.GetUsage(account.Id),
                 exhaustedUntil, now))
@@ -509,7 +529,7 @@ internal sealed partial class AgentHub
         AddItem(c, new AgentChatItem
         {
             Kind = AgentItemKind.Notice,
-            Text = AccountSwitchRules.BuildReturnNotice(account.Label, previous?.Label, home.LoginLost),
+            Text = AccountSwitchRules.BuildReturnNotice(account.Label, previous?.Label, home.LoginLost, HistoryOf(c)),
             NoticeKind = AgentNoticeKind.AccountSwitch,
         });
         if (!fromSend)

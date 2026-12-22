@@ -44,6 +44,8 @@ internal sealed partial class AgentHub
         var sourceRunning = source.Running;
         var workingDirectory = GetWorkingDirectory(source);
         var transcript = ForkTranscriptOf(source);
+        // 原對話剛換過帳戶、還沒送出：它的逐字稿就是那份副本，可能還在複製
+        var sourceCopy = source.ForkSourceCopy;
         // 在其他對話資料夾裡的媒體（原對話的代理存在自己資料夾的截圖，或原對話自己也是延伸來的）：新對話自己留一份，
         // 遠端只放行對話自己的資料夾，刪掉原對話之後這台也看得到（AgentHub.MediaKeep.cs 的 ForkKeepJob）
         var forkDirectory = store.GetConversationDirectory(forkId);
@@ -60,9 +62,13 @@ internal sealed partial class AgentHub
         string? grokForkId = null;
         try
         {
-            (snapshot, kept) = await Task.Run(() =>
+            (snapshot, kept) = await Task.Run(async () =>
             {
+                if (sourceCopy != null)
+                    await sourceCopy;
                 CopyForkAttachments(fromAttachments, toAttachments);
+                if (snapshotPath != null)
+                    Directory.CreateDirectory(Path.GetDirectoryName(snapshotPath)!);
                 var keptMedia = KeepForkMedia(keepJobs, forkDirectory);
                 return (transcript != null ? SnapshotTranscript(transcript, snapshotPath!) : null, keptMedia);
             });
@@ -105,6 +111,7 @@ internal sealed partial class AgentHub
             // 原對話回溯過、還沒送出：Claude 分支點照樣帶過去。Grok 分叉是整份，不帶 ResumeAt、也不留逐字稿副本
             ResumeAt = grokNative ? null : native ? meta.ResumeAt : null,
             ForkSourceTranscript = grokNative ? null : snapshot,
+            HistoryFromOtherAccount = snapshot != null ? meta.HistoryFromOtherAccount : null,
             Model = meta.Model,
             Effort = meta.Effort,
             Agent = meta.Agent,
@@ -210,7 +217,7 @@ internal sealed partial class AgentHub
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            Log.Warn($"延伸對話 {c.Meta.Id}：找不到 Claude 逐字稿（{ex.Message}），改附前文節錄");
+            Log.Warn($"對話 {c.Meta.Id}：找不到 Claude 逐字稿（{ex.Message}），改附前文節錄");
             return null;
         }
     }
@@ -257,7 +264,8 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 原對話逐字稿的副本：照位元組複製（不擋 CLI 寫入；只搬位元組、不解析不改寫），截到最後一個換行（執行中時 CLI 可能正寫到一半）。
-    /// 沒有檔案、複製不了或沒有完整的一行回 null（新對話改附前文節錄）
+    /// 先寫暫存檔、寫完才改名，所以 target 在就是完整的；不建立資料夾（呼叫端先建）。
+    /// 沒有檔案、複製不了或沒有完整的一行回 null（改附前文節錄）
     /// </summary>
     private static string? SnapshotTranscript(string source, string target)
     {
@@ -265,10 +273,10 @@ internal sealed partial class AgentHub
         {
             if (!File.Exists(source))
                 return null;
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var partial = target + ".tmp";
             long keep;
             using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var output = new FileStream(target, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            using (var output = new FileStream(partial, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
             {
                 input.CopyTo(output);
                 keep = CompleteTranscriptLength(output);
@@ -279,13 +287,16 @@ internal sealed partial class AgentHub
                 }
             }
             if (keep > 0)
+            {
+                File.Move(partial, target, overwrite: true);
                 return target;
-            File.Delete(target);
+            }
+            File.Delete(partial);
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Log.Warn($"延伸對話：複製 Claude 逐字稿 {source} 失敗：{ex.Message}，改附前文節錄");
+            Log.Warn($"複製 Claude 逐字稿 {source} 失敗：{ex.Message}，改附前文節錄");
             return null;
         }
     }
@@ -310,27 +321,35 @@ internal sealed partial class AgentHub
         return 0;
     }
 
-    /// <summary>延伸出來的 Claude 對話分支好了：清掉 meta 的來源（呼叫端存檔），在背景刪掉這個對話資料夾裡的副本</summary>
+    /// <summary>
+    /// 延伸出來的（或換到另一個 Claude 帳戶的）對話分支好了、或不再需要副本：清掉 meta 的來源（呼叫端存檔），在背景刪掉這個對話資料夾裡的副本。
+    /// 只刪那一份：剛分支好又馬上換帳戶時，下一份副本可能已經放在同一個資料夾
+    /// </summary>
     private void ForgetForkSource(ConversationState c)
     {
         var path = c.Meta.ForkSourceTranscript;
         c.Meta.ForkSourceTranscript = null;
+        var copy = c.ForkSourceCopy;
+        c.ForkSourceCopy = null;
         if (string.IsNullOrEmpty(path))
             return;
         var folder = Path.Combine(store.GetConversationDirectory(c.Meta.Id), ConversationForkRules.SourceFolderName);
         // 只刪這個對話自己的 fork-source（meta 被改成別處的路徑也不碰）
         if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase))
             return;
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
-                if (Directory.Exists(folder))
-                    Directory.Delete(folder, recursive: true);
+                if (copy != null)
+                    await copy;
+                File.Delete(path);
+                if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+                    Directory.Delete(folder);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Log.Warn($"延伸對話 {c.Meta.Id}：刪除逐字稿副本失敗：{ex.Message}");
+                Log.Warn($"對話 {c.Meta.Id}：刪除逐字稿副本失敗：{ex.Message}");
             }
         });
     }

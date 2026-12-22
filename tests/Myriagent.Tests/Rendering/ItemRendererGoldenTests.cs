@@ -51,9 +51,12 @@ public sealed class ItemRendererGoldenTests
         var json = JsonConvert.SerializeObject(input.Items, ProtocolJson.Settings);
         var received = JsonConvert.DeserializeObject<List<AgentChatItem>>(json, ProtocolJson.Settings)!;
         received.Should().HaveCount(input.Items.Count);
-        // 建立順序（Seq）不存檔也不送出：接收端自己依順序配（伺服器是 Ord），這裡照原本的順序補回
+        // 建立順序（Seq）不存檔也不送出：接收端自己依順序配（伺服器是 Ord），這裡照原本的順序補回；預設選「否」也不存檔（上線另有欄位，ConversationWireTests）
         for (int i = 0; i < received.Count; i++)
+        {
             received[i].Seq = input.Items[i].Seq;
+            received[i].DefaultToNo = input.Items[i].DefaultToNo;
+        }
 
         GoldenFile.Verify(corpus, RenderShared(input with { Items = received }));
     }

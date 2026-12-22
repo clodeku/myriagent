@@ -552,6 +552,7 @@
   width: 18px; height: 18px; margin-top: 1px; flex: none; display: inline-flex; align-items: center; justify-content: center;
   border-radius: 4px; border: 1px solid var(--border-2); font: 11px var(--mono); color: var(--text-2);
 }
+.opt.nokey { padding-left: 38px; } /* 沒有數字鍵的選項：10 + 鍵帽 18 + 間距 10 */
 .opt.sel .opt-key { border-color: color-mix(in srgb, var(--acc) 60%, transparent); color: var(--text-hi); }
 .opt-mark { display: none; }
 .it-question .opt-mark { display: inline-block; width: 14px; height: 14px; margin-top: 3px; flex: none; border-radius: 50%; border: 1.5px solid var(--border-3); }
@@ -661,6 +662,15 @@
 .retry-bar { flex: 1 0 100%; height: 2px; margin: -2px 0 0 22px; border-radius: 1px; overflow: hidden; background: var(--hud-line); }
 .retry-bar > i { display: block; height: 100%; background: var(--amber); transform-origin: left center; }
 .retry-done .retry-bar { opacity: 0; transition: opacity 300ms ease; }
+/* 自動模式沒有執行的動作（noticeKind: autoBlocked、autoUnchecked）：同上的琥珀色框，動作列在程式碼區塊；「同意並重試」「重試」獨佔下一行 */
+.it-notice.auto-blocked {
+  flex-wrap: wrap; justify-content: flex-start; gap: 8px; padding: 8px 12px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 30%, var(--border)); background: color-mix(in srgb, var(--amber) 6%, var(--bg-pane));
+}
+.it-notice.auto-blocked .note-ic { margin-top: 3px; color: var(--amber); }
+.it-notice.auto-blocked .md { flex: 1; min-width: 0; color: var(--text); text-align: left; }
+.note-acts { flex: 1 0 100%; display: flex; gap: 8px; margin: 0 0 2px 22px; }
+.note-acts[hidden] { display: none; }
 /* 代理另開的背景程式自己結束了（noticeKind: backgroundProgram）：同上的框，和背景程式的晶片同一個綠色系 */
 .it-notice.bg-program {
   justify-content: flex-start; gap: 8px; padding: 8px 12px; border-radius: 8px;

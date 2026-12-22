@@ -103,7 +103,7 @@ internal sealed partial class AgentHub
         if (!AccountSwitchRules.Supports(c.Meta.Provider))
             return null;
         var now = AccountSwitchClock();
-        var choice = AccountSwitchRules.Choose(c.Meta.Provider, c.Meta.AccountId, c.Meta.Model, SwitchCandidates(now), exhaustedAccounts, now,
+        var choice = AccountSwitchRules.Choose(c.Meta.Provider, c.Meta.AccountId, c.Meta.Model, SwitchCandidates(now), ExhaustedFor(c.Meta.Model), now,
             settings.AutoSwitchCrossProviderOnLimit);
         return choice != null && accounts.Find(choice.AccountId) is { } account
             ? new AccountSwitchPlan(account, wait.Until - QuotaWaitRules.Grace, choice.ResetsAt, null)

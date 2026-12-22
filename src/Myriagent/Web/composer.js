@@ -28,7 +28,7 @@ import { calmMotion } from './theme.js';
 import { tempFx } from './fxburst.js';
 import { createVoiceMessage } from './voicemsg.js';
 import { LEDS, LED_LABEL, LED_HOLD_MS, LED_HOLD_CALM_MS, ledPulse, ledTitle, CPU_WAVE_STEP, CPU_WAVE_HEIGHT, CPU_WAVE_CANVAS, CPU_STALE_MS, CPU_SLOW_DRAW_MS, cpuOf, pushCpu, cpuWaveScale, cpuWavePoints, cpuColor, cpuSlideFrom, cpuSlideMs, cpuText, cpuTitle, memOf, memText } from './activityrules.js';
-import { styleLabel, styleMenu, showStyle, agentLocked, defaultAgentDesc, steeredLabel, canReadSteerNow, modelSwitchView, claudeTermsView, agentChipShown, styleChipShown, claudeMenuEntries, cacheResumeWarning, quotaWaitView, cacheCountdown, quotaWaitCells } from './claudeoptrules.js';
+import { styleLabel, styleMenu, showStyle, agentLocked, defaultAgentDesc, steeredLabel, canReadSteerNow, modelSwitchView, modelLimitView, claudeTermsView, agentChipShown, styleChipShown, claudeMenuEntries, cacheResumeWarning, quotaWaitView, cacheCountdown, quotaWaitCells } from './claudeoptrules.js';
 
 const MAX_PASTE = 30 * 1024 * 1024;
 /** Chromium 把剪貼簿裡的點陣圖（截圖、Office 複製時附帶的 CF_DIB）包成這個檔名的 image/png */
@@ -385,6 +385,17 @@ export class Composer {
     });
     this.msEl = h('div', { class: 'steered modelswitch', hidden: true, dataset: { field: 'modelSwitch' } },
       h('div', { class: 'steer-head' }, icon('warning', 'steer-ic'), this.msText, this.msBtn));
+    // 只有一個模型的額度用完（Header.modelLimit，2026-12-22）：留在同一個帳戶改用別的模型繼續（modelLimitSwitch）；開始別的一輪、換模型或帳戶就收起來
+    this.mlSig = '';
+    this.mlText = h('span', { class: 'steer-sum' });
+    this.mlBtn = h('button', { type: 'button', class: 'btn sm steer-cancel', dataset: { field: 'modelLimitSwitch' } });
+    this.mlBtn.addEventListener('click', () => {
+      post({ cmd: 'modelLimitSwitch', conversationId: this.conv.id });
+      this.mlBtn.disabled = true;
+      setTimeout(() => { this.mlBtn.disabled = false; }, 5000);
+    });
+    this.mlEl = h('div', { class: 'steered modelswitch', hidden: true, dataset: { field: 'modelLimit' } },
+      h('div', { class: 'steer-head' }, icon('warning', 'steer-ic'), this.mlText, this.mlBtn));
     // Claude 帳戶要先回答更新的使用條款（Header.claudeTerms，2026-12-05）：常駐到 CLI 成功啟動為止
     this.ctSig = '';
     this.ctView = null;
@@ -402,7 +413,7 @@ export class Composer {
       h('div', { class: 'steer-head' }, icon('warning', 'steer-ic'), this.ctText, this.ctBtn));
     // 輸入框草稿的同步（draftsync.js）：別處有不同的草稿、這裡又正在打時，在輸入框上方提示「換成它／保留這裡的」
     this.draftSync = createDraftSync(this);
-    this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.ctEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
+    this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.mlEl, this.ctEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
 
     this.ta.addEventListener('input', () => {
       this.draftSync.input();
@@ -480,6 +491,7 @@ export class Composer {
     if (!isHub && this.uploads.length && hd && hd.isDraft && !hd.deviceId) this.uploadsClosed();
     this.renderQuotaWait(hd);
     this.renderModelSwitch(hd);
+    this.renderModelLimit(hd);
     this.renderClaudeTerms(hd);
     this.renderSteered(); // 「立即讀到」看標頭的 canBackground
     this.renderToolbar();
@@ -658,6 +670,20 @@ export class Composer {
     setText(this.msBtn, v.button);
     this.msEl.title = v.title;
     this.msBtn.disabled = false;
+  }
+
+  /** 輸入框上方「這個帳戶的 Fable 額度已用完」與改用別的模型（Header.modelLimit；只有桌面這台的對話） */
+  renderModelLimit(hd) {
+    const v = isHub || this.isReplica() ? null : modelLimitView(hd && hd.modelLimit, Date.now());
+    const sig = v ? v.text + '|' + v.button : '';
+    if (sig === this.mlSig) return;
+    this.mlSig = sig;
+    setHidden(this.mlEl, !v);
+    if (!v) return;
+    setText(this.mlText, v.text);
+    setText(this.mlBtn, v.button);
+    this.mlEl.title = v.title;
+    this.mlBtn.disabled = false;
   }
 
   /** 輸入框上方「要先回答更新的使用條款」與處理的按鈕（Header.claudeTerms；只有桌面這台的對話） */
@@ -1527,6 +1553,18 @@ export class Composer {
       this.autosize();
       this.updateSend();
     }
+    this.conv.stickToBottom();
+    return true;
+  }
+
+  /**
+   * 自動模式沒有執行的動作按「同意並重試」「重試」（items.js 的提示；要送的字由宿主從提示的文字推出來）：和「繼續」鈕一樣送一則一般的訊息，
+   * 輸入框的字與輸入紀錄不動。回傳有沒有送出（沒有就把按鈕還給使用者）
+   */
+  sendText(text) {
+    if (this.sendGate()) { toast('現在不能送出，原因在輸入框下方', 'error'); return false; }
+    if (this.holdForCacheWarning(() => this.sendText(text))) return false;
+    if (!this.dispatch(text, this.attachedUploads())) return false;
     this.conv.stickToBottom();
     return true;
   }

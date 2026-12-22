@@ -86,6 +86,7 @@ internal static class HubItemRules
             Decision = item.Decision,
             CanAllowForSession = item.CanAllowForSession,
             AllowSessionLabel = item.AllowSessionLabel,
+            DefaultToNo = item.DefaultToNo == true,
             AnswerAsMessage = item.AnswerAsMessage,
             MediaPaths = [],
             PlanSteps = (item.Plan ?? []).Select(s => new AgentPlanStep { Text = s.Text, Status = s.Status }).ToList(),

@@ -5,6 +5,7 @@ using Myriagent.Core;
 using Myriagent.Hub;
 using Myriagent.Tests.TestSupport;
 using Myriagent.Update;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Tests.Hub;
@@ -242,6 +243,39 @@ public sealed class AgentHubDetachTests
         await h.Ui.DrainAsync();
         resumed.Attaches.Count.Should().Be(1);
         host.DiscardUnclaimedCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task 新版接回之後_背景子代理做完_結論寫回換版之前的卡片()
+    {
+        var (h, _) = await NewHarnessAsync();
+        using var _h = h;
+        var (id, s) = h.StartConversation(h.Main, h.Claude, "找出所有呼叫點");
+        h.ProcessStarted(s, "a1", ClaudeCli);
+        s.SucceedRestarts("a");
+        s.Detachable = true;
+        h.Raise(s, new AgentToolStartedEvent("toolu_A", "子代理", "agent", "找呼叫點", "{}"));
+        h.Raise(s, new AgentToolCompletedEvent("toolu_A", AgentItemStatus.Done, ClaudeSubagentReportRules.LaunchedText, [], AwaitingReport: true));
+        s.HasLiveBackgroundWork = true;
+        s.LiveBackgroundTools = [DevServer];
+        h.Raise(s, new AgentBackgroundWorkEvent(1, [DevServer]));
+        h.Raise(s, new AgentSafePointChangedEvent(false, false, HasLiveBackgroundWork: true));
+        h.CompleteTurn(s);
+        s.IsRunning = false;
+        var card = h.Items(id).Single(i => i.Kind == AgentItemKind.Tool).Id;
+        (await Prepare(h).WaitAsync(TimeSpan.FromSeconds(5))).Ready.Should().BeTrue();
+        // 同真的檔：寫出去再讀回來
+        var file = JsonConvert.DeserializeObject<AppResumeFile>(JsonConvert.SerializeObject(Resume(h), JsonFile.Settings), JsonFile.Settings)!;
+        file.Attached!.Single().Subagents.Should().Equal(new Dictionary<string, string> { ["toolu_A"] = card });
+
+        var host = await RestartWithResumeAsync(h, file);
+        h.Command(h.Main, "ready");
+        await h.WaitUntilAsync(() => host.DiscardUnclaimedCalls == 1, "接回有了結果");
+        h.Raise(h.Sessions[^1], new AgentSubagentReportEvent("toolu_A", AgentItemStatus.Done, "三處", Again: false));
+
+        var item = h.Items(id).Single(i => i.Id == card);
+        item.Output.Should().Be("三處");
+        item.Status.Should().Be(AgentItemStatus.Done);
     }
 
     [Fact]

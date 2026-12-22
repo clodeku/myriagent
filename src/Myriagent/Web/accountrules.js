@@ -78,7 +78,7 @@ export function switchableWhileRunning(provider) {
 /**
  * 對話標頭的帳戶選單在執行中的樣子：列這台能用、能在執行中換的帳戶（含目前的；2026-10-24 起四種都可以），同一種代理在前、
  * 其他種類照 providers（init 的 providers；沒給用內建的順序）各一段（會以前文節錄開新對話）——
- * 選了之後再選時機（runningSwitchConfirm）：立即＝中樞先停下這一輪、結束時換過去，新帳戶帶著前文節錄從中斷處接著做；
+ * 選了之後再選時機（runningSwitchConfirm）：立即＝中樞先停下這一輪、結束時換過去，新帳戶帶著先前的對話（carriedHistory）從中斷處接著做；
  * 目前步驟完成後＝等工具、背景工作與待回應請求結束，再停下交接（AgentHub.SwitchAccountWhileRunning）。
  * pending 是 pendingSwitchView 的結果：等目前步驟完成的另給「取消換帳戶」（cancel），要換過去的那個帳戶標上說明（pendingId、pendingHint）。
  * 其他種類不開選單，回提示。accounts 是 state.accounts（不改它）。
@@ -117,6 +117,14 @@ export function runningAccountMenu(provider, accounts, pending, providers, curre
 export const SWITCH_AT_TURN_END = 'turnEnd';
 
 /**
+ * 新帳戶帶著什麼接手：兩邊都是 Claude 時是完整的對話（2026-12-22 起；同中樞 AgentHub.SwitchHistory——讀不到對話紀錄時退回節錄，對話裡的提示會寫），
+ * 其他代理是前文節錄
+ */
+export function carriedHistory(fromProvider, toProvider) {
+  return fromProvider === 'Claude' && toProvider === 'Claude' ? '先前的完整對話' : '先前對話的節錄';
+}
+
+/**
  * 執行中選了另一個帳戶的選擇框（ui.choiceDialog 的參數）：
  * choices 的 value 是 'now'（停下這一輪，新帳戶接著做）或 'turnEnd'（等目前步驟完成，到了安全點就交接）。
  * 等目前步驟完成是預設。fromProvider、toProvider 不同（換到另一種代理）時另說明會以前文節錄開新的對話。
@@ -130,7 +138,7 @@ export function runningSwitchConfirm(label, fromProvider, toProvider) {
     message: cross
       ? '這一輪還在執行。' + productName(fromProvider) + ' 和 ' + productName(toProvider) + ' 的對話不能直接接續，' + name
         + '會帶著先前對話的節錄開新的對話；可以等目前步驟完成後換，或現在就停下、由它從中斷處接著做。'
-      : '這一輪還在執行。可以等目前步驟完成後換，或現在就停下，由' + name + '帶著先前對話的節錄從中斷處接著做。',
+      : '這一輪還在執行。可以等目前步驟完成後換，或現在就停下，由' + name + '帶著' + carriedHistory(fromProvider, toProvider) + '從中斷處接著做。',
     detail: '等目前步驟完成：等執行中的工具、背景工作與待回答的請求結束後，自動改由' + name + '接續剩餘工作，不必等整個任務做完。現在停下：正在執行的指令會被中斷。',
     choices: [
       { value: 'now', label: '現在停下並改用' },
@@ -175,7 +183,7 @@ export function backgroundSwitchConfirm(label, fromProvider, toProvider, backgro
     title: '改用' + name + '繼續？',
     message: (known ? '還有 ' + n + ' 個背景工作在跑' + listed : '那台電腦還有背景工作在跑') + '。換帳戶會關掉目前的程序，背景工作會跟著停止。'
       + (cross ? productName(fromProvider) + ' 和 ' + productName(toProvider) + ' 的對話不能直接接續，' + name + '會帶著先前對話的節錄開新的對話。' : ''),
-    detail: '等背景工作結束：背景工作做完、代理處理完結果後才換。現在換：背景工作會被停止，' + name + '會收到先前對話的節錄與被停掉的背景工作，確認做到哪裡再接著做。',
+    detail: '等背景工作結束：背景工作做完、代理處理完結果後才換。現在換：背景工作會被停止，' + name + '會收到' + carriedHistory(fromProvider, toProvider) + '與被停掉的背景工作，確認做到哪裡再接著做。',
     choices: [
       { value: SWITCH_NOW, label: '現在換（停掉背景工作）' },
       { value: SWITCH_AT_TURN_END, label: '背景工作結束後再換', primary: true },

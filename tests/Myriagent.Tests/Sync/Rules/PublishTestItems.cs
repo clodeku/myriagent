@@ -42,6 +42,7 @@ internal static class PublishTestItems
         Decision = "answered",
         CanAllowForSession = false,
         AllowSessionLabel = "本對話都允許",
+        DefaultToNo = true,
         AnswerAsMessage = true,
         MediaPaths = [@"C:\out\m.png"],
         PlanSteps = [new AgentPlanStep { Text = "步驟", Status = "inProgress" }],
@@ -76,7 +77,7 @@ internal static class PublishTestItems
         if (underlying == typeof(string))
             return (string?)value + "x";
         if (underlying == typeof(bool))
-            return !(bool)value!;
+            return !((bool?)value ?? false);
         if (underlying == typeof(long))
             return ((long?)value ?? 0) + 1;
         if (underlying == typeof(int))

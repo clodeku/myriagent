@@ -73,7 +73,7 @@ public sealed class PublishDigestRulesTests
     {
         var constructor = typeof(WireItem).GetConstructors().Single(c => c.GetParameters().Length > 1);
         var parameters = constructor.GetParameters();
-        parameters.Should().HaveCount(29, "WireItem 的欄位數釘住：新增欄位時這個測試要一起看");
+        parameters.Should().HaveCount(30, "WireItem 的欄位數釘住：新增欄位時這個測試要一起看");
         var sample = SampleWire();
         var baseline = PublishDigestRules.Wire(WireOf(sample));
         var unchanged = new List<string>();
@@ -91,10 +91,10 @@ public sealed class PublishDigestRulesTests
     }
 
     [Fact]
-    public void Source只忽略Seq與不存檔的RequestKey()
+    public void Source只忽略不存檔的欄位()
     {
         var properties = PublishTestItems.Properties(typeof(AgentChatItem));
-        properties.Should().HaveCount(35, "AgentChatItem 的屬性數釘住");
+        properties.Should().HaveCount(36, "AgentChatItem 的屬性數釘住");
         var baseline = PublishDigestRules.Source(PublishTestItems.Full());
         var unchanged = new List<string>();
 
@@ -106,10 +106,10 @@ public sealed class PublishDigestRulesTests
                 unchanged.Add(property.Name);
         }
 
-        unchanged.Should().Equal(new[] { nameof(AgentChatItem.RequestKey), nameof(AgentChatItem.Seq) },
+        unchanged.Should().Equal(new[] { nameof(AgentChatItem.DefaultToNo), nameof(AgentChatItem.RequestKey), nameof(AgentChatItem.Seq) },
             "只有不存進 items.json 的欄位不算（記憶體裡的項目與從檔案讀回的同一筆摘要相同，計畫附錄 B 步 2）");
         properties.Where(p => p.IsDefined(typeof(JsonIgnoreAttribute))).Select(p => p.Name)
-            .Should().Equal(nameof(AgentChatItem.RequestKey), nameof(AgentChatItem.Seq));
+            .Should().Equal(nameof(AgentChatItem.DefaultToNo), nameof(AgentChatItem.RequestKey), nameof(AgentChatItem.Seq));
     }
 
     [Fact]

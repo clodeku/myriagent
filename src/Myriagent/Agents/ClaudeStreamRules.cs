@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Myriagent.Hub;
 using Myriagent.Usage;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -60,7 +61,19 @@ internal sealed record ClaudeControlRequest(
     JArray? Suggestions,
     string? ToolUseId,
     string? Description,
-    JObject? Raw = null);
+    JObject? Raw = null)
+{
+    /// <summary>
+    /// 不能提供「不再詢問」（suppress_always_allow_rule）：那樣放行的範圍比這次的操作大，或是外掛開始的一輪（CLI 不記任何允許）。
+    /// 之前對完全相同的請求按過「本對話都允許」也照樣問
+    /// </summary>
+    public bool OneTimeOnly => Flag("suppress_always_allow_rule");
+
+    /// <summary>不該按一個鍵就核准（default_to_no）</summary>
+    public bool DefaultToNo => Flag("default_to_no");
+
+    private bool Flag(string name) => Raw?[name] is JValue { Type: JTokenType.Boolean } value && (bool)value.Value!;
+}
 
 /// <summary>CLI 對宿主控制請求的回應（initialize、interrupt、set_permission_mode、remote_control）</summary>
 internal sealed record ClaudeControlResponse(string RequestId, bool Success, JObject? Response, string? Error);
@@ -192,6 +205,9 @@ internal static partial class ClaudeStreamRules
 
     public const string TodoWriteTool = "TodoWrite";
 
+    /// <summary>主對話留言給子代理；對方已經做完時會讓它接著做（結果帶 resumedAgentId）</summary>
+    public const string SendMessageTool = "SendMessage";
+
     /// <summary>Claude Code 2.1.295 起舊模型（Sonnet 4.x、Haiku 4.5）以這組工具管理待辦，TodoWrite 預設停用</summary>
     public const string TaskCreateTool = "TaskCreate";
 
@@ -244,6 +260,12 @@ internal static partial class ClaudeStreamRules
     /// 設了這個 CLI 就不改，app 自己照 permission_denials 列出沒執行的動作（<see cref="AutoModeUncheckedNotice"/>）
     /// </summary>
     public const string DisableUncheckedActionsErrorVariable = "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR";
+
+    /// <summary>
+    /// 2.1.341 起 claude -p 續接另一個帳戶的工作階段會先停下來（逐步推出）；設了就照目前的登入繼續。只給使用者換過帳戶、帶著完整紀錄的對話
+    /// （AgentSessionSettings.HistoryFromOtherAccount）——同一個設定資料夾改登別的帳號的，照 CLI 自己的提醒
+    /// </summary>
+    public const string DisableAccountDialogVariable = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
 
     /// <summary>
     /// 背景指令的預設時限（毫秒；2.1.336 起）：CLI 取「預設 30 分鐘」與這個值較大的一個，上限是 CLI 的背景上限 2 小時
@@ -1853,14 +1875,59 @@ internal static partial class ClaudeStreamRules
     /// 被拒但兩個都沒帶的是暫時性的 429（「not your usage limit」），不能說額度用完
     /// </summary>
     public static string? DescribeRateLimitRejection(JObject? info)
+        => UsageRules.IsClaudeQuotaRejection(info) ? UsageLimitText(StringValue(info!["rateLimitType"]), LimitedModelOfType(info), ResetsAtOf(info)) : null;
+
+    /// <summary>
+    /// 額度用完的說法：是哪一個時間窗、什麼時候重置、可以怎麼做。只有一個模型用完的（<paramref name="model"/>，例：Fable）說帳戶的其他模型還能用
+    /// </summary>
+    public static string UsageLimitText(string? rateLimitType, string? model, DateTimeOffset? resetsAt)
     {
-        if (!UsageRules.IsClaudeQuotaRejection(info))
-            return null;
-        var resets = info!.Value<long?>("resetsAt");
-        return resets.HasValue
-            ? $"Claude 訂閱額度已用完，{DateTimeOffset.FromUnixTimeSeconds(resets.Value).LocalDateTime:M/d HH:mm} 重置；可以把這個對話換到其他帳戶繼續"
-            : "Claude 訂閱額度已用完；可以把這個對話換到其他帳戶繼續";
+        var reset = resetsAt is { } at ? $"，{at.LocalDateTime:M/d HH:mm} 重置" : string.Empty;
+        if (model != null)
+            return $"這個帳戶的 {model} 額度已用完{reset}；其他模型還能用，也可以把這個對話換到其他帳戶繼續";
+        var window = rateLimitType switch
+        {
+            "five_hour" => "Claude 的 5 小時額度",
+            "seven_day" => "Claude 的每週額度",
+            _ => "Claude 訂閱額度",
+        };
+        return $"{window}已用完{reset}；可以把這個對話換到其他帳戶繼續";
     }
+
+    /// <summary>rate_limit_info 的類型說得出是哪個模型的（seven_day_opus、seven_day_sonnet）；Fable 的類型是 seven_day_overage_included，看不出模型</summary>
+    private static string? LimitedModelOfType(JObject? info) => StringValue(info?["rateLimitType"]) switch
+    {
+        "seven_day_opus" => "Opus",
+        "seven_day_sonnet" => "Sonnet",
+        _ => null,
+    };
+
+    [GeneratedRegex(@"^You've hit your (?<model>Fable|Opus|Sonnet|Haiku) limit\b", RegexOptions.CultureInvariant)]
+    private static partial Regex ModelLimitLine();
+
+    /// <summary>
+    /// 額度用完的合成訊息（或失敗的 result）說的是單一模型：api_error_params 的 limit_kind 是 model 時的 limit_model（2.1.350 前後才有的欄位），
+    /// 舊一點的從文字「You've hit your Fable limit」認，再來看類型。整個帳戶的額度（session、weekly）回 null。
+    /// 實例 2026-11-26、12-18：Fable 用完時 rateLimitType 是 seven_day_overage_included（docs/protocol-notes.md「額度用完時的訊號」）
+    /// </summary>
+    public static string? LimitedModelOf(JObject? message)
+    {
+        if (message == null)
+            return null;
+        var parameters = message["api_error_params"] as JObject ?? message["apiErrorParams"] as JObject;
+        if (StringValue(parameters?["limit_kind"]) is { Length: > 0 } kind)
+            return kind == "model" && StringValue(parameters!["limit_model"])?.Trim() is { Length: > 0 } named ? named : null;
+        var text = StringValue(message["result"])
+                   ?? ((message["message"] as JObject)?["content"] as JArray)?.OfType<JObject>().Select(b => StringValue(b["text"])).FirstOrDefault(t => t != null);
+        if (text != null && ModelLimitLine().Match(text.Replace((char)0x2019, (char)0x27).TrimStart()) is { Success: true } hit)
+            return hit.Groups["model"].Value;
+        return LimitedModelOfType(parameters?["rate_limit_info"] as JObject ?? message["quotaLimits"] as JObject);
+    }
+
+    /// <summary>額度用完的合成訊息的時間窗類型（five_hour、seven_day…）；沒有回 null</summary>
+    public static string? LimitTypeOf(JObject? message)
+        => StringValue(((message?["api_error_params"] ?? message?["apiErrorParams"]) as JObject)?["rate_limit_info"]?["rateLimitType"])
+           ?? StringValue((message?["quotaLimits"] as JObject)?["rateLimitType"]);
 
     /// <summary>rate_limit_event 的 rate_limit_info 的 status 是 rejected（不論是不是額度用完；額度用完看 UsageRules.IsClaudeQuotaRejection）</summary>
     public static bool IsRateLimitRejected(JObject? info)
@@ -1919,9 +1986,6 @@ internal static partial class ClaudeStreamRules
            && errors[^1].Type == JTokenType.String
            && errors[^1].ToString().TrimEnd().EndsWith(AutoModeUncheckedMark, StringComparison.Ordinal);
 
-    /// <summary>沒執行的動作最多列幾項（其餘寫「等 N 項」）</summary>
-    private const int MaxUncheckedListed = 5;
-
     /// <summary>
     /// 自動模式沒辦法檢查、所以沒有執行的動作（result 的 permission_denials 裡帶 auto_mode_unchecked 的；2.1.337 起）：
     /// 「no_check_in_session」＝這個工作階段做不了安全檢查（重試也一樣，要換權限模式），「no_verdict」＝這次檢查沒有給出判斷（檢查服務暫時故障，可以重試），
@@ -1932,7 +1996,7 @@ internal static partial class ClaudeStreamRules
     /// （<see cref="UncheckedActionKey"/>）、回這是不是第一次看到；不給就全部都算
     /// </para>
     /// </summary>
-    public static string? AutoModeUncheckedNotice(JObject? result, Func<string, bool>? isNew = null)
+    public static AgentNoticeEvent? AutoModeUncheckedNotice(JObject? result, Func<string, bool>? isNew = null)
     {
         var denials = (result?["permission_denials"] as JArray)?.OfType<JObject>()
             .Where(d => d["auto_mode_unchecked"]?.Type == JTokenType.String)
@@ -1940,27 +2004,15 @@ internal static partial class ClaudeStreamRules
             .ToList();
         if (denials is not { Count: > 0 })
             return null;
-        var labels = new List<string>();
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var denial in denials)
-        {
-            var label = UncheckedActionLabel(denial);
-            if (counts.TryGetValue(label, out var n))
-            {
-                counts[label] = n + 1;
-                continue;
-            }
-            counts[label] = 1;
-            labels.Add(label);
-        }
-        var listed = labels.Take(MaxUncheckedListed).Select(l => counts[l] > 1 ? $"{l}（{counts[l]} 次）" : l);
-        var list = string.Join("、", listed) + (labels.Count > MaxUncheckedListed ? $" 等 {labels.Count} 項" : string.Empty);
+        var actions = denials.GroupBy(UncheckedActionLabel, StringComparer.Ordinal).Select(g => g.Count() > 1 ? $"{g.Key}（{g.Count()} 次）" : g.Key).ToList();
+        AgentNoticeEvent Notice(string head, AgentNoticeKind? kind) => new(AutoBlockedRules.Compose(head, actions), IsError: false, kind);
         bool noCheck = denials.Any(d => d.Value<string>("auto_mode_unchecked") == "no_check_in_session");
-        if (!noCheck && denials.All(d => d.Value<string>("auto_mode_unchecked") == "nobody_to_ask"))
-            return $"Claude 想做的動作要有人核准，當時卻沒有人可以問，這些沒有執行：{list}。這不是判斷成不安全，只是沒有執行；要執行的話可以再送一次讓 Claude 重試。";
-        var why = noCheck ? "這個工作階段做不了安全檢查" : "安全檢查這次沒有給出判斷，可能是檢查服務暫時故障";
-        var fix = noCheck ? "要執行的話請換別的權限模式（重試也一樣）。" : "要執行的話可以再送一次讓 Claude 重試，或換別的權限模式。";
-        return $"自動模式沒辦法檢查 Claude 想做的動作（{why}），這些沒有執行：{list}。這不是判斷成不安全，只是沒有執行；{fix}";
+        if (noCheck)
+            return Notice("自動模式沒辦法檢查 Claude 想做的動作（這個工作階段做不了安全檢查），下面的動作沒有執行。這不是判斷成不安全；要執行的話請換別的權限模式（重試也一樣）。", null);
+        return denials.All(d => d.Value<string>("auto_mode_unchecked") == "nobody_to_ask")
+            ? Notice("Claude 想做的動作要有人核准，當時卻沒有人可以問，下面的動作沒有執行。這不是判斷成不安全；要執行的話按「重試」：", AgentNoticeKind.AutoUnchecked)
+            : Notice("自動模式沒辦法檢查 Claude 想做的動作（安全檢查這次沒有給出判斷，可能是檢查服務暫時故障），下面的動作沒有執行。這不是判斷成不安全；要執行的話按「重試」，或換別的權限模式：",
+                AgentNoticeKind.AutoUnchecked);
     }
 
     /// <summary>
@@ -1974,29 +2026,8 @@ internal static partial class ClaudeStreamRules
         return denial.Value<string>("tool_name") + "\n" + (denial["tool_input"] as JObject)?.ToString(Newtonsoft.Json.Formatting.None);
     }
 
-    /// <summary>沒執行的動作怎麼寫：工具名稱，Bash 接指令的第一行、檔案工具接路徑、網路工具接網址（太長截短）</summary>
-    private static string UncheckedActionLabel(JObject denial)
-    {
-        var tool = denial.Value<string>("tool_name");
-        tool = string.IsNullOrWhiteSpace(tool) ? "工具" : tool.Trim();
-        var input = denial["tool_input"] as JObject;
-        string? target = null;
-        foreach (var key in new[] { "command", "file_path", "notebook_path", "path", "url" })
-        {
-            if (input?[key]?.Type == JTokenType.String && input[key]!.ToString().Trim() is { Length: > 0 } value)
-            {
-                target = value;
-                break;
-            }
-        }
-        if (target == null)
-            return tool;
-        var line = target.Split('\n')[0].Trim();
-        const int max = 60;
-        if (line.Length > max)
-            line = line[..(char.IsHighSurrogate(line[max - 1]) ? max - 1 : max)] + "…";
-        return $"{tool}「{line}」";
-    }
+    /// <summary>沒執行的動作怎麼寫：「工具：指令、檔案或網址」（同自動模式擋下的，ClaudeEventRules.ActionOf）</summary>
+    private static string UncheckedActionLabel(JObject denial) => ClaudeEventRules.ActionOf(denial.Value<string>("tool_name"), denial["tool_input"] as JObject);
 
     /// <summary>失敗的 result 帶 api_error usage_limit_reached（2.1.310 起 result 也帶，同 assistant 合成訊息的 api_error）</summary>
     public static bool IsUsageLimitResult(JObject? result)
@@ -2239,6 +2270,24 @@ internal sealed partial class ClaudeStreamParser
     /// <summary>各張 Agent 卡到目前的子代理過程（最後 MaxSubagentSteps 行）與總行數：工具結果到的時候放在結論前面</summary>
     private readonly Dictionary<string, SubagentLog> subagentLogs = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// 結論還沒到的卡片（tool_use_id → 已經回報過）：在背景開始的 Agent 工具，與請做完的子代理接著做的 SendMessage。結論在它結束時的
+    /// task_notification（ClaudeSubagentReportRules）；同一張卡之後又回報的接在後面
+    /// </summary>
+    private readonly Dictionary<string, bool> reportCards = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 子代理（task_id，和 agentId 相同）→ 開始它的 Agent 工具：接著做的那一次通知帶的是 SendMessage 的 tool_use_id，過程的 parent_tool_use_id 卻還是
+    /// 原本那個 Agent 工具（實測 2.1.355）
+    /// </summary>
+    private readonly Dictionary<string, string> agentTasks = new(StringComparer.Ordinal);
+
+    /// <summary>在背景跑的子代理的 Agent 工具：過程只記進 subagentLogs、等結論到了一起給，不逐行送（卡片早就有結果，一輪可能也結束了）</summary>
+    private readonly HashSet<string> followedAgents = new(StringComparer.Ordinal);
+
+    /// <summary>前景子代理的結束通知帶的回報（tool_use_id → 全文；緊接著的工具結果用，一輪結束清掉）</summary>
+    private readonly Dictionary<string, string> notifiedReports = new(StringComparer.Ordinal);
+
     private sealed class SubagentLog
     {
         public readonly Queue<string> Lines = new();
@@ -2393,6 +2442,13 @@ internal sealed partial class ClaudeStreamParser
     private bool rateLimitRejected;
     private DateTimeOffset? rateLimitRejectedResetsAt;
 
+    /// <summary>被拒的時間窗類型（five_hour、seven_day…）與沒有因此失敗時要顯示的說明；同 <see cref="rateLimitRejected"/>，這一輪結束就清掉</summary>
+    private string? rateLimitRejectedType;
+    private string? rateLimitRejectedText;
+
+    /// <summary>這一輪額度用完的說明（中文；哪個時間窗或哪個模型、什麼時候重置）：這一輪失敗時的錯誤用它，不用 CLI 的英文</summary>
+    private string? usageLimitText;
+
     /// <summary>這一輪已發過 AgentQuotaExhaustedEvent（一輪最多一次）</summary>
     private bool quotaExhaustedReported;
 
@@ -2431,6 +2487,27 @@ internal sealed partial class ClaudeStreamParser
         while (uncheckedOrder.Count > MaxUncheckedRemembered)
             uncheckedReported.Remove(uncheckedOrder.Dequeue());
         return true;
+    }
+
+    /// <summary>
+    /// 最近幾次工具呼叫要做什麼（tool_use_id →「工具：內容」；主對話與子代理的都記）：permission_denied 只帶 tool_use_id，提示要列出被擋下的動作。
+    /// 擋下緊接在呼叫之後，所以只留最近的；不進檢查點——接回時從這一輪的開頭重播，這一輪的呼叫會再看到一次
+    /// </summary>
+    private readonly Dictionary<string, string> recentActions = new(StringComparer.Ordinal);
+    private readonly Queue<string> recentActionOrder = new();
+
+    /// <summary>最多記幾次工具呼叫（一次回覆平行呼叫的工具通常不到十個，子代理同時跑時多一些）</summary>
+    internal const int MaxRecentActions = 200;
+
+    private void RememberAction(string? toolUseId, string? name, JObject? input)
+    {
+        if (toolUseId == null || input == null)
+            return;
+        if (recentActions.TryAdd(toolUseId, string.Empty))
+            recentActionOrder.Enqueue(toolUseId);
+        recentActions[toolUseId] = ClaudeEventRules.ActionOf(name, input);
+        while (recentActionOrder.Count > MaxRecentActions)
+            recentActions.Remove(recentActionOrder.Dequeue());
     }
 
     public string? GetToolName(string toolUseId)
@@ -2473,15 +2550,21 @@ internal sealed partial class ClaudeStreamParser
                 // 這則取代了之前的訊息（工具呼叫讀不懂而重答、安全機制改用別的模型）：先把被取代的拿掉
                 Retract(ClaudeEventRules.MessageUuids(message["supersedes"]), result);
                 RememberBlock(StringOf(message["uuid"]), message["message"] as JObject);
-                ParseAssistant(message["message"] as JObject, result);
+                // 額度用完的合成訊息（英文的「You've hit your … limit」）不當成回覆顯示：這一輪結束時只留一則中文的錯誤
+                bool usageLimit = ClaudeStreamRules.IsUsageLimitMessage(message, rateLimitRejected);
+                if (!usageLimit)
+                    ParseAssistant(message["message"] as JObject, result);
                 // CLI 合成的「You've hit your session limit」：額度用完，這一輪接著以錯誤結束。其他 rate_limit 錯誤（暫時性的 429、
                 // 要額外用量的模型）記下來：接著的失敗不以被拒的 rate_limit_event 當成額度用完
-                if (!quotaExhaustedReported && ClaudeStreamRules.IsUsageLimitMessage(message, rateLimitRejected))
+                if (usageLimit && !quotaExhaustedReported)
                 {
                     quotaExhaustedReported = true;
-                    result.Events.Add(new AgentQuotaExhaustedEvent(AgentProvider.Claude, ClaudeStreamRules.UsageLimitResetsAt(message) ?? rateLimitRejectedResetsAt));
+                    var resets = ClaudeStreamRules.UsageLimitResetsAt(message) ?? rateLimitRejectedResetsAt;
+                    var limited = ClaudeStreamRules.LimitedModelOf(message);
+                    usageLimitText = ClaudeStreamRules.UsageLimitText(ClaudeStreamRules.LimitTypeOf(message) ?? rateLimitRejectedType, limited, resets);
+                    result.Events.Add(new AgentQuotaExhaustedEvent(AgentProvider.Claude, resets, limited));
                 }
-                else if (message["error"] is JValue { Type: JTokenType.String } rateLimitError && (string?)rateLimitError == "rate_limit")
+                else if (!usageLimit && message["error"] is JValue { Type: JTokenType.String } rateLimitError && (string?)rateLimitError == "rate_limit")
                 {
                     rateLimitErrorNotQuota = true;
                 }
@@ -2545,7 +2628,7 @@ internal sealed partial class ClaudeStreamParser
                 // 自動模式沒辦法檢查、所以沒執行的動作：一則提示列出來（這一輪照常算完成）
                 // result 的清單在 CLI 自己開的一輪不會清空：提示過的不再提示（RememberUnchecked）
                 if (ClaudeStreamRules.AutoModeUncheckedNotice(message, RememberUnchecked) is { } uncheckedNotice)
-                    result.Events.Add(new AgentNoticeEvent(uncheckedNotice, IsError: false));
+                    result.Events.Add(uncheckedNotice);
                 // 被停止的一輪（例如在手機上按停止）是 error_during_execution：顯示成已停止，不是失敗
                 if (interruptMarkerSeen && result.TurnCompleted.Outcome == AgentTurnOutcome.Failed)
                     result.TurnCompleted = result.TurnCompleted with { Outcome = AgentTurnOutcome.Interrupted, ErrorMessage = null };
@@ -2554,9 +2637,22 @@ internal sealed partial class ClaudeStreamParser
                 // （合成訊息已判定是別的 rate_limit 錯誤時不算），同樣算額度用完；正常結束（例如改用額外用量）、被停止的不算
                 if (!quotaExhaustedReported && result.TurnCompleted.Outcome == AgentTurnOutcome.Failed
                     && (ClaudeStreamRules.IsUsageLimitResult(message) || rateLimitRejected && !rateLimitErrorNotQuota))
-                    result.Events.Add(new AgentQuotaExhaustedEvent(AgentProvider.Claude, rateLimitRejectedResetsAt));
+                {
+                    var limited = ClaudeStreamRules.LimitedModelOf(message);
+                    usageLimitText = ClaudeStreamRules.UsageLimitText(rateLimitRejectedType, limited, rateLimitRejectedResetsAt);
+                    result.Events.Add(new AgentQuotaExhaustedEvent(AgentProvider.Claude, rateLimitRejectedResetsAt, limited));
+                }
+                // 額度用完只留一則錯誤：這一輪失敗的原因換成中文說明（CLI 給的是英文的「You've hit your … limit」）。
+                // 額度用完卻沒有因此失敗的（只有子代理碰到、剛好被停止）另外加一則，不然畫面上看不到
+                if (result.TurnCompleted.Outcome == AgentTurnOutcome.Failed && usageLimitText != null)
+                    result.TurnCompleted = result.TurnCompleted with { ErrorMessage = usageLimitText };
+                else if (result.TurnCompleted.Outcome != AgentTurnOutcome.Failed && (usageLimitText ?? (rateLimitRejected ? rateLimitRejectedText : null)) is { } limitText)
+                    result.Events.Add(new AgentNoticeEvent(limitText, IsError: true));
+                usageLimitText = null;
                 rateLimitRejected = false;
                 rateLimitRejectedResetsAt = null;
+                rateLimitRejectedType = null;
+                rateLimitRejectedText = null;
                 quotaExhaustedReported = false;
                 rateLimitErrorNotQuota = false;
                 // API 過載而失敗（合成訊息或 result 本身帶 529）：中樞等一下自動重試（AgentHub.OverloadRetry.cs）；被停止的不算
@@ -2576,6 +2672,7 @@ internal sealed partial class ClaudeStreamParser
                     finishedTools.Add(id);
                 runningTools.Clear();
                 streamOnlyTools.Clear();
+                notifiedReports.Clear();
                 // stop_reason 只屬於這一輪：下一輪送出後、第一則 assistant 訊息之前被重開，不能拿上一輪的 end_turn 當成「已回覆完」
                 LastStopReason = null;
                 CloseTurnTokens(message, result);
@@ -2588,15 +2685,19 @@ internal sealed partial class ClaudeStreamParser
                     var rejected = ClaudeStreamRules.DescribeRateLimitRejection(info);
                     if (rejected != null)
                     {
-                        result.Events.Add(new AgentNoticeEvent(rejected, IsError: true));
+                        // 先記著：接著的合成訊息才說得出是整個帳戶還是單一模型用完，這一輪結束時一起寫成一則（result 那裡）
                         rateLimitRejected = true;
                         rateLimitRejectedResetsAt = ClaudeStreamRules.ResetsAtOf(info) ?? rateLimitRejectedResetsAt;
+                        rateLimitRejectedType = StringOf(info["rateLimitType"]) ?? rateLimitRejectedType;
+                        rateLimitRejectedText = rejected;
                     }
                     else if (!ClaudeStreamRules.IsRateLimitRejected(info))
                     {
                         // 之後又回報可以用（重置了、改用額外用量）：先前的被拒不再算
                         rateLimitRejected = false;
                         rateLimitRejectedResetsAt = null;
+                        rateLimitRejectedType = null;
+                        rateLimitRejectedText = null;
                     }
                     // 被拒但沒帶類型與重置時間（暫時性的 429，「not your usage limit」）：不提示額度用完、不記成被拒，也不取消先前的被拒
                 }
@@ -2613,7 +2714,7 @@ internal sealed partial class ClaudeStreamParser
     /// <summary>
     /// 子代理的一則訊息（assistant 或 user，parent_tool_use_id 是它所在的 Agent 工具）：過程行（ClaudeStreamRules.DescribeSubagentStep）以 AgentToolOutputEvent
     /// 接在主對話那張 Agent 卡的輸出，並記下來，等卡片的結果到了放在結論前面。不算這一輪的活動、不算工具在執行（安全點只看主對話的工具，
-    /// 子代理整段由主對話的 Agent 工具涵蓋），也不記用量（result 時由 modelUsage 補上）。卡片已經有結果（背景子代理的結果一開始就回來）就不接
+    /// 子代理整段由主對話的 Agent 工具涵蓋），也不記用量（result 時由 modelUsage 補上）。背景子代理的卡片一開始就有結果：過程只記下來，結論到時一起給
     /// </summary>
     private void ParseSubagent(JObject message, ClaudeParseResult result)
     {
@@ -2622,14 +2723,17 @@ internal sealed partial class ClaudeStreamParser
         {
             foreach (var block in (message["message"]?["content"] as JArray ?? new JArray()).OfType<JObject>())
             {
-                if (block.Value<string>("type") == "tool_use")
-                    AddNotification(StringOf(block["id"]), StringOf(block["name"]), block["input"] as JObject, result);
+                if (block.Value<string>("type") != "tool_use")
+                    continue;
+                AddNotification(StringOf(block["id"]), StringOf(block["name"]), block["input"] as JObject, result);
+                RememberAction(StringOf(block["id"]), StringOf(block["name"]), block["input"] as JObject);
             }
         }
 
         var parent = message.Value<string>("parent_tool_use_id")!;
         var root = subagentRoots.TryGetValue(parent, out var outer) ? outer : parent;
-        if (!agentCardIds.Contains(root) || finishedTools.Contains(root))
+        bool live = agentCardIds.Contains(root) && !finishedTools.Contains(root);
+        if (!live && !followedAgents.Contains(root))
             return;
 
         // 子代理自己又派了子代理：之後 parent 是這個工具的訊息也接在同一張卡上
@@ -2655,7 +2759,39 @@ internal sealed partial class ClaudeStreamParser
             if (log.Lines.Count > MaxSubagentSteps)
                 log.Lines.Dequeue();
         }
-        result.Events.Add(new AgentToolOutputEvent(root, string.Concat(lines.Select(l => l + "\n"))));
+        if (live)
+            result.Events.Add(new AgentToolOutputEvent(root, string.Concat(lines.Select(l => l + "\n"))));
+    }
+
+    /// <summary>
+    /// 子代理的結束通知：結論還沒到的卡片（背景的、接著做的）在這裡補上過程與結論；前景的記下回報、等緊接著的工具結果。
+    /// 續接時 CLI 說「上一個程序結束時還沒做完」（reason unfinished_at_resume，任何種類的背景工作都有）：交給中樞看是不是還在等結論的卡片
+    /// </summary>
+    private AgentSubagentReportEvent? SubagentReport(string taskId, JObject message)
+    {
+        if (ClaudeStreamRules.StringField(message, "tool_use_id") is not { Length: > 0 } toolUseId)
+            return null;
+        var status = ClaudeStreamRules.StringField(message, "status");
+        var summary = ClaudeStreamRules.StringField(message, "summary");
+        if (reportCards.TryGetValue(toolUseId, out bool reported))
+        {
+            var root = agentTasks.TryGetValue(taskId, out var card) ? card : toolUseId;
+            followedAgents.Remove(root);
+            reportCards[toolUseId] = true;
+            var (outcome, conclusion) = ClaudeSubagentReportRules.Finished(status, summary);
+            if (subagentLogs.Remove(root, out var log))
+                conclusion = ClaudeStreamRules.WithSubagentTranscript(log.Lines, log.Total, conclusion);
+            return new AgentSubagentReportEvent(toolUseId, outcome, conclusion, Again: reported);
+        }
+        if (agentCardIds.Contains(toolUseId))
+        {
+            if (status == "completed" && !string.IsNullOrWhiteSpace(summary))
+                notifiedReports[toolUseId] = summary;
+            return null;
+        }
+        return ClaudeStreamRules.StringField(message, "reason") == "unfinished_at_resume"
+            ? new AgentSubagentReportEvent(toolUseId, AgentItemStatus.Cancelled, "原本的程序結束時子代理還沒做完，沒有結論。", Again: false, Unfinished: true)
+            : null;
     }
 
     /// <summary>字串欄位的值；沒有、JSON null 或不是字串回 null</summary>
@@ -2721,6 +2857,8 @@ internal sealed partial class ClaudeStreamParser
                 var toolUseId = message["tool_use_id"]?.Type == JTokenType.String ? message.Value<string>("tool_use_id") : null;
                 MapTaskTool(id, toolUseId);
                 RememberTaskType(message);
+                if (!string.IsNullOrEmpty(id) && toolUseId != null && agentCardIds.Contains(toolUseId))
+                    agentTasks.TryAdd(id, toolUseId);
                 // 背景活動日誌（指令與子代理的開始；中樞不據此改畫面）
                 if (!string.IsNullOrEmpty(id))
                     result.Events.Add(new AgentTaskLifecycleEvent(id, Ended: false, ClaudeStreamRules.StringField(message, "task_type"), ClaudeStreamRules.StringField(message, "description"),
@@ -2746,6 +2884,9 @@ internal sealed partial class ClaudeStreamParser
                     // 子代理結束：最後的用量（帶 tool_use_id 與 usage 的才有）
                     if (ClaudeEventRules.Subagent(message, done: true) is { } finished)
                         result.Events.Add(new AgentSubagentUsageEvent(finished));
+                    // 背景子代理的結論（卡片上）
+                    if (SubagentReport(id, message) is { } report)
+                        result.Events.Add(report);
                     if (foreground)
                         break;
                 }
@@ -2774,8 +2915,8 @@ internal sealed partial class ClaudeStreamParser
                     result.Events.Add(new AgentNoticeEvent(info, IsError: false));
                 break;
             case "permission_denied":
-                // 權限規則、自動模式的判斷或 hook 擋下了一個工具（工具卡另外會以錯誤結束）
-                result.Events.Add(new AgentNoticeEvent(ClaudeEventRules.PermissionDenied(message), IsError: false));
+                // 權限規則、自動模式的判斷或 hook 擋下了一個工具（工具卡另外會以錯誤結束）；訊息只有 tool_use_id，做什麼要對回工具的參數
+                result.Events.Add(ClaudeEventRules.PermissionDenied(message, StringOf(message["tool_use_id"]) is { } denied ? recentActions.GetValueOrDefault(denied) : null));
                 break;
             case "notification":
                 if (ClaudeEventRules.Notification(message) is { } note)
@@ -2996,6 +3137,7 @@ internal sealed partial class ClaudeStreamParser
                     if (name != null)
                         toolNames[id] = name;
                     streamOnlyTools.Remove(id);
+                    RememberAction(id, name, block["input"] as JObject);
                     if (block.Value<string>("type") == "tool_use")
                         MarkToolRunning(id);
                     if (!startedToolIds.Contains(id))
@@ -3190,10 +3332,35 @@ internal sealed partial class ClaudeStreamParser
 
             bool isError = block.Value<bool?>("is_error") ?? false;
             var output = ClaudeStreamRules.ExtractToolResultText(block["content"]);
-            // 子代理做完了：過程放在結論前面（執行中一行一行接上去的輸出會被結果整個換掉）
-            agentCardIds.Remove(toolUseId);
-            if (subagentLogs.Remove(toolUseId, out var subagentLog))
-                output = ClaudeStreamRules.WithSubagentTranscript(subagentLog.Lines, subagentLog.Total, output);
+            bool awaitingReport = false;
+            var structured = ClaudeSubagentReportRules.StructuredResult(root, toolResults);
+            bool agentCard = agentCardIds.Remove(toolUseId);
+            notifiedReports.Remove(toolUseId, out var notified);
+            if (agentCard && !isError && ClaudeSubagentReportRules.IsLaunched(structured, output))
+            {
+                // 在背景開始了：結論等它的結束通知（SubagentReport），到這裡為止的過程留著
+                awaitingReport = true;
+                reportCards[toolUseId] = false;
+                followedAgents.Add(toolUseId);
+                output = ClaudeSubagentReportRules.LaunchedText;
+            }
+            else if (!isError && name == ClaudeStreamRules.SendMessageTool && ClaudeSubagentReportRules.ResumedAgent(structured) is { } resumedAgent)
+            {
+                // 請做完的子代理接著做：這次的回報顯示在這張 SendMessage 卡上
+                awaitingReport = true;
+                reportCards[toolUseId] = false;
+                if (agentTasks.TryGetValue(resumedAgent, out var resumedCard))
+                    followedAgents.Add(resumedCard);
+                output = ClaudeSubagentReportRules.ResumedText;
+            }
+            else
+            {
+                if (agentCard && !isError)
+                    output = ClaudeSubagentReportRules.Conclusion(structured, notified, output);
+                // 子代理做完了：過程放在結論前面（執行中一行一行接上去的輸出會被結果整個換掉）
+                if (subagentLogs.Remove(toolUseId, out var subagentLog))
+                    output = ClaudeStreamRules.WithSubagentTranscript(subagentLog.Lines, subagentLog.Total, output);
+            }
             if (planToolIds.Contains(toolUseId))
             {
                 // 待辦清單的工具不回報完成；TaskCreate 的結果給出編號（「Task #3 created successfully」），失敗就從清單拿掉
@@ -3220,7 +3387,7 @@ internal sealed partial class ClaudeStreamParser
 
             // Bash 指令改了哪些檔案（自動模式下 CLI 附的 bashEditDiff）：畫成工具卡的差異
             var diff = name is "Bash" or "PowerShell" ? ClaudeStreamRules.BashEditDiffOf(root, toolUseId, toolResults) : null;
-            result.Events.Add(new AgentToolCompletedEvent(toolUseId, isError ? AgentItemStatus.Failed : AgentItemStatus.Done, output, media, Diff: diff));
+            result.Events.Add(new AgentToolCompletedEvent(toolUseId, isError ? AgentItemStatus.Failed : AgentItemStatus.Done, output, media, Diff: diff, AwaitingReport: awaitingReport));
         }
     }
 

@@ -303,6 +303,26 @@
       "time": 1784079120000,
       "seq": 32,
       "noticeKind": "sideQuestion"
+    },
+    {
+      "id": "text-33-notice-auto-blocked",
+      "kind": "Notice",
+      "status": "Done",
+      "html": "<p>自動模式的判斷擋下了「Bash」：會改寫遠端的歷史。你要它執行的話，按「同意並重試」：</p>\n<pre><code class=\"language-text\">Bash：git push --force origin main\n</code></pre>\n",
+      "time": 1784079180000,
+      "seq": 33,
+      "noticeKind": "autoBlocked",
+      "retryText": "我同意執行剛才被自動模式擋下的這個動作，請照原樣再執行一次：\nBash：git push --force origin main"
+    },
+    {
+      "id": "text-34-notice-auto-unchecked",
+      "kind": "Notice",
+      "status": "Done",
+      "html": "<p>有 2 個動作自動模式沒辦法檢查，所以沒有執行：</p>\n<pre><code class=\"language-text\">Bash：npm test\nWrite：C:\\work\\a.md\n</code></pre>\n",
+      "time": 1784079240000,
+      "seq": 34,
+      "noticeKind": "autoUnchecked",
+      "retryText": "剛才這些動作沒有經過檢查、沒有執行，請照原樣再試一次：\nBash：npm test\nWrite：C:\\work\\a.md"
     }
   ],
   "whitelist": [

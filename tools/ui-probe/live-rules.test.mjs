@@ -1270,6 +1270,20 @@ test('clearBoundary_最後一則清除提示的索引_沒有回負一', () => {
   assert.equal(L.clearBoundary([]), -1);
 });
 
+// ───── 自動模式擋下的動作：同意並重試 ─────
+
+test('retryActionIds_最後一則使用者訊息與清除之後的提示才給按鈕_由新到舊', () => {
+  const user = (id) => ({ id, kind: 'User' });
+  const blocked = (id, retryText = '請再試一次') => ({ id, kind: 'Notice', noticeKind: 'autoBlocked', retryText });
+  const tool = (id) => ({ id, kind: 'Tool' });
+  assert.deepEqual(L.retryActionIds([user('u1'), blocked('b1'), tool('t1'), blocked('b2')]), ['b2', 'b1']);
+  assert.deepEqual(L.retryActionIds([user('u1'), blocked('b1'), user('u2'), blocked('b2')]), ['b2'], '使用者說了別的，之前的不再問');
+  assert.deepEqual(L.retryActionIds([blocked('b1'), user('u2')]), []);
+  assert.deepEqual(L.retryActionIds([blocked('b1'), { id: 'c', kind: 'Notice', noticeKind: 'clear' }, blocked('b2')]), ['b2'], '清除之後');
+  assert.deepEqual(L.retryActionIds([blocked('b1', ''), blocked('b2', 5), { id: 'x', kind: 'Error', retryText: 'y' }, null, undefined]), [], '沒有要送的字、不是提示');
+  for (const bad of [null, undefined, 'x', {}]) assert.deepEqual(L.retryActionIds(bad), [], String(bad));
+});
+
 // ───── 訊息時間與對話上方常駐的「最近的指令」 ─────
 
 test('itemTimeText_今天只有時分_昨天_今年加月日_更早加年', () => {

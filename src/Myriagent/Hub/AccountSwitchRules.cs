@@ -20,16 +20,42 @@ internal sealed record AccountSwitchCandidate(
 internal sealed record AccountSwitchChoice(string AccountId, DateTimeOffset? ResetsAt);
 
 /// <summary>
+/// 換帳戶之後新的代理怎麼知道前情（提示裡的說法）：Claude 換到另一個 Claude 帳戶時帶著完整的對話紀錄（AgentHub.SwitchHistory.cs），
+/// 其他的（預設值）在下一則訊息附上前文節錄
+/// </summary>
+/// <param name="Full">帶著完整的對話紀錄</param>
+/// <param name="Tokens">那份紀錄多大（換帳戶之前的上下文用量；新帳戶沒有快取，第一則要整份重新讀）；不知道是 null</param>
+internal readonly record struct SwitchHistory(bool Full, long? Tokens)
+{
+    /// <summary>小於這麼多 token 不寫要重新讀多少（便宜、不必知道）</summary>
+    public const long MinShownTokens = 10_000;
+
+    private string Size => Tokens is >= MinShownTokens and { } tokens
+        ? Health.HealthTextRules.FormatTokens((int)Math.Min(tokens, int.MaxValue))
+        : string.Empty;
+
+    /// <summary>停下的一輪由新帳戶接著做（後面接「從中斷處接著做」這類說明）</summary>
+    public string TakesOver()
+        => !Full ? "新帳戶會收到先前對話的節錄，"
+            : Size.Length > 0 ? $"新帳戶帶著完整的對話紀錄（{Size}，要重新讀一次），" : "新帳戶帶著完整的對話紀錄，";
+
+    /// <summary>沒在執行時換的：下一則訊息會怎樣</summary>
+    public string NextMessage()
+        => !Full ? "下一則訊息會附上先前對話的節錄，讓代理了解前情。"
+            : Size.Length > 0 ? $"完整的對話紀錄會一起帶過去，下一則訊息要整份重新讀一次（{Size}）。" : "完整的對話紀錄會一起帶過去。";
+}
+
+/// <summary>
 /// 額度用完時自動換帳戶繼續（設定頁「額度用完時自動換帳戶繼續」，預設開）：對話執行到一半碰到訂閱額度上限（AgentQuotaExhaustedEvent），
 /// 改用同一種代理、同一個模型、還有額度的其他帳戶，挑下一次重置最早的（先用掉快要重置、不用就浪費的額度），
-/// 以前文節錄＋接續訊息隱藏送出、從中斷處繼續（同手動換帳戶：新帳戶開新 session，CLI 的逐字稿不跨帳戶搬）。
+/// 隱藏送出接續訊息、從中斷處繼續（同手動換帳戶：Claude 之間帶著完整的對話紀錄，AgentHub.SwitchHistory.cs；其他的新帳戶開新 session、附前文節錄）。
 /// </summary>
 internal static class AccountSwitchRules
 {
     /// <summary>
     /// 執行中能不能手動換帳戶（使用者 2026-10-23：Claude 換另一個 Claude 帳戶、Codex 換另一個 Codex 帳戶；2026-10-24 起
     /// 四種代理之間都能互換）：執行中的 CLI 程序綁著原帳戶，所以是先停下這一輪、這一輪結束時換過去，
-    /// 再以前文節錄＋接續訊息從中斷處接著做（同額度用完時的自動換帳戶）；或選「目前步驟完成後換」（<see cref="WhenTurnEnd"/>，
+    /// 再以接續訊息從中斷處接著做（同額度用完時的自動換帳戶）；或選「目前步驟完成後換」（<see cref="WhenTurnEnd"/>，
     /// 使用者 2026-10-27 改為等目前步驟完成）：到了安全點就停下交接，不等整個長任務結束。目前與目標兩邊都要能換；會話被停下時要照常回報 Interrupted 的
     /// TurnCompleted（中樞在那時換過去；Grok 送 session/cancel、Antigravity 結束程序樹，都會回報）。新種類要明確決定
     /// </summary>
@@ -164,14 +190,14 @@ internal static class AccountSwitchRules
 
     /// <summary>
     /// 換回原帳戶時對話裡的提示（noticeKind accountSwitch）：
-    /// 「「A」的額度已恢復，已從「B」換回「A」繼續這個對話；接下來的訊息會附上先前對話的節錄，讓代理了解前情。」
+    /// 「「A」的額度已恢復，已從「B」換回「A」繼續這個對話；下一則訊息會附上先前對話的節錄，讓代理了解前情。」（帶著完整紀錄的見 <see cref="SwitchHistory"/>）
     /// 原帳戶是登入失效換走的（<paramref name="loginLost"/>）寫「「A」已重新登入，…」
     /// </summary>
-    public static string BuildReturnNotice(string homeLabel, string? fromLabel, bool loginLost = false)
+    public static string BuildReturnNotice(string homeLabel, string? fromLabel, bool loginLost = false, SwitchHistory history = default)
     {
         var home = homeLabel.Trim();
         var from = AccountName(fromLabel, "備援帳戶");
-        return $"「{home}」{(loginLost ? "已重新登入" : "的額度已恢復")}，已從{from}換回「{home}」繼續這個對話；接下來的訊息會附上先前對話的節錄，讓代理了解前情。";
+        return $"「{home}」{(loginLost ? "已重新登入" : "的額度已恢復")}，已從{from}換回「{home}」繼續這個對話；" + history.NextMessage();
     }
 
     /// <summary>模型是「帳戶預設」（沒指定、空白或 default）</summary>
@@ -327,10 +353,10 @@ internal static class AccountSwitchRules
     /// 「「A」的額度已用完（10/24 06:10 重置），已自動改用「B」（2 小時 5 分後重置）繼續這個對話；新帳戶會收到先前對話的節錄，從中斷處接著做。」
     /// <paramref name="loginLost"/> 不為 null（因為登入失效而換）時第一句改成「「A」的登入已到期（…）」。
     /// <paramref name="homeLabel"/> 不為 null（原帳戶恢復後會換回去）時接著「「A」的額度恢復後會自動換回去。」，原帳戶是登入失效換走的
-    /// （<paramref name="homeLoginLost"/>）寫「「A」重新登入後會自動換回去。」
+    /// （<paramref name="homeLoginLost"/>）寫「「A」重新登入後會自動換回去。」<paramref name="limitedModel"/> 不為 null（只有那個模型的額度用完）時寫「「A」的 Fable 額度已用完」
     /// </summary>
     public static string BuildNotice(string? fromLabel, DateTimeOffset? fromResetsAt, string toLabel, DateTimeOffset? toResetsAt, DateTimeOffset now, TimeZoneInfo? zone = null,
-        string? homeLabel = null, AgentLoginLostEvent? loginLost = null, bool homeLoginLost = false)
+        string? homeLabel = null, AgentLoginLostEvent? loginLost = null, bool homeLoginLost = false, SwitchHistory history = default, string? limitedModel = null)
     {
         var from = AccountName(fromLabel, "原帳戶");
         var toReset = toResetsAt is { } t && t > now ? $"（{UsageRules.DescribeReset(t, now)}）" : string.Empty;
@@ -339,8 +365,8 @@ internal static class AccountSwitchRules
             : homeLoginLost ? $"「{homeLabel.Trim()}」重新登入後會自動換回去。" : $"「{homeLabel.Trim()}」的額度恢復後會自動換回去。";
         var cause = loginLost != null
             ? LoginLostPhrase(loginLost.TimeLimit)
-            : "額度已用完" + (fromResetsAt is { } r && r > now ? $"（{FormatLocal(r, zone)} 重置）" : string.Empty);
-        return $"{from}的{cause}，已自動改用「{toLabel.Trim()}」{toReset}繼續這個對話；新帳戶會收到先前對話的節錄，從中斷處接著做。{back}";
+            : (limitedModel != null ? $" {limitedModel} " : string.Empty) + "額度已用完" + (fromResetsAt is { } r && r > now ? $"（{FormatLocal(r, zone)} 重置）" : string.Empty);
+        return $"{from}的{cause}，已自動改用「{toLabel.Trim()}」{toReset}繼續這個對話；{history.TakesOver()}從中斷處接著做。{back}";
     }
 
     /// <summary>沒有可以接手的帳戶時的提示（只在有其他同種帳戶，或開啟跨代理備援且有其他帳戶時加，只用一個帳戶的人不必看到）</summary>
@@ -375,58 +401,61 @@ internal static class AccountSwitchRules
         => string.IsNullOrWhiteSpace(label) ? fallback : $"「{label.Trim()}」";
 
     /// <summary>
-    /// 給接手帳戶的接續訊息（接在前文節錄後面隱藏送出，不顯示成使用者訊息）：誰為什麼換了帳戶（不是使用者中斷）、新帳戶看不到先前的工具結果、
+    /// 給接手帳戶的接續訊息（隱藏送出，不顯示成使用者訊息）：誰為什麼換了帳戶（不是使用者中斷）、新帳戶看不看得到先前的工具結果
+    /// （<paramref name="fullHistory"/>：Claude 換到另一個 Claude 帳戶時帶著完整的紀錄；其他的接在前文節錄後面）、
     /// 中斷前這一輪做過的步驟（已完成的不要重做，先確認實際狀態）、背景工作已停止、使用者沒有送新訊息。
     /// <paramref name="fromProvider"/> 與 <paramref name="provider"/> 不同時寫成跨代理備援；<paramref name="loginLost"/> 是原帳戶的登入失效（不是額度用完）
     /// </summary>
     public static string BuildContinuation(AgentProvider provider, IReadOnlyList<string> recentSteps, bool backgroundWorkStopped, AgentProvider? fromProvider = null,
-        bool loginLost = false)
+        bool loginLost = false, bool fullHistory = false, string? limitedModel = null)
         => Continuation(fromProvider is { } from && from != provider
-            ? $"（系統通知：原本的 {CliRestartRules.ProductName(from)} 帳戶{SwitchCause(loginLost)}，這一輪在中途停下；Clode Myriagent 已自動改用 {CliRestartRules.ProductName(provider)} 帳戶接續這個對話，這不是使用者中斷。"
-            : $"（系統通知：原本的帳戶{SwitchCause(loginLost)}，這一輪在中途停下；Clode Myriagent 已自動改用另一個 {CliRestartRules.ProductName(provider)} 帳戶接續這個對話，這不是使用者中斷。",
-            recentSteps, backgroundWorkStopped);
+            ? $"（系統通知：原本的 {CliRestartRules.ProductName(from)} 帳戶{SwitchCause(loginLost, limitedModel)}，這一輪在中途停下；Clode Myriagent 已自動改用 {CliRestartRules.ProductName(provider)} 帳戶接續這個對話，這不是使用者中斷。"
+            : $"（系統通知：原本的帳戶{SwitchCause(loginLost, limitedModel)}，這一輪在中途停下；Clode Myriagent 已自動改用另一個 {CliRestartRules.ProductName(provider)} 帳戶接續這個對話，這不是使用者中斷。",
+            recentSteps, backgroundWorkStopped, fullHistory: fullHistory);
 
     /// <summary>接續訊息裡換帳戶的原因</summary>
-    private static string SwitchCause(bool loginLost) => loginLost ? "登入失效（要使用者重新登入才能再用）" : "訂閱額度用完";
+    private static string SwitchCause(bool loginLost, string? limitedModel = null)
+        => loginLost ? "登入失效（要使用者重新登入才能再用）" : limitedModel != null ? $"的 {limitedModel} 額度用完" : "訂閱額度用完";
 
     /// <summary>執行中手動換帳戶時的提示（對話裡的 noticeKind accountSwitch）</summary>
-    public static string BuildUserSwitchNotice(string? fromLabel, string toLabel)
+    public static string BuildUserSwitchNotice(string? fromLabel, string toLabel, SwitchHistory history = default)
     {
         var from = string.IsNullOrWhiteSpace(fromLabel) ? "原帳戶" : $"「{fromLabel.Trim()}」";
-        return $"已從{from}改用「{toLabel.Trim()}」繼續：這一輪在中途停下，新帳戶會收到先前對話的節錄，從中斷處接著做。";
+        return $"已從{from}改用「{toLabel.Trim()}」繼續：這一輪在中途停下，{history.TakesOver()}從中斷處接著做。";
     }
 
     /// <summary>
     /// 選了「這一輪結束時才換」、這一輪卻因為原帳戶額度用完（或登入失效，<paramref name="loginLost"/>）而失敗時的提示（接著由選的帳戶從中斷處做）
     /// </summary>
-    public static string BuildChosenAfterQuotaNotice(string? fromLabel, string toLabel, AgentLoginLostEvent? loginLost = null)
+    public static string BuildChosenAfterQuotaNotice(string? fromLabel, string toLabel, AgentLoginLostEvent? loginLost = null, SwitchHistory history = default)
     {
         var from = AccountName(fromLabel, "原帳戶");
         var cause = loginLost != null ? LoginLostPhrase(loginLost.TimeLimit) : "額度已用完";
-        return $"{from}的{cause}，這一輪在中途停下；改用你選的「{toLabel.Trim()}」繼續，新帳戶會收到先前對話的節錄，從中斷處接著做。";
+        return $"{from}的{cause}，這一輪在中途停下；改用你選的「{toLabel.Trim()}」繼續，{history.TakesOver()}從中斷處接著做。";
     }
 
     /// <summary>
     /// 執行中手動換帳戶時給新帳戶的接續訊息（同 <see cref="BuildContinuation"/>，第一句換成使用者在執行中換了帳戶：
     /// 停下這一輪是為了換帳戶，不是要放棄這一輪的工作）。<paramref name="fromProvider"/> 是另一種代理時寫成換了代理（四家代理互換）
     /// </summary>
-    public static string BuildUserSwitchContinuation(AgentProvider provider, IReadOnlyList<string> recentSteps, bool backgroundWorkStopped, AgentProvider? fromProvider = null)
+    public static string BuildUserSwitchContinuation(AgentProvider provider, IReadOnlyList<string> recentSteps, bool backgroundWorkStopped, AgentProvider? fromProvider = null,
+        bool fullHistory = false)
         => Continuation(fromProvider is { } from && from != provider
             ? $"（系統通知：使用者在這一輪執行中把這個對話從 {CliRestartRules.ProductName(from)} 改用 {CliRestartRules.ProductName(provider)}，原本的這一輪在中途停下；" +
               $"Clode Myriagent 已改用 {CliRestartRules.ProductName(provider)} 接續這個對話，停下是為了換代理，不是要放棄原本的工作。"
             : $"（系統通知：使用者在這一輪執行中把帳戶換成另一個 {CliRestartRules.ProductName(provider)} 帳戶，舊帳戶的這一輪在中途停下；" +
-              "Clode Myriagent 已改用新帳戶接續這個對話，停下是為了換帳戶，不是要放棄原本的工作。", recentSteps, backgroundWorkStopped);
+              "Clode Myriagent 已改用新帳戶接續這個對話，停下是為了換帳戶，不是要放棄原本的工作。", recentSteps, backgroundWorkStopped, fullHistory: fullHistory);
 
     /// <summary>
     /// 選了「這一輪結束時才換」、這一輪卻因為原帳戶額度用完而失敗時給選的帳戶的接續訊息（同 <see cref="BuildContinuation"/>，
     /// 寫成改用使用者事先選的帳戶；另一種代理時寫成改用那種代理）
     /// </summary>
     public static string BuildChosenAfterQuotaContinuation(AgentProvider fromProvider, AgentProvider provider, IReadOnlyList<string> recentSteps, bool backgroundWorkStopped,
-        bool loginLost = false)
+        bool loginLost = false, bool fullHistory = false)
         => Continuation(fromProvider == provider
             ? $"（系統通知：原本的帳戶{SwitchCause(loginLost)}，這一輪在中途停下；Clode Myriagent 已改用使用者事先選的另一個 {CliRestartRules.ProductName(provider)} 帳戶接續這個對話，這不是使用者中斷。"
             : $"（系統通知：原本的 {CliRestartRules.ProductName(fromProvider)} 帳戶{SwitchCause(loginLost)}，這一輪在中途停下；Clode Myriagent 已依使用者事先的選擇改用 {CliRestartRules.ProductName(provider)} 接續這個對話，這不是使用者中斷。",
-            recentSteps, backgroundWorkStopped);
+            recentSteps, backgroundWorkStopped, fullHistory: fullHistory);
 
     /// <summary>
     /// 使用者選了要換的帳戶、還有背景工作在跑，等它們結束才換（一輪結束時才換的，或閒置時沒有確認現在就換的）時對話裡的提示
@@ -454,23 +483,24 @@ internal static class AccountSwitchRules
         => $"背景工作都結束了，但{(string.IsNullOrWhiteSpace(toLabel) ? "選的帳戶" : $"「{toLabel.Trim()}」")}已經不能用（移除、登出或沒安裝），沒有換帳戶。";
 
     /// <summary>閒置、背景工作還在跑時使用者確認了現在就換：對話裡的提示（noticeKind accountSwitch）</summary>
-    public static string BuildIdleSwitchStoppedNotice(string? fromLabel, string toLabel, int backgroundCount)
+    public static string BuildIdleSwitchStoppedNotice(string? fromLabel, string toLabel, int backgroundCount, SwitchHistory history = default)
     {
         var from = string.IsNullOrWhiteSpace(fromLabel) ? "原帳戶" : $"「{fromLabel.Trim()}」";
         var count = backgroundCount > 1 ? $" {backgroundCount} 個" : string.Empty;
-        return $"已從{from}改用「{toLabel.Trim()}」繼續：還在跑的{count}背景工作跟著舊的程序停了，新帳戶會收到先前對話的節錄，確認背景工作做到哪裡再接著做。";
+        return $"已從{from}改用「{toLabel.Trim()}」繼續：還在跑的{count}背景工作跟著舊的程序停了，{history.TakesOver()}確認背景工作做到哪裡再接著做。";
     }
 
     /// <summary>
     /// 閒置、背景工作還在跑時使用者確認了現在就換：給新帳戶的接續訊息（同 <see cref="BuildContinuation"/>，第一句寫使用者在等背景工作時換了帳戶，
     /// 另列出被停掉的背景工作）。<paramref name="fromProvider"/> 是另一種代理時寫成換了代理
     /// </summary>
-    public static string BuildIdleSwitchContinuation(AgentProvider fromProvider, AgentProvider provider, IReadOnlyList<string> recentSteps, IReadOnlyList<string> stoppedBackground)
+    public static string BuildIdleSwitchContinuation(AgentProvider fromProvider, AgentProvider provider, IReadOnlyList<string> recentSteps, IReadOnlyList<string> stoppedBackground,
+        bool fullHistory = false)
         => Continuation(fromProvider != provider
             ? $"（系統通知：上一輪結束後還有背景工作在跑，使用者選了現在就把這個對話從 {CliRestartRules.ProductName(fromProvider)} 改用 {CliRestartRules.ProductName(provider)}；" +
               $"換代理關掉了舊的程序，背景工作跟著停止。Clode Myriagent 已改用 {CliRestartRules.ProductName(provider)} 接續這個對話。"
             : $"（系統通知：上一輪結束後還有背景工作在跑，使用者選了現在就把帳戶換成另一個 {CliRestartRules.ProductName(provider)} 帳戶；" +
-              "換帳戶關掉了舊的程序，背景工作跟著停止。Clode Myriagent 已改用新帳戶接續這個對話。", recentSteps, backgroundWorkStopped: true, stoppedBackground);
+              "換帳戶關掉了舊的程序，背景工作跟著停止。Clode Myriagent 已改用新帳戶接續這個對話。", recentSteps, backgroundWorkStopped: true, stoppedBackground, fullHistory);
 
     /// <summary>被停掉的背景工作的一行說明（工具名稱：摘要的第一行，最多 <see cref="MaxStepChars"/> 字、<see cref="MaxRecentSteps"/> 個）</summary>
     public static List<string> BackgroundSteps(IReadOnlyList<AgentBackgroundTool>? tools)
@@ -488,10 +518,15 @@ internal static class AccountSwitchRules
         return steps;
     }
 
-    private static string Continuation(string first, IReadOnlyList<string> recentSteps, bool backgroundWorkStopped, IReadOnlyList<string>? stoppedBackground = null)
+    private static string Continuation(string first, IReadOnlyList<string> recentSteps, bool backgroundWorkStopped, IReadOnlyList<string>? stoppedBackground = null,
+        bool fullHistory = false)
     {
-        var lines = new List<string> { first + "上面是先前對話的節錄，你看不到先前的工具結果與讀過的檔案內容。" };
-        var steps = (recentSteps ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+        var lines = new List<string>
+        {
+            first + (fullHistory ? "先前的完整對話紀錄（含工具結果）都在上面。" : "上面是先前對話的節錄，你看不到先前的工具結果與讀過的檔案內容。"),
+        };
+        // 看得到完整紀錄的不必再列一次做過的步驟
+        var steps = fullHistory ? [] : (recentSteps ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
         if (steps.Count > 0)
             lines.Add("使用者最後一則訊息之後已經做過的步驟（由舊到新）：" + string.Join("、", steps.Select(s => $"〈{s}〉")) + "。");
         lines.Add("已完成的步驟不要重做；先確認目前的實際狀態（例如相關檔案、git 狀態），再從中斷處繼續原本的工作。");

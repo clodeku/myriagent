@@ -398,7 +398,7 @@ public class AccountSwitchRulesTests
     public void 換回原帳戶的提示_斜線指令送出前不換()
     {
         AccountSwitchRules.BuildReturnNotice("主帳戶", "副帳戶")
-            .Should().Be("「主帳戶」的額度已恢復，已從「副帳戶」換回「主帳戶」繼續這個對話；接下來的訊息會附上先前對話的節錄，讓代理了解前情。");
+            .Should().Be("「主帳戶」的額度已恢復，已從「副帳戶」換回「主帳戶」繼續這個對話；下一則訊息會附上先前對話的節錄，讓代理了解前情。");
         AccountSwitchRules.BuildReturnNotice("主帳戶", null).Should().Contain("已從備援帳戶換回「主帳戶」");
 
         AccountSwitchRules.ReturnsBeforeSend("繼續做").Should().BeTrue();
@@ -502,7 +502,7 @@ public class AccountSwitchRulesTests
             .Should().Contain("其他已設定的代理帳戶也沒有可用的額度").And.EndWith(AccountSwitchRules.ReloginHint);
 
         AccountSwitchRules.BuildReturnNotice("主帳戶", "副帳戶", loginLost: true)
-            .Should().Be("「主帳戶」已重新登入，已從「副帳戶」換回「主帳戶」繼續這個對話；接下來的訊息會附上先前對話的節錄，讓代理了解前情。");
+            .Should().Be("「主帳戶」已重新登入，已從「副帳戶」換回「主帳戶」繼續這個對話；下一則訊息會附上先前對話的節錄，讓代理了解前情。");
         AccountSwitchRules.BuildChosenAfterQuotaNotice("主帳戶", "副帳戶", timeLimit)
             .Should().Be("「主帳戶」的登入已到期（Anthropic 的登入有使用期限，到期就要重新登入），這一輪在中途停下；改用你選的「副帳戶」繼續，新帳戶會收到先前對話的節錄，從中斷處接著做。");
     }

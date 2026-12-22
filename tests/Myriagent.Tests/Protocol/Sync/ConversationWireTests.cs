@@ -28,7 +28,7 @@ public sealed class ConversationWireTests
             ["Id"] = "id", ["Kind"] = "kind", ["Status"] = "status", ["Text"] = "text", ["ToolName"] = "toolName", ["ToolKind"] = "toolKind",
             ["Title"] = "title", ["Detail"] = "detail", ["Output"] = "output", ["Diff"] = "diff", ["FilePath"] = "filePath",
             ["Attachments"] = "attachments", ["Questions"] = "questions", ["Answers"] = "answers", ["Decision"] = "decision",
-            ["CanAllowForSession"] = "canAllowForSession", ["AllowSessionLabel"] = "allowSessionLabel", ["AnswerAsMessage"] = "answerAsMessage",
+            ["CanAllowForSession"] = "canAllowForSession", ["AllowSessionLabel"] = "allowSessionLabel", ["DefaultToNo"] = "defaultToNo（只有 true）", ["AnswerAsMessage"] = "answerAsMessage",
             ["MediaPaths"] = "media（只有檔名、種類與 ref，沒有路徑）", ["PlanSteps"] = "plan", ["CreatedAt"] = "createdAt", ["UpdatedAt"] = "updatedAt",
             ["NoticeKind"] = "noticeKind", ["Ord"] = "ord", ["RequestDigest"] = "requestDigest", ["Risk"] = "risk", ["Author"] = "author", ["ResolvedBy"] = "resolvedBy",
             ["MediaRefs"] = "attachments[].ref、media[].ref（本機的 AttachmentId、MediaPath 不送）",

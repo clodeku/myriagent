@@ -174,11 +174,11 @@ internal static class CarriedWorkRules
 
     /// <summary>
     /// 沒在執行時換帳戶、背景工作留守時對話裡的提示：「已從「A」改用「B」繼續；2 個背景工作留在原本的程序繼續執行（仍用「A」的額度），
-    /// 結束時把結果交給「B」的代理。下一則訊息會附上先前對話的節錄，讓代理了解前情。」
+    /// 結束時把結果交給「B」的代理。下一則訊息會附上先前對話的節錄，讓代理了解前情。」（最後一句照 <see cref="SwitchHistory"/>）
     /// </summary>
-    public static string SwitchedNotice(string? fromLabel, string toLabel, int count)
+    public static string SwitchedNotice(string? fromLabel, string toLabel, int count, SwitchHistory history = default)
         => $"已從「{fromLabel ?? "原帳戶"}」改用「{toLabel}」繼續；" + KeptSentence(fromLabel, toLabel, count)
-           + "下一則訊息會附上先前對話的節錄，讓代理了解前情。";
+           + history.NextMessage();
 
     /// <summary>接在其他換帳戶提示後面的那一句（執行中換帳戶、額度用完自動換）：「2 個背景工作留在原本的程序繼續執行（仍用「A」的額度），結束時把結果交給「B」的代理。」</summary>
     public static string KeptSentence(string? fromLabel, string? toLabel, int count)
@@ -227,16 +227,23 @@ internal static class CarriedWorkRules
 
     /// <summary>
     /// 告訴接手的代理「換帳戶之前開始的背景工作還在原本的程序裡跑」（附在換帳戶後第一則送出的訊息後面；結果到了另外通知）：
-    /// 它看不到也停不了那些工作，不要重跑、不必等
+    /// 它看不到也停不了那些工作，不要重跑、不必等。<paramref name="fullHistory"/>＝它帶著完整的對話紀錄接手：Claude 的 CLI 續接時會自己加一則
+    /// 「背景指令在上一個工作階段結束前沒有跑完」的通知（實測），要先說清楚那不是真的停了
     /// </summary>
-    public static string KeptBrief(IReadOnlyList<AgentBackgroundTool> tools, int count)
+    public static string KeptBrief(IReadOnlyList<AgentBackgroundTool> tools, int count, bool fullHistory = false)
     {
         ArgumentNullException.ThrowIfNull(tools);
         var labels = BackgroundWorkRules.Labels(tools);
         var list = labels.Count == 0 ? "" : "：" + string.Join("、", labels.Select(l => $"`{l}`")) + (count > labels.Count ? " 等" : "");
         return $"\n\n（系統說明，不是使用者說的：換帳戶之前由原本的代理在背景開始的 {Math.Max(1, count)} 個工作沒有停，還在原本的程序裡執行{list}。"
-               + "它們不在你的程序裡，你查不到它們的狀態、也停不了；結束時 app 會以系統通知把結果交給你。不要重新執行它們，也不必等，先做不依賴它們結果的事。）";
+               + "它們不在你的程序裡，你查不到它們的狀態、也停不了；結束時 app 會以系統通知把結果交給你。不要重新執行它們，也不必等，先做不依賴它們結果的事。"
+               + (fullHistory ? ResumeNoticeNote : string.Empty) + "）";
     }
+
+    /// <summary>帶著完整紀錄接手的代理會看到 CLI 說背景工作沒跑完的通知：說明那是誤會（app 說的才對）</summary>
+    public const string ResumeNoticeNote =
+        "你可能已經看到 CLI 的通知說這些背景工作在上一個工作階段結束前沒有跑完（didn't finish before the previous session ended）、狀態是 stopped："
+        + "那只是因為它們不在你的程序裡，實際上都還在跑，不必查、不必提。";
 
     /// <summary>
     /// 隱藏送出給代理的結果（閒置時背景工作結束）：哪些結束了、各自的摘要與輸出、還有哪些在跑，請它接著完成原本的工作

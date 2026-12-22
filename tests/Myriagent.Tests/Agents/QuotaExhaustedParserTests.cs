@@ -43,19 +43,81 @@ public class QuotaExhaustedParserTests
         """{"type":"result","subtype":"success","is_error":true,"duration_ms":52,"duration_api_ms":0,"num_turns":1,"stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":429,"result":"API Error: Server is temporarily limiting requests (not your usage limit) · Rate limit exceeded","session_id":"s","uuid":"r2"}""";
 
     [Fact]
-    public void StreamJson實錄的額度用完_發一次_帶重置時間_事件先提示()
+    public void StreamJson實錄的額度用完_發一次_帶重置時間_只留一則中文的錯誤()
     {
         var parser = new ClaudeStreamParser();
         var ev = parser.Parse(StreamJsonQuotaEvent);
-        ev.Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message.Should().StartWith("Claude 訂閱額度已用完，");
+        ev.Events.OfType<AgentNoticeEvent>().Should().BeEmpty("一輪結束時只留一則");
 
         var message = parser.Parse(StreamJsonQuotaMessage);
         message.Events.OfType<AgentQuotaExhaustedEvent>().Should().ContainSingle()
             .Which.Should().Be(new AgentQuotaExhaustedEvent(AgentProvider.Claude, DateTimeOffset.FromUnixTimeSeconds(1792818000)));
 
         var result = parser.Parse(StreamJsonQuotaResult);
+        message.Events.OfType<AgentTextCompletedEvent>().Should().BeEmpty("英文的「You've hit your session limit」不當成回覆顯示");
         result.Events.OfType<AgentQuotaExhaustedEvent>().Should().BeEmpty("一輪只發一次");
+        result.Events.OfType<AgentNoticeEvent>().Should().BeEmpty();
         result.TurnCompleted!.Outcome.Should().Be(AgentTurnOutcome.Failed);
+        result.TurnCompleted.ErrorMessage.Should().StartWith("Claude 的 5 小時額度已用完，").And.EndWith("重置；可以把這個對話換到其他帳戶繼續");
+    }
+
+    // ── 只有一個模型的額度用完（2026-12-22）──
+
+    /// <summary>Fable 用完時的合成訊息（2026-12-18 實機的逐字稿換成 stream-json 的蛇形欄位；limit_kind、limit_model 是 2.1.350 前後才有的）</summary>
+    private static string FableLimitMessage(bool named = true)
+    {
+        var message = JObject.Parse(StreamJsonQuotaMessage);
+        message["message"]!["content"]![0]!["text"] = "You\u2019ve hit your Fable limit · resets Dec 20, 4pm (Asia/Taipei). Switch to another model, or manage usage credits at claude.ai/settings/usage.";
+        var parameters = (JObject)message["api_error_params"]!;
+        parameters["rate_limit_info"]!["rateLimitType"] = "seven_day_overage_included";
+        if (named)
+        {
+            parameters["limit_kind"] = "model";
+            parameters["limit_model"] = "Fable";
+        }
+        return message.ToString(Newtonsoft.Json.Formatting.None);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void 單一模型用完_事件帶模型_說明其他模型還能用(bool named)
+    {
+        var parser = new ClaudeStreamParser();
+        parser.Parse(StreamJsonQuotaEvent.Replace("five_hour", "seven_day_overage_included"));
+        parser.Parse(FableLimitMessage(named)).Events.OfType<AgentQuotaExhaustedEvent>().Should().ContainSingle()
+            .Which.Should().Be(new AgentQuotaExhaustedEvent(AgentProvider.Claude, DateTimeOffset.FromUnixTimeSeconds(1792818000), "Fable"));
+
+        var failed = parser.Parse(StreamJsonQuotaResult).TurnCompleted!;
+        failed.Outcome.Should().Be(AgentTurnOutcome.Failed);
+        failed.ErrorMessage.Should().StartWith("這個帳戶的 Fable 額度已用完，").And.Contain("其他模型還能用");
+
+        // 只看得到 result 的也認得出模型
+        new ClaudeStreamParser().Parse(StreamJsonQuotaResult.Replace("You've hit your session limit", "You've hit your Fable limit"))
+            .Events.OfType<AgentQuotaExhaustedEvent>().Single().Model.Should().Be("Fable");
+    }
+
+    [Fact]
+    public void 整個帳戶用完的不帶模型_類型說得出模型的照類型()
+    {
+        ClaudeStreamRules.LimitedModelOf(JObject.Parse(StreamJsonQuotaMessage)).Should().BeNull();
+        var weekly = JObject.Parse(FableLimitMessage());
+        weekly["api_error_params"]!["limit_kind"] = "weekly";
+        ClaudeStreamRules.LimitedModelOf(weekly).Should().BeNull("CLI 說是整個帳戶的");
+        var opus = JObject.Parse(StreamJsonQuotaMessage);
+        opus["api_error_params"]!["rate_limit_info"]!["rateLimitType"] = "seven_day_opus";
+        ClaudeStreamRules.LimitedModelOf(opus).Should().Be("Opus");
+        ClaudeStreamRules.LimitedModelOf(null).Should().BeNull();
+    }
+
+    [Fact]
+    public void 額度用完的訊息之後被停止_說明另外加一則_下一輪不再出現()
+    {
+        var parser = new ClaudeStreamParser();
+        parser.Parse(StreamJsonQuotaMessage);
+        parser.Parse(SuccessResult).Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message.Should().StartWith("Claude 的 5 小時額度已用完");
+        parser.Parse(SuccessResult).Events.Should().BeEmpty();
+        parser.Parse(BareFailure).TurnCompleted!.ErrorMessage.Should().NotContain("額度");
     }
 
     [Fact]
@@ -114,7 +176,7 @@ public class QuotaExhaustedParserTests
         var synthetic = parser.Parse(SessionLimitMessage);
         synthetic.Events.OfType<AgentQuotaExhaustedEvent>().Should().ContainSingle()
             .Which.Should().Be(new AgentQuotaExhaustedEvent(AgentProvider.Claude, DateTimeOffset.FromUnixTimeSeconds(1792015800)));
-        synthetic.Events.OfType<AgentTextCompletedEvent>().Should().ContainSingle("文字照常顯示成回覆");
+        synthetic.Events.OfType<AgentTextCompletedEvent>().Should().BeEmpty("只留一則中文的錯誤");
 
         var result = parser.Parse(ErrorResult);
         result.Events.OfType<AgentQuotaExhaustedEvent>().Should().BeEmpty("一輪只發一次");

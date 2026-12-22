@@ -543,6 +543,23 @@
       "answers": {},
       "decision": null,
       "answerAsMessage": false
+    },
+    {
+      "id": "cards-21-approval-default-no",
+      "kind": "Approval",
+      "status": "Waiting",
+      "html": "",
+      "time": 1784078460000,
+      "seq": 21,
+      "toolKind": "bash",
+      "toolName": "執行指令",
+      "title": "rm -rf build",
+      "detail": null,
+      "output": null,
+      "decision": null,
+      "canAllowForSession": false,
+      "defaultToNo": true,
+      "filePath": null
     }
   ],
   "whitelist": [

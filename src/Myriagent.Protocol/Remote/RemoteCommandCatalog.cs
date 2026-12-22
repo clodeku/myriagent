@@ -200,6 +200,8 @@ internal static class RemoteCommandCatalog
         "quotaWaitCancel",
         // 安全機制換過的模型換回來：以這台活著的 Claude 程序（遠端的標頭沒有 modelSwitch）
         "modelSwitchBack",
+        // 單一模型的額度用完，在同一個帳戶改用別的模型繼續：狀態只在這台的記憶體（遠端的標頭沒有 modelLimit，在模型選單自己換）
+        "modelLimitSwitch",
         // 開終端機回答 Claude 更新的使用條款：在這台開主控台視窗（遠端的標頭沒有 claudeTerms）
         "claudeTermsTerminal",
         // 匯入本機外部 CLI 歷史對話：唯讀掃描與匯入這台電腦上的 CLI 對話紀錄

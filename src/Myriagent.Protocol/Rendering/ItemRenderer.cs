@@ -1,4 +1,5 @@
 using Myriagent.Agents;
+using Myriagent.Hub;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Rendering;
@@ -143,6 +144,9 @@ internal sealed class ItemRenderer
         // 〔熱更新〕CLI 換版的說明（網頁加 CLI 圖示）；一般提示省略
         if (item.NoticeKind is { } noticeKind)
             result["noticeKind"] = ProtocolValues.ToProtocol(noticeKind);
+        // 自動模式沒有執行的動作：按「同意並重試」「重試」要送的那一則（由提示的文字推出來；沒有列出動作的省略）
+        if (AutoBlockedRules.RetryText(item.NoticeKind, item.Text) is { } retryText)
+            result["retryText"] = retryText;
         // 從 claude.ai 或 Claude App 送來的使用者訊息（網頁標示來源）；在 app 送出的省略
         if (item.Source is { } source)
             result["source"] = ProtocolValues.ToProtocol(source);
@@ -163,6 +167,8 @@ internal sealed class ItemRenderer
             result["canAllowForSession"] = item.CanAllowForSession;
             if (item.AllowSessionLabel != null)
                 result["allowSessionLabel"] = item.AllowSessionLabel;
+            if (item.DefaultToNo && item.Kind == AgentItemKind.Approval && item.Status == AgentItemStatus.Waiting)
+                result["defaultToNo"] = true;
             result["filePath"] = item.FilePath;
             if (item.Diff is { Count: > 0 })
             {

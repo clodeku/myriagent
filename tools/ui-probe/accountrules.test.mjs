@@ -660,7 +660,11 @@ test('runningSwitchConfirm與accountChipHint_文字逐字_名稱照字面_等目
     ],
   });
   assert.ok(A.runningSwitchConfirm(XSS).title.includes(XSS), '名稱照字面（畫面以 textContent 顯示）');
-  assert.deepEqual(A.runningSwitchConfirm('Claude 副帳戶', 'Claude', 'Claude'), A.runningSwitchConfirm('Claude 副帳戶'), '同一種代理照舊');
+  assert.deepEqual(A.runningSwitchConfirm('Claude 副帳戶', 'Codex', 'Codex'), A.runningSwitchConfirm('Claude 副帳戶'), '同一種代理');
+  // 兩邊都是 Claude（2026-12-22）：帶著完整的對話，不是節錄
+  assert.equal(A.runningSwitchConfirm('Claude 副帳戶', 'Claude', 'Claude').message,
+    '這一輪還在執行。可以等目前步驟完成後換，或現在就停下，由「Claude 副帳戶」帶著先前的完整對話從中斷處接著做。');
+  assert.equal(A.carriedHistory('Claude', 'Codex'), '先前對話的節錄');
   const cross = A.runningSwitchConfirm('Codex Pro', 'Claude', 'Codex');
   assert.equal(cross.message, '這一輪還在執行。Claude Code 和 Codex 的對話不能直接接續，「Codex Pro」會帶著先前對話的節錄開新的對話；可以等目前步驟完成後換，或現在就停下、由它從中斷處接著做。');
   assert.deepEqual(cross.choices, A.runningSwitchConfirm('Codex Pro').choices);
@@ -733,7 +737,8 @@ test('backgroundSwitchConfirm_背景工作還在跑時換帳戶_預設等背景�
     { value: 'now', label: '現在換（停掉背景工作）' },
     { value: 'turnEnd', label: '背景工作結束後再換', primary: true },
   ]);
-  assert.ok(d.detail.includes('「Claude 副帳戶」會收到先前對話的節錄與被停掉的背景工作'));
+  assert.ok(d.detail.includes('「Claude 副帳戶」會收到先前的完整對話與被停掉的背景工作'));
+  assert.ok(A.backgroundSwitchConfirm('Codex Pro', 'Claude', 'Codex', bg).detail.includes('「Codex Pro」會收到先前對話的節錄與被停掉的背景工作'));
   assert.equal(A.backgroundSwitchConfirm('x', 'Claude', 'Claude', { count: 1, tasks: [{ tool: '執行指令', title: 'npm run dev' }] }).message,
     '還有 1 個背景工作在跑（npm run dev）。換帳戶會關掉目前的程序，背景工作會跟著停止。');
   assert.equal(A.backgroundSwitchConfirm('x', 'Claude', 'Claude', { count: 2, tasks: [{ tool: 'Agent', title: null }] }).message,

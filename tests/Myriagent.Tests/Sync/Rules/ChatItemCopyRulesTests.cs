@@ -14,13 +14,13 @@ public sealed class ChatItemCopyRulesTests
     /// （快照是項目的完整副本），不上線由投影負責（MaskItem 不複製、TryItem 不輸出，計畫 D34）
     /// </summary>
     [Theory]
-    [InlineData(typeof(AgentChatItem), 35)]
+    [InlineData(typeof(AgentChatItem), 36)]
     [InlineData(typeof(AgentAttachment), 9)]
     [InlineData(typeof(AgentQuestion), 7)]
     [InlineData(typeof(AgentQuestionOption), 3)]
     [InlineData(typeof(AgentPlanStep), 2)]
     [InlineData(typeof(AgentMediaRef), 3)]
-    [InlineData(typeof(AgentConversation), 40)]
+    [InlineData(typeof(AgentConversation), 41)]
     public void 屬性數釘住(Type type, int count)
         => PublishTestItems.Properties(type).Should().HaveCount(count, type.Name);
 
@@ -175,6 +175,7 @@ public sealed class ChatItemCopyRulesTests
             ForkedFromTitle = "原標題",
             ForkPointSeq = 81234,
             ForkSourceTranscript = "C:/data/fork-source/s1.jsonl",
+            HistoryFromOtherAccount = true,
             PendingHandoffNote = "換機說明",
             QuotaHome = new QuotaHomeAccount("acc0", new DateTimeOffset(2026, 10, 26, 15, 0, 0, TimeSpan.FromHours(8)), new DateTimeOffset(2026, 10, 26, 10, 0, 0, TimeSpan.FromHours(8)),
                 "opus", "max", AgentPermissionMode.AcceptEdits, null, null, "sonnet", "high"),

@@ -510,6 +510,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 case "quotaWaitCancel":
                     CancelQuotaWait(Conv());
                     break;
+                case "modelLimitSwitch":
+                    // 單一模型的額度用完：在同一個帳戶改用別的模型接著做（AgentHub.ModelLimit.cs）
+                    SwitchLimitedModel(Conv());
+                    break;
                 case "claudeTermsTerminal":
                     // 開終端機回答 Claude 更新的使用條款（AgentHub.ClaudeTerms.cs）
                     OpenClaudeTermsTerminal(view, Conv());
@@ -1410,7 +1414,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             return true;
         }
         // Claude 還沒開始的 session（換了帳戶、上一則沒建立成功）：CLI 那邊沒有要清的，送出去還會被接上前文節錄
-        if (AgentHubRules.CliHandlesClear(c.Meta.Provider) && c.Meta.SessionStarted)
+        // 剛換過帳戶、剛延伸出來還沒送出過的也是：不必為了清除先把整份紀錄載進來
+        if (AgentHubRules.CliHandlesClear(c.Meta.Provider) && c.Meta is { SessionStarted: true, ForkSourceTranscript: null })
             return false;
         ClearLocally(view, c, text, remoteOrigin);
         return true;
@@ -1439,11 +1444,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         JournalProcessClose(c, "clear");
         c.Session?.Dispose();
         c.Session = null;
-        c.Meta.SessionId = InitialSessionId(c.Meta.Provider);
-        c.Meta.SessionStarted = false;
+        StartFreshCliSession(c);
         c.CodexGoal = null;
-        c.Meta.SessionAccountId = null;
-        c.ContextUsage = null;
         // 等著回答的卡片（Codex 的非同步提問）屬於舊的 session，畫面上也藏起來了
         foreach (var item in c.Items.Where(i => i.Status == AgentItemStatus.Waiting).ToList())
         {
@@ -1734,6 +1736,11 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         var delivered = false;
         try
         {
+            // 剛換過 Claude 帳戶：等逐字稿的副本複製好；副本不在就開新的 CLI 對話、附前文節錄（AgentHub.SwitchHistory.cs）
+            if (!await EnsureForkSourceAsync(c) && recap != null)
+                sendText = recap + sendText;
+            if (Abandoned(c, session))
+                return;
             // @ 其他 AI 帳戶（AgentHub.Delegation.cs）：記下選取的帳戶、附上給主 AI 的說明（畫面上的使用者訊息不含）；要先於會話設定（決定掛不掛 MCP）
             sendText += PrepareAccountDelegation(c, text, remoteOrigin);
             if (carriedAppendix != null)
@@ -1940,6 +1947,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             ProcessHost = processHost,
             // 使用者選的工作資料夾：專案設定的允許規則由 app 帶進去（ClaudeProjectAllowRules；對話自己的工作區裡的檔都是代理寫的，不帶）
             ClaudeProjectAllow = account.Provider == AgentProvider.Claude && ownsFolder,
+            HistoryFromOtherAccount = account.Provider == AgentProvider.Claude && c.Meta.HistoryFromOtherAccount == true,
         };
     }
 
@@ -2379,6 +2387,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 return;
         }
 
+        // 自己換了模型：輸入框上方的「改用 Opus 繼續」不再需要（AgentHub.ModelLimit.cs）
+        if (key == "model")
+            ForgetModelLimit(c);
         if (!c.IsDraft)
             SaveConversation(c, saveItems: false);
         if (persistAccountDefaults)
@@ -2452,7 +2463,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     }
 
     /// <summary>
-    /// 換帳戶：草稿直接換；已開始的對話關掉原本的程序、改由新帳戶開新 session，下一則訊息附上前文節錄（額度用完時換帳戶繼續）。
+    /// 換帳戶：草稿直接換；已開始的對話關掉原本的程序、改由新帳戶接著做（額度用完時換帳戶繼續）。Claude 之間帶著完整的對話紀錄
+    /// （AgentHub.SwitchHistory.cs），其他的開新 session、下一則訊息附上前文節錄。
     /// 執行中也能換到任何一種代理的帳戶（2026-10-24 起四種互換，換到另一家以前文節錄開新對話；AccountSwitchRules.WhileRunningBlock）：
     /// 先停下這一輪，結束時換過去、從中斷處接著做（SwitchAccountWhileRunning）；或等目前步驟完成後停下交接（<paramref name="atTurnEnd"/>）
     /// </summary>
@@ -2525,7 +2537,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         ApplyChosenAccount(c, account, rememberAccount);
     }
 
-    /// <summary>沒在執行時換帳戶（手動、遠端，與執行中選了帳戶、這一輪剛好自己做完時）：換過去、加提示，下一則訊息附前文節錄</summary>
+    /// <summary>沒在執行時換帳戶（手動、遠端，與執行中選了帳戶、這一輪剛好自己做完時）：換過去、加提示（下一則訊息由新帳戶接著做）</summary>
     private void ApplyChosenAccount(ConversationState c, AgentAccount account, bool rememberAccount)
     {
         var previous = accounts.Find(c.Meta.AccountId);
@@ -2537,13 +2549,14 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
         if (!c.IsDraft)
         {
+            var history = HistoryOf(c);
             AddItem(c, new AgentChatItem
             {
                 Kind = AgentItemKind.Notice,
                 // 舊程序還有背景工作、留著跑完的（AgentHub.Carried.cs）：說明它們沒有停、結果會交給新帳戶的代理
                 Text = carried != null
-                    ? CarriedWorkRules.SwitchedNotice(previous?.Label, account.Label, carried.Work.Count)
-                    : $"已從「{previous?.Label ?? "原帳戶"}」改用「{account.Label}」繼續；下一則訊息會附上先前對話的節錄，讓代理了解前情。",
+                    ? CarriedWorkRules.SwitchedNotice(previous?.Label, account.Label, carried.Work.Count, history)
+                    : $"已從「{previous?.Label ?? "原帳戶"}」改用「{account.Label}」繼續；" + history.NextMessage(),
                 NoticeKind = carried != null ? AgentNoticeKind.AccountSwitch : null,
             });
             SaveConversation(c, saveItems: true);
@@ -2554,13 +2567,16 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     }
 
     /// <summary>
-    /// 換帳戶的核心（手動換帳戶與額度用完時自動換帳戶共用；呼叫端確認不在執行中）：關掉原本的程序、改由新帳戶開新 session
-    /// （SessionStarted＝false，下一則送出時附上前文節錄）；換到另一家時模型、推理強度與權限模式照新對話的預設。不存檔、不加提示。
+    /// 換帳戶的核心（手動換帳戶與額度用完時自動換帳戶共用；呼叫端確認不在執行中）：關掉原本的程序、改由新帳戶接著做。Claude 換到另一個
+    /// Claude 帳戶時帶著完整的對話紀錄（AgentHub.SwitchHistory.cs；之後以 <see cref="HistoryOf"/> 問）；其他的開新 session
+    /// （SessionStarted＝false，下一則送出時附上前文節錄）。換到另一家時模型、推理強度與權限模式照新對話的預設。不存檔、不加提示。
     /// 原本的程序還有背景工作在跑時不關，留著把它們跑完（AgentHub.Carried.cs）：回傳留守的那一個（沒有留守是 null）
     /// </summary>
     private CarriedSession? ApplyAccountChange(ConversationState c, AgentAccount account)
     {
         bool sameProvider = c.Meta.Provider == account.Provider;
+        // 逐字稿在哪裡要在關掉（或留守）舊的會話之前問
+        var transcript = SwitchTranscriptOf(c, account);
         // 舊程序還有背景工作：留著跑完，結果之後交給新帳戶的代理（要在清掉背景工作的狀態之前）
         var carried = TryCarrySession(c, account) ? c.Carried[^1] : null;
         if (carried != null)
@@ -2585,6 +2601,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         c.BackgroundSince = null;
         // 在等背景工作結束才換的帳戶：換了帳戶就不必再等（換到的就是它時呼叫端已經清掉）
         DropDeferredAccountSwitch(c, "switched");
+        ForgetModelLimit(c);
         if (carried == null)
             c.Session?.Dispose();
         c.Session = null;
@@ -2592,11 +2609,16 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         ForgetCarriedBrief(c);
         c.Meta.AccountId = account.Id;
         c.Meta.Provider = account.Provider;
-        c.Meta.SessionId = InitialSessionId(account.Provider);
-        c.Meta.SessionStarted = false;
-        c.Meta.SessionAccountId = null;
-        // 新帳戶開新的 CLI 對話：上下文從前文節錄重新算
-        c.ContextUsage = null;
+        // 帶著完整的紀錄過去：上下文還是那麼大，回溯的分支點也照樣有效；沒有就開新的 CLI 對話、上下文從前文節錄重新算
+        if (transcript != null)
+        {
+            c.Meta.SessionAccountId = null;
+            CarryTranscript(c, transcript);
+        }
+        else
+        {
+            StartFreshCliSession(c);
+        }
         // 遠端工作階段屬於原帳戶：新帳戶開新的
         c.Meta.RemoteControlSessionId = null;
         c.CodexGoal = null;
@@ -2968,6 +2990,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 break;
             case "autoResumeAfterQuota":
                 settings.AutoResumeAfterQuotaReset = value.Type == JTokenType.Boolean && value.Value<bool>();
+                break;
+            case "modelLimitStay":
+                settings.StayOnModelLimit = value.Type == JTokenType.Boolean && value.Value<bool>();
                 break;
             case "backgroundWatch":
                 settings.BackgroundWatch = value.Type == JTokenType.Boolean && value.Value<bool>();

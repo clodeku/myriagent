@@ -120,7 +120,9 @@ public sealed class AgentHubRegressionTests
 
         h.Send(h.Main, meta.Id, "新的問題");
 
-        h.Sessions.Single().Sent.All.Single().Input.Text.Should().EndWith("新的問題");
+        // 換帳戶時問過舊帳戶的逐字稿在哪裡（沒有開程序的會話，問完就丟），送出的只有新帳戶的那一個
+        h.Sessions.SkipLast(1).Should().OnlyContain(old => old.Sent.All.Count == 0);
+        h.Sessions[^1].Sent.All.Single().Input.Text.Should().EndWith("新的問題");
         var items = h.Items(meta.Id);
         items.Select(i => i.Kind).Should().Equal(AgentItemKind.User, AgentItemKind.Notice, AgentItemKind.User);
         items[0].Text.Should().Be("原本的內容");

@@ -10,7 +10,7 @@ public class ProtocolValuesTests
     [Fact]
     public void NoticeKind的協定字串是小駝峰_CliRestartRules轉呼叫同一份對照()
     {
-        Enum.GetValues<AgentNoticeKind>().Select(ProtocolValues.ToProtocol).Should().Equal("cliUpdate", "appUpdate", "clear", "accountSwitch", "handoff", "fork", "backgroundTask", "backgroundProgram", "overloadRetry", "sideQuestion");
+        Enum.GetValues<AgentNoticeKind>().Select(ProtocolValues.ToProtocol).Should().Equal("cliUpdate", "appUpdate", "clear", "accountSwitch", "handoff", "fork", "backgroundTask", "backgroundProgram", "overloadRetry", "sideQuestion", "autoBlocked", "autoUnchecked");
         foreach (var kind in Enum.GetValues<AgentNoticeKind>().Append((AgentNoticeKind)5))
             CliRestartRules.ToProtocol(kind).Should().Be(ProtocolValues.ToProtocol(kind));
         ProtocolValues.ToProtocol((AgentNoticeKind)5).Should().Be("5", "未定義的值照列舉轉成字串（items.json 以數字寫入時）");

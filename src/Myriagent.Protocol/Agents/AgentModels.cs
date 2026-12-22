@@ -130,6 +130,15 @@ internal enum AgentNoticeKind
     /// 旁支提問（/btw，Claude 的 side_question）：問題與答案，不在對話的上下文裡（代理看不到）。舊版讀到這個名稱當成一般提示（UnknownEnumNameAsNullConverter）
     /// </summary>
     SideQuestion = 10,
+
+    /// <summary>
+    /// Claude 的自動模式擋下了一個動作：提示列出那個動作，按「同意並重試」就送一則說出它並同意的訊息（AutoBlockedRules）。
+    /// 舊版讀到這個名稱當成一般提示（UnknownEnumNameAsNullConverter）
+    /// </summary>
+    AutoBlocked = 11,
+
+    /// <summary>自動模式沒有檢查到、所以沒有執行的動作（不是判斷成不安全）：按「重試」請代理照原樣再送一次（AutoBlockedRules）；舊版同上</summary>
+    AutoUnchecked = 12,
 }
 
 /// <summary>
@@ -331,6 +340,13 @@ internal sealed class AgentChatItem
 
     /// <summary>「本對話都允許」按鈕的文字（說明放行範圍）；null＝預設文字</summary>
     public string? AllowSessionLabel { get; set; }
+
+    /// <summary>
+    /// 核准卡預設選「否」（Claude 的 can_use_tool 帶 default_to_no：不該按一個鍵就核准的操作）：網頁把「否」排第一、「是」要用點的、沒有數字鍵。
+    /// 只在卡片等待時有意義（程序存活期間），不存檔
+    /// </summary>
+    [JsonIgnore]
+    public bool DefaultToNo { get; set; }
 
     /// <summary>問卷的答案改以下一則訊息送出（Codex 非同步提問）</summary>
     public bool AnswerAsMessage { get; set; }
@@ -632,6 +648,13 @@ internal sealed class AgentConversation
     /// 看到 init 之後清掉。只在這台有意義（本機路徑，不上線）
     /// </summary>
     public string? ForkSourceTranscript { get; set; }
+
+    /// <summary>
+    /// 這個對話帶著完整的紀錄從另一個 Claude 帳戶接過來（Hub/AgentHub.SwitchHistory.cs，2026-12-22；使用者換了帳戶）：之後啟動 CLI 一律帶
+    /// CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG，不然 CLI 會因為「這個工作階段是另一個帳戶的」而停下。
+    /// 可為 null、null 時不寫進 meta.json，前一版忽略。只在這台有意義（不上線）
+    /// </summary>
+    public bool? HistoryFromOtherAccount { get; set; }
 
     /// <summary>換機說明（Hub/HandoffNoteRules，WP5.7）：接手後第一次送出時附在使用者訊息之前（畫面只顯示原文），送出開始後清掉</summary>
     public string? PendingHandoffNote { get; set; }

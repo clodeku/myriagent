@@ -324,6 +324,7 @@ internal static class CredentialLeakRules
             Decision = Mask(c, item.Decision),
             CanAllowForSession = item.CanAllowForSession,
             AllowSessionLabel = Mask(c, item.AllowSessionLabel),
+            DefaultToNo = item.DefaultToNo,
             AnswerAsMessage = item.AnswerAsMessage,
             MediaPaths = item.MediaPaths?.Select(p => Mask(c, p)).ToList()!,
             PlanSteps = item.PlanSteps?.Select(s => s == null ? null! : new AgentPlanStep { Text = Mask(c, s.Text), Status = Mask(c, s.Status) }).ToList()!,

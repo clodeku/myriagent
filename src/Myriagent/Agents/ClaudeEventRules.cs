@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Myriagent.Hub;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Agents;
@@ -43,13 +44,15 @@ internal static class ClaudeEventRules
     /// permission_denied {tool_name, decision_reason_type, decision_reason, message}：權限規則、自動模式的判斷或 hook 擋下了一個工具
     /// （實測拒絕規則時 decision_reason_type 是 subcommandResults、只有 message）
     /// </summary>
-    public static string PermissionDenied(JObject message)
+    /// <param name="action">被擋下的動作（<see cref="ActionOf"/>；解析器依 tool_use_id 對到工具的參數）；對不到是 null，只寫誰擋的</param>
+    public static AgentNoticeEvent PermissionDenied(JObject message, string? action = null)
     {
+        if (Str(message, "decision_reason_type") == "classifier")
+            return AutoModeDenied(message, action);
         var tool = Str(message, "tool_name") ?? "工具";
         var by = Str(message, "decision_reason_type") switch
         {
             "rule" or "subcommandResults" => "權限規則",
-            "classifier" => "自動模式的判斷",
             "hook" => "hook 設定",
             "mode" or "permissionPromptTool" => "權限模式",
             "sandboxOverride" or "sandbox" => "沙箱",
@@ -57,8 +60,67 @@ internal static class ClaudeEventRules
             _ => null,
         };
         var head = by != null ? $"{by}擋下了「{tool}」" : $"Claude 擋下了「{tool}」";
-        return Append(head, Str(message, "decision_reason") ?? Str(message, "message"));
+        return new AgentNoticeEvent(Append(head, Str(message, "decision_reason") ?? Str(message, "message")), IsError: false);
     }
+
+    /// <summary>
+    /// 自動模式擋下的（decision_reason_type 是 classifier）：真的判斷成不行的列出動作、給「同意並重試」（AutoBlockedRules）；
+    /// 檢查沒有給出判斷的（CLI 會叫模型照原樣再送一次）不給按鈕——最後還是沒執行的，這一輪結束時另有一則列出來（ClaudeStreamRules.AutoModeUncheckedNotice）
+    /// </summary>
+    private static AgentNoticeEvent AutoModeDenied(JObject message, string? action)
+    {
+        var tool = Str(message, "tool_name") ?? "工具";
+        var reason = Str(message, "decision_reason");
+        if (NoVerdict(reason) || NoVerdict(Str(message, "message")))
+            return new AgentNoticeEvent($"自動模式這次沒有檢查出「{tool}」能不能執行，先沒有執行（不是判斷成不安全）；Claude 通常會自己再試一次", IsError: false);
+        var why = AutoModeReason(reason ?? Str(message, "message"));
+        var head = Append($"自動模式的判斷擋下了「{tool}」", why);
+        return action == null
+            ? new AgentNoticeEvent(head, IsError: false)
+            : new AgentNoticeEvent(AutoBlockedRules.Compose(head.TrimEnd('.', '。') + "。你要它執行的話，按「同意並重試」：", [action]), IsError: false, AgentNoticeKind.AutoBlocked);
+    }
+
+    private static bool NoVerdict(string? text)
+        => text != null && (text.Contains("gave no verdict", StringComparison.OrdinalIgnoreCase) || text.Contains("not a judgment about", StringComparison.OrdinalIgnoreCase)
+                            || text.Contains("not a judgement against", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// 自動模式給的理由：拿掉寫給模型看的部分（「Permission for this action was denied by…Reason:」的開頭、「The user may be able to clear the block…」與
+    /// 「If you have other tasks…」之後的指示）；「[No rule named]」（沒有說是哪一條）是 null
+    /// </summary>
+    internal static string? AutoModeReason(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        var text = raw.Trim();
+        const string lead = "auto mode classifier. Reason:";
+        int at = text.IndexOf(lead, StringComparison.Ordinal);
+        if (at >= 0)
+            text = text[(at + lead.Length)..].Trim();
+        foreach (var tail in new[] { "The user may be able to clear", "If you have other tasks", "IMPORTANT:" })
+        {
+            int cut = text.IndexOf(tail, StringComparison.Ordinal);
+            if (cut >= 0)
+                text = text[..cut].Trim();
+        }
+        return text.Length == 0 || text.StartsWith("[No rule named]", StringComparison.Ordinal) ? null : text;
+    }
+
+    /// <summary>工具參數裡最能說明「要做什麼」的那一項：指令、檔案、網址；都沒有時（MCP 工具等）是整份參數的 JSON。沒有參數回 null</summary>
+    public static string? ActionTarget(JObject? input)
+    {
+        if (input == null)
+            return null;
+        foreach (var key in new[] { "command", "file_path", "notebook_path", "path", "url" })
+        {
+            if (input[key]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace(input[key]!.ToString()))
+                return input[key]!.ToString().Trim();
+        }
+        return input.HasValues ? input.ToString(Newtonsoft.Json.Formatting.None) : null;
+    }
+
+    /// <summary>一次工具呼叫寫成「工具：內容」（提示列出來、同意時照樣送回去）</summary>
+    public static string ActionOf(string? tool, JObject? input) => AutoBlockedRules.Action(tool, ActionTarget(input));
 
     /// <summary>PushNotification 工具的通知內容最多留多長（工具說明要代理 200 字以內，手機會截）</summary>
     public const int MaxNotifyLength = 500;

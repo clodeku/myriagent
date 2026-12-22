@@ -1,4 +1,5 @@
 using Myriagent.Agents;
+using Myriagent.Hub;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Tests.Agents;
@@ -179,9 +180,9 @@ public class ClaudeCli337RulesTests
 
         turn.TurnCompleted!.Outcome.Should().Be(AgentTurnOutcome.Completed);
         turn.TurnCompleted.ErrorMessage.Should().BeNull("最後的回覆不能當成錯誤訊息");
-        turn.Events.OfType<AgentNoticeEvent>().Single().Message.Should().Be(
-            "自動模式沒辦法檢查 Claude 想做的動作（安全檢查這次沒有給出判斷，可能是檢查服務暫時故障），這些沒有執行："
-            + "Bash「npm install」（2 次）、WebFetch「https://example.com/」。這不是判斷成不安全，只是沒有執行；要執行的話可以再送一次讓 Claude 重試，或換別的權限模式。");
+        turn.Events.OfType<AgentNoticeEvent>().Single().Should().Be(new AgentNoticeEvent(
+            "自動模式沒辦法檢查 Claude 想做的動作（安全檢查這次沒有給出判斷，可能是檢查服務暫時故障），下面的動作沒有執行。這不是判斷成不安全；要執行的話按「重試」，或換別的權限模式："
+            + "\n\n```text\nBash：npm install\nnpm test\nBash：npm install\nWebFetch：https://example.com/\n```", IsError: false, AgentNoticeKind.AutoUnchecked));
     }
 
     [Fact]
@@ -190,7 +191,9 @@ public class ClaudeCli337RulesTests
         var turn = new ClaudeStreamParser().Parse(UncheckedResult(isError: false, kind: "no_check_in_session"));
 
         turn.TurnCompleted!.Outcome.Should().Be(AgentTurnOutcome.Completed);
-        turn.Events.OfType<AgentNoticeEvent>().Single().Message.Should().Contain("這個工作階段做不了安全檢查").And.Contain("要執行的話請換別的權限模式（重試也一樣）");
+        var notice = turn.Events.OfType<AgentNoticeEvent>().Single();
+        notice.Message.Should().Contain("這個工作階段做不了安全檢查").And.Contain("要執行的話請換別的權限模式（重試也一樣）");
+        notice.Kind.Should().BeNull("重試也一樣：不給按鈕");
     }
 
     [Fact]
@@ -204,14 +207,16 @@ public class ClaudeCli337RulesTests
     }
 
     [Fact]
-    public void 沒執行的動作_超過五項只列五項_太長的指令截短()
+    public void 沒執行的動作_超過五項只列五項_太長的指令截短_同一個動作只列一次()
     {
         var denials = new JArray(Enumerable.Range(1, 7).Select(i =>
-            new JObject { ["tool_name"] = "Bash", ["tool_input"] = new JObject { ["command"] = $"step{i} " + new string('x', i == 1 ? 80 : 1) }, ["auto_mode_unchecked"] = "no_verdict" }));
+            new JObject { ["tool_name"] = "Bash", ["tool_input"] = new JObject { ["command"] = $"step{i} " + new string('x', i == 1 ? 3000 : 1) }, ["auto_mode_unchecked"] = "no_verdict" }));
+        denials.Add(denials[1].DeepClone());
 
         var notice = ClaudeStreamRules.AutoModeUncheckedNotice(new JObject { ["permission_denials"] = denials })!;
 
-        notice.Should().Contain("Bash「step1 " + new string('x', 54) + "…」").And.Contain("Bash「step5 x」 等 7 項").And.NotContain("step6");
+        notice.Message.Should().Contain("Bash：step1 " + new string('x', AutoBlockedRules.MaxActionLength - 6) + "…（太長，只列到這裡）\n")
+            .And.Contain("\nBash：step2 x（2 次）\n").And.Contain("\nBash：step5 x\n…等 7 項\n```").And.NotContain("step6");
     }
 
     /// <summary>只帶 permission_denials 的 result：每項是（tool_use_id, 指令, auto_mode_unchecked 的值；null＝已重試過、欄位不在了）</summary>
@@ -236,13 +241,13 @@ public class ClaudeCli337RulesTests
         var parser = new ClaudeStreamParser();
         var first = DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"));
 
-        parser.Parse(first).Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message.Should().Contain("Bash「wc -c README.md」");
+        parser.Parse(first).Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message.Should().Contain("Bash：wc -c README.md");
         parser.Parse(first).Events.OfType<AgentNoticeEvent>().Should().BeEmpty("同一個 tool_use_id 提示過了");
         parser.Parse(first).TurnCompleted!.Outcome.Should().Be(AgentTurnOutcome.Completed);
 
         var second = parser.Parse(DenialsResult(("toolu_1", "wc -c README.md", "no_verdict"), ("toolu_2", "wc -c README.md", "no_verdict"), ("toolu_3", "npm test", "no_verdict")));
         second.Events.OfType<AgentNoticeEvent>().Should().ContainSingle().Which.Message
-            .Should().Contain("這些沒有執行：Bash「wc -c README.md」、Bash「npm test」。", "同一個指令再被擋一次是新的 tool_use_id，照樣提示；舊的那次不算進來");
+            .Should().Contain("```text\nBash：wc -c README.md\nBash：npm test\n```", "同一個指令再被擋一次是新的 tool_use_id，照樣提示；舊的那次不算進來");
 
         parser.Parse(DenialsResult(("toolu_1", "wc -c README.md", null), ("toolu_3", "npm test", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Should().BeEmpty();
     }
@@ -286,8 +291,8 @@ public class ClaudeCli337RulesTests
     {
         var parser = new ClaudeStreamParser();
 
-        parser.Parse(DenialsResult(("toolu_1", "git push", "nobody_to_ask"))).Events.OfType<AgentNoticeEvent>().Single().Message.Should().Be(
-            "Claude 想做的動作要有人核准，當時卻沒有人可以問，這些沒有執行：Bash「git push」。這不是判斷成不安全，只是沒有執行；要執行的話可以再送一次讓 Claude 重試。");
+        parser.Parse(DenialsResult(("toolu_1", "git push", "nobody_to_ask"))).Events.OfType<AgentNoticeEvent>().Single().Should().Be(new AgentNoticeEvent(
+            "Claude 想做的動作要有人核准，當時卻沒有人可以問，下面的動作沒有執行。這不是判斷成不安全；要執行的話按「重試」：\n\n```text\nBash：git push\n```", IsError: false, AgentNoticeKind.AutoUnchecked));
         parser.Parse(DenialsResult(("toolu_2", "git push", "nobody_to_ask"), ("toolu_3", "npm test", "no_verdict"))).Events.OfType<AgentNoticeEvent>().Single().Message
             .Should().StartWith("自動模式沒辦法檢查 Claude 想做的動作（安全檢查這次沒有給出判斷");
     }

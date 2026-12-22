@@ -171,6 +171,26 @@ export function modelSwitchView(ms) {
   };
 }
 
+/**
+ * 只有一個模型的額度用完、這一輪停下（Header.modelLimit：{model, to, resetsAt}，2026-12-22）→ 輸入框上方那一行：留在同一個帳戶改用別的模型接著做；
+ * 沒有回 null。重置的時刻今天的只寫時:分，之後的帶日期（Fable 的上限以週計，常常是好幾天後）
+ */
+export function modelLimitView(ml, now) {
+  if (!ml || typeof ml !== 'object' || typeof ml.model !== 'string' || !ml.model || typeof ml.to !== 'string' || !ml.to) return null;
+  let when = '';
+  if (Number.isFinite(ml.resetsAt) && ml.resetsAt > now) {
+    const at = new Date(ml.resetsAt), today = new Date(now);
+    const hm = String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0');
+    const same = at.getFullYear() === today.getFullYear() && at.getMonth() === today.getMonth() && at.getDate() === today.getDate();
+    when = '（' + (same ? '' : (at.getMonth() + 1) + '/' + at.getDate() + ' ') + hm + ' 重置）';
+  }
+  return {
+    text: '這個帳戶的 ' + ml.model + ' 額度已用完' + when + '，其他模型還能用',
+    button: '改用 ' + ml.to + ' 繼續',
+    title: '在同一個帳戶把這個對話換成 ' + ml.to + '，從中斷處接著做（先前的對話都在）。要換回 ' + ml.model + ' 時在模型選單選。',
+  };
+}
+
 /** 已插進這一輪的那則（composer.steered）：輸入區上方那一行的文字 */
 export function steeredLabel(steered) {
   const t = steered && typeof steered.text === 'string' ? steered.text.trim() : '';

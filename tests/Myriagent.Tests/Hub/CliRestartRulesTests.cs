@@ -536,7 +536,7 @@ public class CliRestartRulesTests
         // CliView.lastChange.origin
         Enum.GetValues<CliChangeOrigin>().Select(o => CliRestartRules.ToProtocol(o)).Should().Equal("app", "external");
         // Item.noticeKind
-        Enum.GetValues<AgentNoticeKind>().Select(k => CliRestartRules.ToProtocol(k)).Should().Equal("cliUpdate", "appUpdate", "clear", "accountSwitch", "handoff", "fork", "backgroundTask", "backgroundProgram", "overloadRetry", "sideQuestion");
+        Enum.GetValues<AgentNoticeKind>().Select(k => CliRestartRules.ToProtocol(k)).Should().Equal("cliUpdate", "appUpdate", "clear", "accountSwitch", "handoff", "fork", "backgroundTask", "backgroundProgram", "overloadRetry", "sideQuestion", "autoBlocked", "autoUnchecked");
         // Settings.cliRestartPolicy、CliView.restartPolicy 與 setting cliRestartPolicy
         Enum.GetValues<CliRestartPolicy>().Select(p => CliRestartRules.ToProtocol(p)).Should().Equal("SafePoint", "AfterTurn", "NextSend");
         foreach (var policy in Enum.GetValues<CliRestartPolicy>())

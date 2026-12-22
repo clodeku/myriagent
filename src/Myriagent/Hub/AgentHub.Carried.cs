@@ -10,7 +10,7 @@ namespace Myriagent.Hub;
 
 /// <summary>
 /// 留守的程序（2026-12-06 使用者要求：換帳戶、換模型時原本的工作連背景工作都要繼續，不要被「還有背景工作在跑」擋住）。
-/// 換帳戶會換掉 CLI 程序（新帳戶開新的 CLI 對話、附前文節錄），以前舊程序一關、背景工作就跟著停，所以閒置時換要先問「現在換（停掉背景工作）
+/// 換帳戶會換掉 CLI 程序（新帳戶開新的 CLI 程序，帶著完整的紀錄或附前文節錄），以前舊程序一關、背景工作就跟著停，所以閒置時換要先問「現在換（停掉背景工作）
 /// 還是等背景工作結束」。現在舊程序還有背景工作時不關，留在 <see cref="ConversationState.Carried"/> 把背景工作跑完：
 /// <list type="bullet">
 /// <item>它的事件不進 OnSessionEvent，由 <see cref="OnCarriedEvent"/> 只處理背景工作相關的；背景工作完成時 CLI 自己開的一輪一開始就停下
@@ -255,6 +255,10 @@ internal sealed partial class AgentHub
 
             case AgentBackgroundCommandFinishedEvent finished:
                 OnCarriedCommandFinished(c, carried, finished);
+                break;
+
+            case AgentSubagentReportEvent report:
+                OnSubagentReport(c, report);
                 break;
 
             case AgentToolOutputEvent output:
@@ -789,7 +793,7 @@ internal sealed partial class AgentHub
         }
         else
         {
-            sb.Append(CarriedWorkRules.KeptBrief(running, runningCount));
+            sb.Append(CarriedWorkRules.KeptBrief(running, runningCount, HistoryOf(c).Full));
         }
         foreach (var k in unbriefed)
             k.Briefed = true;

@@ -104,6 +104,29 @@ public class AgentHubCarriedSessionTests
     }
 
     [Fact]
+    public void 換帳戶後_留守的程序裡的子代理做完了_結論寫回它的卡片_新程序說沒做完的不算()
+    {
+        using var h = Create();
+        var (id, s1) = h.StartConversation(h.Main, h.Claude, "整理競業清單");
+        h.Raise(s1, new AgentToolStartedEvent("toolu_A", "子代理", "agent", "整理競業清單", "{}"));
+        h.Raise(s1, new AgentToolCompletedEvent("toolu_A", AgentItemStatus.Done, ClaudeSubagentReportRules.LaunchedText, [], AwaitingReport: true));
+        SetBackground(h, s1, [Sub]);
+        h.CompleteTurn(s1);
+        Switch(h, id, h.Claude2);
+        s1.Disposed.Should().BeFalse();
+        AgentChatItem Card() => h.Items(id).Single(i => i.Kind == AgentItemKind.Tool);
+
+        // 新帳戶帶著完整的紀錄開程序：CLI 一開始就說那個子代理「上一個程序結束時還沒做完」——其實還在留守的程序裡跑
+        h.Send(h.Main, id, "先做別的");
+        h.Raise(h.Sessions[^1], new AgentSubagentReportEvent("toolu_A", AgentItemStatus.Cancelled, "沒做完", Again: false, Unfinished: true));
+        Card().Output.Should().Be(ClaudeSubagentReportRules.LaunchedText);
+
+        h.Raise(s1, new AgentSubagentReportEvent("toolu_A", AgentItemStatus.Done, "共 12 家", Again: false));
+        Card().Output.Should().Be("共 12 家");
+        Card().Status.Should().Be(AgentItemStatus.Done);
+    }
+
+    [Fact]
     public async Task 換帳戶之前_標頭不帶switchStopsBackground_留不住時才帶()
     {
         using var h = Create();

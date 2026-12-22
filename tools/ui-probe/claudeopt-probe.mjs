@@ -388,6 +388,66 @@ export async function runClaudeOpt(ctx, vp) {
   check('claudeOptModelSwitch', !ms0 && !!ms1 && ms1.text === '安全機制把這個對話換成 Opus 4.8（原本是 Fable 5.2）' && ms1.button === '換回 Fable 5.2' && ms1.icon
     && !!msSent && msSent.conversationId === 'c1' && !ms2, { ms0, ms1, msSent, ms2 });
 
+  // 只有一個模型（Fable）的額度用完（Header.modelLimit，2026-12-22）：說清楚哪個模型、按了改用另一個繼續，拿掉就收起來
+  const mlOf = () => page.evaluate((s) => {
+    const q = document.querySelector(s + ' [data-field="modelLimit"]');
+    return q && !q.hidden && q.getBoundingClientRect().height > 0
+      ? { text: q.querySelector('.steer-sum').textContent, button: q.querySelector('.btn').textContent, icon: !!q.querySelector('svg') } : null;
+  }, sel);
+  const ml0 = await mlOf();
+  await push({ modelLimit: { model: 'Fable', to: 'Opus 5.6', resetsAt: Date.now() + 3600e3 } });
+  const ml1 = await mlOf();
+  await page.locator(`${sel} .dock`).screenshot({ path: outFile('claudeopt-modellimit-dark.png') });
+  await page.click(`${sel} [data-field="modelLimit"] .btn`);
+  const mlSent = await until(() => host.last('modelLimitSwitch'), 2000);
+  await push({ modelLimit: undefined });
+  const ml2 = await mlOf();
+  check('claudeOptModelLimit', !ml0 && !!ml1 && /^這個帳戶的 Fable 額度已用完（.*\d\d:\d\d 重置），其他模型還能用$/.test(ml1.text) && ml1.button === '改用 Opus 5.6 繼續' && ml1.icon
+    && !!mlSent && mlSent.conversationId === 'c1' && !ml2, { ml0, ml1, mlSent, ml2 });
+
+  // 自動模式擋下的動作（noticeKind autoBlocked、autoUnchecked 的 retryText，2026-12-22）：最後一則使用者訊息之後的提示才有按鈕，按了送出那段文字；使用者送了別的就收掉
+  const noticeOf = (id) => page.evaluate(([s, i]) => {
+    const n = document.querySelector(`${s} .it[data-id="${i}"]`);
+    if (!n) return null;
+    const b = n.querySelector('.note-acts .btn');
+    return { code: (n.querySelector('pre code') || {}).textContent || '', button: b && b.getBoundingClientRect().height > 0 ? b.textContent : null };
+  }, [sel, id]);
+  const blockedText = '我同意執行剛才被自動模式擋下的這個動作，請照原樣再執行一次：\nBash：git push --force origin main';
+  await host.pushItem('c1', { id: 'ab1', seq: 9001, kind: 'Notice', status: 'Done', time: Date.now(), noticeKind: 'autoBlocked', retryText: blockedText,
+    html: '<p>自動模式的判斷擋下了「Bash」：會改寫遠端的歷史。你要它執行的話，按「同意並重試」：</p><pre><code class="language-text">Bash：git push --force origin main\n</code></pre>' });
+  await host.pushItem('c1', { id: 'ab2', seq: 9002, kind: 'Notice', status: 'Done', time: Date.now(), noticeKind: 'autoUnchecked', retryText: '剛才這些動作沒有經過檢查、沒有執行，請照原樣再試一次：\nBash：npm test',
+    html: '<p>有 1 個動作自動模式沒辦法檢查，所以沒有執行：</p><pre><code class="language-text">Bash：npm test\n</code></pre>' });
+  await settle(page, 250);
+  const ab1 = await noticeOf('ab1');
+  const ab2 = await noticeOf('ab2');
+  await page.locator(`${sel} .it[data-id="ab1"]`).scrollIntoViewIfNeeded();
+  await page.locator(`${sel} .it[data-id="ab1"]`).screenshot({ path: outFile('claudeopt-autoblocked-dark.png') });
+  await page.locator(`${sel} .it[data-id="ab2"]`).screenshot({ path: outFile('claudeopt-autounchecked-dark.png') });
+  await page.click(`${sel} .it[data-id="ab1"] .note-acts .btn`);
+  const abSent = await until(() => host.last('send', (m) => m.text === blockedText), 2000);
+  await host.pushItem('c1', { id: 'ab3', seq: 9003, kind: 'User', status: 'Done', time: Date.now(), html: '<p>我同意</p>' });
+  await settle(page, 250);
+  const abAfter = [await noticeOf('ab1'), await noticeOf('ab2')];
+  check('claudeOptAutoBlockedRetry', !!ab1 && ab1.button === '同意並重試' && /git push --force/.test(ab1.code) && !!ab2 && ab2.button === '重試'
+    && !!abSent && abSent.conversationId === 'c1' && abAfter.every((x) => x && x.button === null), { ab1, ab2, abSent, abAfter });
+
+  // 預設選「否」的核准（defaultToNo）：「否」排第一，「是」沒有數字鍵——按 2 不核准，用點的才算
+  await host.pushItem('c1', { id: 'dn1', seq: 9004, kind: 'Approval', status: 'Waiting', time: Date.now(), toolKind: 'bash', toolName: '執行指令', title: 'rm -rf build', canAllowForSession: false, defaultToNo: true });
+  await settle(page, 250);
+  const dn = await page.evaluate((s) => {
+    const n = document.querySelector(s + ' .it[data-id="dn1"]');
+    const lefts = Array.from(n.querySelectorAll('.opt-label')).map((x) => Math.round(x.getBoundingClientRect().left));
+    n.focus();
+    return { labels: Array.from(n.querySelectorAll('.opt-label')).map((x) => x.textContent), keys: Array.from(n.querySelectorAll('.opt')).map((x) => (x.querySelector('.opt-key') || {}).textContent || ''), lefts };
+  }, sel);
+  await page.locator(`${sel} .it[data-id="dn1"]`).screenshot({ path: outFile('claudeopt-approval-default-no-dark.png') });
+  await page.keyboard.press('2');
+  await settle(page, 200);
+  const dnKey = host.last('approve', (m) => m.itemId === 'dn1');
+  await page.locator(`${sel} .it[data-id="dn1"] .opt`).nth(1).click();
+  const dnClick = await until(() => host.last('approve', (m) => m.itemId === 'dn1'), 2000);
+  check('claudeOptApprovalDefaultNo', JSON.stringify(dn.labels) === JSON.stringify(['否', '是']) && !dnKey && !!dnClick && dnClick.choice === 'allow' && dn.lefts[0] === dn.lefts[1], { dn, dnKey, dnClick });
+
   // 帳戶要先回答更新的使用條款（Header.claudeTerms，2026-12-05，CLI 2.1.337）：終端機的給「開終端機處理」、網頁的給「到 claude.ai 同意」，拿掉就收起來
   const ctOf = () => page.evaluate((s) => {
     const q = document.querySelector(s + ' [data-field="claudeTerms"]');

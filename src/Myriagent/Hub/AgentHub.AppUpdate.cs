@@ -307,7 +307,7 @@ internal sealed partial class AgentHub
             }
             // 排空時放開的程序（背景工作照跑）：新版照這份狀態接回
             if (c.Restart.Plan is { AppUpdate: true, Detached: { } detached } && !c.IsDraft)
-                file.Attached.Add(new ResumeAttached { Id = c.Meta.Id, State = detached, Cards = DetachedCards(c), Turn = c.Restart.Plan.Turn });
+                file.Attached.Add(new ResumeAttached { Id = c.Meta.Id, State = detached, Cards = DetachedCards(c), Subagents = PendingSubagentCards(c), Turn = c.Restart.Plan.Turn });
             if (c.Restart.DeferredSend != null && !c.IsDraft)
                 file.DeferredSends.Add(c.Meta.Id);
             // 排空關掉或停下時開著 Remote Control 的：新版沒有自動接續、也沒有延後送出的就重開程序接回遠端工作階段。

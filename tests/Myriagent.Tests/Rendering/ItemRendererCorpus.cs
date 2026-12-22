@@ -1,4 +1,5 @@
 using Myriagent.Agents;
+using Myriagent.Hub;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Tests.Rendering;
@@ -99,6 +100,11 @@ internal static class ItemRendererCorpus
         // /btw 旁支提問的問與答（2026-10-24 加的種類）：加在最後，前面各項的編號與時間不變
         b.Add("notice-side-question", AgentItemKind.Notice, text: "> 剛才改了哪些檔案？\n\n改了 `ClaudeStreamRules.cs` 與兩個測試檔。",
             setup: i => i.NoticeKind = AgentNoticeKind.SideQuestion);
+        // 自動模式沒有執行的動作（2026-12-22 加的種類；帶按鈕要送的 retryText）：加在最後，前面各項的編號與時間不變
+        b.Add("notice-auto-blocked", AgentItemKind.Notice, text: AutoBlockedRules.Compose("自動模式的判斷擋下了「Bash」：會改寫遠端的歷史。你要它執行的話，按「同意並重試」：",
+            [AutoBlockedRules.Action("Bash", "git push --force origin main")]), setup: i => i.NoticeKind = AgentNoticeKind.AutoBlocked);
+        b.Add("notice-auto-unchecked", AgentItemKind.Notice, text: AutoBlockedRules.Compose("有 2 個動作自動模式沒辦法檢查，所以沒有執行：",
+            [AutoBlockedRules.Action("Bash", "npm test"), AutoBlockedRules.Action("Write", @"C:\work\a.md")]), setup: i => i.NoticeKind = AgentNoticeKind.AutoUnchecked);
         return b.Build("text", "文字類項目（使用者〔含從 claude.ai 或 Claude App 送來的〕、思考、回覆、待辦、提示、錯誤）與 Markdown 的各種寫法：表格、程式碼、本機與外部連結、危險連結、中文標點的自動連結", Root);
     }
 
@@ -477,6 +483,13 @@ internal static class ItemRendererCorpus
             i.ToolName = "MCP：probe";
             i.Detail = "MCP 伺服器「probe」要你開啟網址：\n\n請完成授權\n\n<https://example.test/authorize?x=1>";
             i.Questions = new List<AgentQuestion> { Question("__url", "網址", "在瀏覽器開啟上面的網址、照網頁的指示完成後，按「已完成」", false, false, false, Option("已完成", "已經在網頁上完成"), Option("不要", "不開這個網址（婉拒）")) };
+        });
+        // 預設要是拒絕、而且每次都要問的核准卡（2026-12-22：Claude 的 default_to_no、suppress_always_allow_rule）：加在最後，前面各項的編號與時間不變
+        b.Add("approval-default-no", AgentItemKind.Approval, AgentItemStatus.Waiting, string.Empty, i =>
+        {
+            Card(i, "bash", "執行指令", "rm -rf build");
+            i.CanAllowForSession = false;
+            i.DefaultToNo = true;
         });
         return b.Build("cards", "等你回應的卡片：核准（各種決定、本對話都允許的說明、拒絕說明、CLI 重開後失效）、問卷（單選、多選、密碼、非同步提問、略過）與計畫確認（含計畫內容的 Markdown 與本機圖片）", Root);
     }

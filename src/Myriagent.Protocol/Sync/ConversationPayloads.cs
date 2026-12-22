@@ -218,7 +218,8 @@ internal sealed record WirePlanStep(string Text, string Status);
 /// 同步只認它）、<see cref="Ver"/> 是擁有者對這筆的更新次數（即時更新與持久事件比新舊用，14.3）。
 /// 列舉欄位是名稱（Kind／Status 同網頁 Item）；空字串與空清單省略（讀回時是空的）。
 /// 不在這裡的欄位：ProcessInstance、RequestKey、附件的 StoredPath 與 ModelImagePaths、MediaPaths、MediaRefs 的本機欄位、Seq（D32）。
-/// <see cref="Author"/>、<see cref="ResolvedBy"/>（2026-10-30，多人協作）是協作人的顯示名稱（送訊息的人、回應卡片的人），擁有者的省略
+/// <see cref="Author"/>、<see cref="ResolvedBy"/>（2026-10-30，多人協作）是協作人的顯示名稱（送訊息的人、回應卡片的人），擁有者的省略。
+/// <see cref="DefaultToNo"/>（2026-12-22）只在 true 時帶：核准卡預設選「否」
 /// </summary>
 internal sealed record WireItem(
     string Id,
@@ -249,4 +250,5 @@ internal sealed record WireItem(
     string? RequestDigest = null,
     string? Risk = null,
     string? Author = null,
-    string? ResolvedBy = null);
+    string? ResolvedBy = null,
+    bool? DefaultToNo = null);

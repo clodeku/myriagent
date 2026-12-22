@@ -809,7 +809,7 @@ public class ClaudeStreamRulesTests
         ClaudeStreamRules.DescribeRateLimitRejection(JObject.Parse("""{"status":"rejected","resetsAt":1791436800}"""))
             .Should().StartWith("Claude 訂閱額度已用完，").And.Contain("重置").And.Contain("換到其他帳戶");
         ClaudeStreamRules.DescribeRateLimitRejection(JObject.Parse("""{"status":"REJECTED","rateLimitType":"seven_day"}"""))
-            .Should().Be("Claude 訂閱額度已用完；可以把這個對話換到其他帳戶繼續");
+            .Should().Be("Claude 的每週額度已用完；可以把這個對話換到其他帳戶繼續");
         // 被拒但沒帶類型與重置時間：訂閱帳戶的暫時性 429（「not your usage limit」，2.1.310 實測），不是額度用完
         ClaudeStreamRules.DescribeRateLimitRejection(JObject.Parse("""{"status":"rejected","isUsingOverage":false}""")).Should().BeNull();
     }

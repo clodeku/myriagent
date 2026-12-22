@@ -540,6 +540,7 @@ internal sealed partial class AgentHub
             ["claudeFallbackModel"] = settings.ClaudeFallbackModel,
             ["claudeIdleResumeWarning"] = settings.ClaudeIdleResumeWarning,
             ["autoResumeAfterQuota"] = settings.AutoResumeAfterQuotaReset,
+            ["modelLimitStay"] = settings.StayOnModelLimit,
             ["backgroundWatch"] = settings.BackgroundWatch,
             ["autoSwitchAccount"] = settings.AutoSwitchAccountOnLimit,
             ["autoSwitchCrossProvider"] = settings.AutoSwitchCrossProviderOnLimit,
@@ -973,6 +974,9 @@ internal sealed partial class AgentHub
         // 等額度重置後自動接著做（AgentHub.QuotaWait.cs；沒有就不帶）
         if (RenderQuotaWait(c) is { } quotaWait)
             header["quotaWait"] = quotaWait;
+        // 單一模型的額度用完、可以在同一個帳戶改用別的模型（AgentHub.ModelLimit.cs；沒有就不帶）
+        if (RenderModelLimit(c) is { } modelLimit)
+            header["modelLimit"] = modelLimit;
         // Claude 的提示快取從什麼時候開始閒置與快取過期後整份重送的額度成本（送出前的提醒，網頁 claudeoptrules.cacheResumeWarning；
         // 執行中、副本不帶；CLI 沒回報成本時不帶 coldResume、網頁不提醒）
         if (c.Meta.Provider == AgentProvider.Claude && !c.Running && !c.IsReplica && !c.IsDraft)

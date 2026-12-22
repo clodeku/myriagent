@@ -534,6 +534,9 @@ internal sealed partial class AgentHub
                 DiscardDetached(state);
                 continue;
             }
+            // 還在等背景子代理結論的卡片（執行中的一輪另外由 RestoreTurn 還原）
+            if (entry.Subagents is { Count: > 0 } subagents)
+                c.SubagentCards = new Dictionary<string, string>(subagents.Where(kv => !string.IsNullOrEmpty(kv.Value)), StringComparer.Ordinal);
             tasks.Add(ReattachDetachedAsync(c, state, afterAppRestart: true, entry.Cards, entry.Turn));
         }
         _ = DiscardUnclaimedAfterAsync(tasks);
@@ -542,6 +545,10 @@ internal sealed partial class AgentHub
     /// <summary>放開時還在執行中的背景指令卡片（工具 id → 項目 id），寫進 resume.json</summary>
     private static Dictionary<string, string> DetachedCards(ConversationState c)
         => c.BackgroundToolItems.Where(kv => kv.Value.Status == AgentItemStatus.Running).ToDictionary(kv => kv.Key, kv => kv.Value.Id, StringComparer.Ordinal);
+
+    /// <summary>放開時的子代理卡片（tool_use_id → 項目 id），寫進 resume.json：接回之後子代理的結論與用量還找得到卡片；沒有是 null</summary>
+    private static Dictionary<string, string>? PendingSubagentCards(ConversationState c)
+        => c.SubagentCards is { Count: > 0 } cards ? new Dictionary<string, string>(cards, StringComparer.Ordinal) : null;
 
     /// <summary>
     /// 新版接回之前：resume.json 記的背景指令卡片（載入紀錄時被算成中斷的）改回執行中、對回工具 id。回傳改回來的（接不回去時再改回中斷）

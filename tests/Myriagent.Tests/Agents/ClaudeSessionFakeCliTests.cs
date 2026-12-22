@@ -192,8 +192,8 @@ public abstract class ClaudeSessionFakeCliTestsBase : IDisposable
 
         function Done { Emit ('{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"done","session_id":"' + $sessionId + '"}') }
 
-        function Ask([string]$id, [string]$tool, [string]$inputJson, [string]$suggestions) {
-            Emit ('{"type":"control_request","request_id":"' + $id + '","request":{"subtype":"can_use_tool","tool_name":"' + $tool + '","input":' + $inputJson + ',"permission_suggestions":' + $suggestions + ',"tool_use_id":"tu_' + $id + '"}}')
+        function Ask([string]$id, [string]$tool, [string]$inputJson, [string]$suggestions, [string]$extra = '') {
+            Emit ('{"type":"control_request","request_id":"' + $id + '","request":{"subtype":"can_use_tool","tool_name":"' + $tool + '","input":' + $inputJson + ',"permission_suggestions":' + $suggestions + ',"tool_use_id":"tu_' + $id + '"' + $extra + '}}')
             while ($true) {
                 $msg = ReadMessage
                 if ($msg.type -ne 'control_response') { continue }
@@ -310,6 +310,15 @@ public abstract class ClaudeSessionFakeCliTestsBase : IDisposable
                     $script:interrupted = $false
                     if ($script:turn -gt 1) { Start-Sleep -Milliseconds ([int]$env:FAKE_STOP_DELAY_MS) }
                     Emit ('{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"errors":[],"session_id":"' + $sessionId + '"}')
+                }
+                'onetime' {
+                    # r1 is allowed for the session; the identical r2 passes silently, the identical r3 must be asked again (suppress_always_allow_rule)
+                    Init
+                    Ask 'r1' 'Bash' '{"command":"npm publish"}' '[]'
+                    Ask 'r2' 'Bash' '{"command":"npm publish"}' '[]'
+                    Ask 'r3' 'Bash' '{"command":"npm publish"}' '[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm publish"}],"behavior":"allow","destination":"session"}]' ',"suppress_always_allow_rule":true,"default_to_no":true'
+                    Say ($script:log -join ',')
+                    Done
                 }
                 'cancel' {
                     # 送出 r1 後又撤回（工具被中止、有逾時的詢問被收回），接著問 r2
@@ -799,6 +808,22 @@ public sealed class ClaudeSessionFakeCliTests : ClaudeSessionFakeCliTestsBase
         // 使用者把模式切回每步詢問：會話記得 CLI 現在是自動接受編輯，送出前要切回去
         var second = await TurnAsync(session, log, Settings("editmode", started: true), _ => AgentApprovalChoice.Allow);
         Text(second).Should().Be("turn2:r1=allow,mode=acceptEdits,r2=allow,mode=default");
+    }
+
+    [Fact]
+    public async Task 每次都要問的請求_按過本對話都允許也照樣跳卡_沒有不再詢問_預設選否()
+    {
+        using var session = new ClaudeAgentSession();
+        using var log = new EventLog(session);
+
+        var events = await TurnAsync(session, log, Settings("onetime"),
+            a => a.RequestKey == "r1" ? AgentApprovalChoice.AllowForSession : AgentApprovalChoice.Allow);
+
+        var approvals = events.OfType<AgentApprovalEvent>().ToList();
+        approvals.Select(a => a.RequestKey).Should().Equal(new[] { "r1", "r3" }, "r2 和 r1 完全相同、自動放行；r3 帶 suppress_always_allow_rule");
+        approvals[0].Should().Match<AgentApprovalEvent>(a => a.CanAllowForSession && !a.DefaultToNo);
+        approvals[1].Should().Match<AgentApprovalEvent>(a => !a.CanAllowForSession && a.DefaultToNo && a.AllowSessionLabel == null);
+        Text(events).Should().Be("r1=allow,r2=allow,r3=allow");
     }
 
     [Fact]

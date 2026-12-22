@@ -246,6 +246,17 @@ test('modelSwitchView_安全機制換過的模型與換回鈕_沒有接手的模
   assert.equal(R.modelSwitchView(null), null);
 });
 
+test('modelLimitView_只有一個模型用完_寫哪個模型_今天重置只寫時分_之後的帶日期', () => {
+  const now = new Date(2026, 11, 20, 10, 0).getTime();
+  const v = R.modelLimitView({ model: 'Fable', to: 'Opus 5.6', resetsAt: new Date(2026, 11, 23, 16, 5).getTime() }, now);
+  assert.equal(v.text, '這個帳戶的 Fable 額度已用完（12/23 16:05 重置），其他模型還能用');
+  assert.equal(v.button, '改用 Opus 5.6 繼續');
+  assert.match(v.title, /同一個帳戶/);
+  assert.equal(R.modelLimitView({ model: 'Fable', to: 'Opus 5.6', resetsAt: new Date(2026, 11, 20, 16, 0).getTime() }, now).text, '這個帳戶的 Fable 額度已用完（16:00 重置），其他模型還能用');
+  for (const at of [null, undefined, now - 1, 'x']) assert.equal(R.modelLimitView({ model: 'Fable', to: 'Opus 5.6', resetsAt: at }, now).text, '這個帳戶的 Fable 額度已用完，其他模型還能用');
+  for (const bad of [null, undefined, 'x', {}, { model: 'Fable' }, { to: 'Opus 5.6' }, { model: 1, to: 'x' }]) assert.equal(R.modelLimitView(bad, now), null, JSON.stringify(bad));
+});
+
 test('claudeTermsView_要先回答使用條款_終端機給開終端機_網頁給同意網址_不認得的不顯示', () => {
   const t = R.claudeTermsView({ account: '工作', action: 'terminal', url: null });
   assert.equal(t.text, '「工作」要先回答 Anthropic 更新的使用條款，Claude 才能開始');

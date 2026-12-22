@@ -37,6 +37,13 @@ internal sealed class ClaudeParserCheckpoint
 
     public Dictionary<string, ClaudeSubagentLogCheckpoint> SubagentLogs { get; set; } = new();
 
+    /// <summary>結論還沒到（或回報過）的子代理卡片、子代理 → 開始它的 Agent 工具、在背景跑的 Agent 工具（2026-12-22 起，舊版寫的沒有）</summary>
+    public Dictionary<string, bool> ReportCards { get; set; } = new();
+
+    public Dictionary<string, string> AgentTasks { get; set; } = new();
+
+    public List<string> FollowedAgents { get; set; } = new();
+
     public bool ApiKeyNoticeShown { get; set; }
 
     /// <summary>已經提示過的「自動模式沒辦法檢查」的動作（依提示的順序；接回後同一個動作不再提示一次）</summary>
@@ -81,6 +88,9 @@ internal sealed partial class ClaudeStreamParser
             AgentCards = agentCardIds.ToList(),
             SubagentRoots = new Dictionary<string, string>(subagentRoots, StringComparer.Ordinal),
             SubagentLogs = subagentLogs.ToDictionary(kv => kv.Key, kv => new ClaudeSubagentLogCheckpoint { Lines = kv.Value.Lines.ToList(), Total = kv.Value.Total }, StringComparer.Ordinal),
+            ReportCards = new Dictionary<string, bool>(reportCards, StringComparer.Ordinal),
+            AgentTasks = new Dictionary<string, string>(agentTasks, StringComparer.Ordinal),
+            FollowedAgents = followedAgents.ToList(),
             ApiKeyNoticeShown = ApiKeyNoticeShown,
             UncheckedReported = uncheckedOrder.ToList(),
         };
@@ -125,6 +135,21 @@ internal sealed partial class ClaudeStreamParser
             foreach (var line in log.Lines ?? new List<string>())
                 restored.Lines.Enqueue(line);
             parser.subagentLogs[card] = restored;
+        }
+        foreach (var (card, reported) in checkpoint.ReportCards ?? new Dictionary<string, bool>())
+        {
+            if (!string.IsNullOrEmpty(card))
+                parser.reportCards[card] = reported;
+        }
+        foreach (var (task, card) in checkpoint.AgentTasks ?? new Dictionary<string, string>())
+        {
+            if (!string.IsNullOrEmpty(task) && !string.IsNullOrEmpty(card))
+                parser.agentTasks[task] = card;
+        }
+        foreach (var card in checkpoint.FollowedAgents ?? new List<string>())
+        {
+            if (!string.IsNullOrEmpty(card))
+                parser.followedAgents.Add(card);
         }
         foreach (var key in checkpoint.UncheckedReported ?? new List<string>())
         {

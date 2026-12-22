@@ -30,7 +30,7 @@ const RENDER = {
   Thinking: { create: createThinking, fill: fillThinking },
   Tool: { create: createTool, fill: fillTool },
   Question: { create: createQuestion, sig: (it) => JSON.stringify([it.status, it.decision, it.answers, it.questions, it.answerAsMessage, it.output, it.detailHtml, it.filePath, it.answerError, it.answerErrorAt]) },
-  Approval: { create: createApproval, sig: (it) => JSON.stringify([it.status, it.decision, it.toolName, it.title, it.detail, it.canAllowForSession, it.allowSessionLabel, it.diff && it.diff.length, it.output]) },
+  Approval: { create: createApproval, sig: (it) => JSON.stringify([it.status, it.decision, it.toolName, it.title, it.detail, it.canAllowForSession, it.allowSessionLabel, it.defaultToNo, it.diff && it.diff.length, it.output]) },
   PlanApproval: { create: createPlanApproval, sig: (it) => JSON.stringify([it.status, it.decision, it.detailHtml, it.output]) },
   Plan: { create: createPlan, fill: fillPlan },
   Notice: { create: (it, c) => createNote(it, c, 'notice'), fill: fillNote },
@@ -915,8 +915,9 @@ function pressKey(scope, key) {
 }
 
 function optionButton(index, label, desc, cls) {
-  return h('button', { type: 'button', class: 'opt' + (cls ? ' ' + cls : ''), dataset: { idx: String(index) } },
-    h('span', { class: 'opt-key', text: String(index) }),
+  // index 是 0：這個選項沒有數字鍵（要用點的），左邊留同樣的寬度讓文字對齊
+  return h('button', { type: 'button', class: 'opt' + (index === 0 ? ' nokey' : '') + (cls ? ' ' + cls : ''), dataset: { idx: String(index || '') } },
+    index ? h('span', { class: 'opt-key', text: String(index) }) : null,
     h('span', { class: 'opt-mark' }),
     h('span', { class: 'opt-text' }, h('span', { class: 'opt-label', text: label }), desc ? h('span', { class: 'opt-desc', text: desc }) : null));
 }
@@ -1191,7 +1192,9 @@ function createApproval(item, ctx) {
   const waiting = item.status === 'Waiting';
   const n = shell(item, 'it-approval it-card' + (waiting ? ' waiting' : ''));
   const tool = item.toolName || '執行操作';
-  n.append(cardHead('shield', waiting ? '要允許「' + tool + '」嗎？' : tool, waiting ? '核准後才會執行' : null));
+  // defaultToNo：這個操作不該按一個鍵就核准——「否」排第一，「是」要用點的（沒有數字鍵）
+  const careful = waiting && item.defaultToNo === true;
+  n.append(cardHead('shield', waiting ? '要允許「' + tool + '」嗎？' : tool, careful ? '請先看清楚，要核准請點「是」' : waiting ? '核准後才會執行' : null));
   if (item.title) {
     // 要核准的指令照語法上色（同工具卡）
     const cmd = h('div', { class: 'ap-cmd', text: item.title });
@@ -1224,7 +1227,7 @@ function createApproval(item, ctx) {
       ? { v: 'allowSession', label: item.allowSessionLabel }
       : { v: 'allowSession', label: '是，本對話都允許', desc: '這個對話之後的同類操作不再詢問' });
   }
-  choices.push({ v: 'deny', label: '否', desc: '可以在下方告訴代理改怎麼做' });
+  choices[careful ? 'unshift' : 'push']({ v: 'deny', label: '否', desc: '可以在下方告訴代理改怎麼做' });
   const opts = h('div', { class: 'opts' });
   const tell = h('input', { type: 'text', class: 'input ap-tell', placeholder: '告訴代理改怎麼做（會隨「否」一起送出）', autocomplete: 'off', spellcheck: 'false' });
   keepCardText(tell, item, ctx);
@@ -1236,7 +1239,7 @@ function createApproval(item, ctx) {
     sendCard(n, item, ctx, 'approve', withDigest(extra, item));
   };
   choices.forEach((c, i) => {
-    const b = optionButton(i + 1, c.label, c.desc, c.v === 'deny' ? 'deny' : null);
+    const b = optionButton(careful && c.v !== 'deny' ? 0 : i + 1, c.label, c.desc, c.v === 'deny' ? 'deny' : null);
     b.addEventListener('click', () => decide(c.v));
     opts.append(b);
   });
@@ -1249,7 +1252,7 @@ function createApproval(item, ctx) {
     if (e.target.tagName === 'INPUT') return;
     if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey) {
       const c = choices[Number(e.key) - 1];
-      if (c) { e.preventDefault(); pressKey(n, e.key); decide(c.v); }
+      if (c && !(careful && c.v !== 'deny')) { e.preventDefault(); pressKey(n, e.key); decide(c.v); }
     }
   });
   finishCard(n, item, ctx);
@@ -1462,7 +1465,8 @@ export function planRow(s) {
  * clear＝/clear 清除了對話（重新整理圖示、同樣的框；它之前的項目由 ConvView.applyClear 藏起來）；
  * accountSwitch＝額度用完、自動改用另一個帳戶繼續（人像圖示、同 cliUpdate 的框）；backgroundTask＝Codex 的背景指令跑完、代理接著處理
  * （時鐘圖示、同 cliUpdate 的框）；sideQuestion＝/btw 旁支提問的問與答（不在對話的上下文，問號圖示、自己的框）；
- * fork＝延伸出來的新對話的開頭說明（forkConversation；分支圖示、同 cliUpdate 的框）；其他（省略或不認得）是一般提示
+ * fork＝延伸出來的新對話的開頭說明（forkConversation；分支圖示、同 cliUpdate 的框）；autoBlocked＝自動模式擋下的動作、autoUnchecked＝沒有檢查結果而沒執行的動作
+ * （驚嘆號圖示、琥珀色的框，下方有「同意並重試」／「重試」：addRetryAction）；其他（省略或不認得）是一般提示
  */
 const NOTICE_KIND = {
   cliUpdate: { cls: 'cli-update', icon: 'terminal' },
@@ -1474,6 +1478,8 @@ const NOTICE_KIND = {
   overloadRetry: { cls: 'retry-wait', icon: 'clock' },
   sideQuestion: { cls: 'side-q', icon: 'question' },
   fork: { cls: 'forked', icon: 'gitBranch' },
+  autoBlocked: { cls: 'auto-blocked', icon: 'warning', retry: { text: '同意並重試', title: '送出一則訊息：你同意執行上面這個動作，請代理照原樣再執行一次' } },
+  autoUnchecked: { cls: 'auto-blocked', icon: 'warning', retry: { text: '重試', title: '送出一則訊息：請代理把上面的動作照原樣再試一次（會再檢查一次）' } },
 };
 
 function createNote(item, ctx, kind) {
@@ -1484,8 +1490,32 @@ function createNote(item, ctx, kind) {
   setNoteKind(n, item, kind);
   setHtml(n._md, item.html, ctx);
   paintHandoff(n);
+  addRetryAction(n, item, ctx);
   startRetryCountdown(n, item, ctx);
   return n;
+}
+
+/**
+ * 自動模式沒有執行的動作（item.retryText：宿主由提示的文字推出來要送的那一則，AutoBlockedRules）：提示下方的「同意並重試」／「重試」。
+ * 先藏著，這則之後沒有使用者訊息時才顯示（conversation.js 的 paintRetryActions、liverules.retryActionIds）；按了送一則一般的訊息
+ */
+function addRetryAction(n, item, ctx) {
+  const nk = NOTICE_KIND[n._kindKey];
+  if (!nk || !nk.retry || typeof item.retryText !== 'string' || !item.retryText || !ctx.sendText) return;
+  const btn = h('button', { type: 'button', class: 'btn sm note-retry', text: nk.retry.text, title: nk.retry.title });
+  btn.addEventListener('click', () => {
+    if (btn.disabled) return;
+    btn.disabled = true; // 送出中的那則先畫出來，正式的使用者訊息到了整顆收起來；沒送出就還給使用者
+    if (!ctx.sendText(item.retryText)) btn.disabled = false;
+    else setTimeout(() => { btn.disabled = false; }, 5000);
+  });
+  n._retry = h('div', { class: 'note-acts', hidden: true }, btn);
+  n.append(n._retry);
+}
+
+/** 這則提示的「同意並重試」要不要顯示（只有帶按鈕的提示有） */
+export function showRetryAction(node, on) {
+  if (node && node._retry) setHidden(node._retry, !on);
 }
 
 /**

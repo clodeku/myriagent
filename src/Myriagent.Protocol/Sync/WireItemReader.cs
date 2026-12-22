@@ -74,6 +74,7 @@ internal static class WireItemReader
             Decision = item.Decision,
             CanAllowForSession = item.CanAllowForSession,
             AllowSessionLabel = item.AllowSessionLabel,
+            DefaultToNo = item.DefaultToNo == true,
             AnswerAsMessage = item.AnswerAsMessage,
             MediaPaths = [],
             PlanSteps = (item.Plan ?? []).Where(s => s != null).Select(s => new AgentPlanStep { Text = s.Text ?? string.Empty, Status = s.Status ?? "pending" }).ToList(),

@@ -264,6 +264,12 @@ internal sealed class AppSettings
     public bool AutoResumeAfterQuotaReset { get; set; } = true;
 
     /// <summary>
+    /// 只有一個模型的額度用完時（Fable 的每週上限），留在同一個帳戶改用 Opus 接著做，不換到別的帳戶（預設關：照 AutoSwitchAccountOnLimit 換到
+    /// 那個模型還有額度的帳戶；Hub/ModelLimitRules.cs，2026-12-22 使用者要求）
+    /// </summary>
+    public bool StayOnModelLimit { get; set; }
+
+    /// <summary>
     /// 背景工作健檢：很久沒有動靜、執行非常久、程序已經不在卻還列為執行中的背景工作，自動請那個對話的代理檢查（Hub/BackgroundWatchRules.cs，2026-12-19）。
     /// 關掉只是不自動送檢查訊息，標頭照樣顯示看到的狀態、也照樣可以手動請代理檢查
     /// </summary>

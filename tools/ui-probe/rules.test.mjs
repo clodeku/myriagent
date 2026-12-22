@@ -2621,6 +2621,9 @@ test('fxrules：委派卡的狀態晶片——執行中看子對話，結束了�
 test('fxrules：換帳戶提示的交接——各種寫法取出舊帳戶與新帳戶，等額度重置（同一個帳戶）不算', () => {
   assert.deepEqual(FX.handoffLabels('「工作用 Max」的額度已用完（10/27 14:00 重置），已自動改用「個人 Pro」（2 小時後重置）繼續這個對話；新帳戶會收到先前對話的節錄，從中斷處接著做。「工作用 Max」的額度恢復後會自動換回去。'),
     { from: '工作用 Max', to: '個人 Pro' });
+  // 只有一個模型用完：換到別的帳戶照樣畫；留在同一個帳戶改用別的模型沒有交接
+  assert.deepEqual(FX.handoffLabels('「工作用 Max」的 Fable 額度已用完（12/23 16:00 重置），已自動改用「個人 Pro」繼續這個對話'), { from: '工作用 Max', to: '個人 Pro' });
+  assert.equal(FX.handoffLabels('「工作用 Max」的 Fable 額度已用完，留在同一個帳戶改用 Opus 5.6 從中斷處接著做。要換回 Fable 時在模型選單選。'), null);
   assert.deepEqual(FX.handoffLabels('原帳戶的額度已用完，已自動改用「個人 Pro」繼續這個對話'), { from: null, to: '個人 Pro' });
   assert.deepEqual(FX.handoffLabels('已從「個人 Pro」改用「Codex Pro」繼續：這一輪在中途停下，新帳戶會收到先前對話的節錄，從中斷處接著做。'), { from: '個人 Pro', to: 'Codex Pro' });
   assert.deepEqual(FX.handoffLabels('「工作用 Max」的額度已用完，這一輪在中途停下；改用你選的「個人 Pro」繼續，新帳戶會收到先前對話的節錄，從中斷處接著做。'), { from: '工作用 Max', to: '個人 Pro' });

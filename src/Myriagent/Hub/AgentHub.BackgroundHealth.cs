@@ -234,7 +234,7 @@ internal sealed partial class AgentHub
     /// <summary>帳戶還有額度可以花在檢查上（用完的、每週額度剩不到 10% 的不自動檢查）</summary>
     private bool BackgroundWatchAffordable(ConversationState c)
         => accounts.Find(c.Meta.AccountId) is { } account
-           && !(exhaustedAccounts.TryGetValue(account.Id, out var until) && until > DateTimeOffset.Now)
+           && !(ExhaustedFor(c.Meta.Model).TryGetValue(account.Id, out var until) && until > DateTimeOffset.Now)
            && !(WeeklyRemaining(account) < BackgroundWatchRules.MinWeeklyRemaining);
 
     /// <summary>有可疑的背景工作、現在又方便就請代理檢查（設定 backgroundWatch）</summary>

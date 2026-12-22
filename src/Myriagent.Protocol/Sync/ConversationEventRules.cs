@@ -533,8 +533,9 @@ internal static class ConversationEventRules
                 return $"{name} 不合格";
         }
 
-        if (!Optional(o, "canAllowForSession", t => t.Type == JTokenType.Boolean) || !Optional(o, "answerAsMessage", t => t.Type == JTokenType.Boolean))
-            return "canAllowForSession／answerAsMessage 不合格";
+        if (!Optional(o, "canAllowForSession", t => t.Type == JTokenType.Boolean) || !Optional(o, "answerAsMessage", t => t.Type == JTokenType.Boolean)
+            || !Optional(o, "defaultToNo", t => t.Type == JTokenType.Boolean))
+            return "canAllowForSession／answerAsMessage／defaultToNo 不合格";
 
         foreach (var name in BlobFields)
         {

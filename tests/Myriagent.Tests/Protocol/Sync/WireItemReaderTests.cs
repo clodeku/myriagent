@@ -26,7 +26,7 @@ public sealed class WireItemReaderTests
     [
         "Id", "Ord", "Ver", "Kind", "Status", "CreatedAt", "UpdatedAt", "Text", "ToolName", "ToolKind", "Title", "Detail", "Output", "Diff", "FilePath",
         "Attachments", "Questions", "Answers", "Decision", "CanAllowForSession", "AllowSessionLabel", "AnswerAsMessage", "Plan", "NoticeKind",
-        "RequestDigest", "Risk", "Author", "ResolvedBy",
+        "RequestDigest", "Risk", "Author", "ResolvedBy", "DefaultToNo",
     ];
 
     private static readonly string[] NotPreserved = ["Media"];
@@ -63,6 +63,7 @@ public sealed class WireItemReaderTests
         Decision = "answered",
         CanAllowForSession = false,
         AllowSessionLabel = "本對話都允許",
+        DefaultToNo = true,
         AnswerAsMessage = true,
         MediaPaths = { @"C:\repo\out\chart.png" },
         PlanSteps = { new AgentPlanStep { Text = "第一步", Status = "inProgress" }, new AgentPlanStep { Text = "第二步" } },

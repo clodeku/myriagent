@@ -218,6 +218,7 @@ internal sealed partial class AgentHub
     {
         // 開始了一輪（使用者送出、接續、CLI 自己開的）：不再等額度重置（AgentHub.QuotaWait.cs）
         ForgetQuotaWait(c);
+        ForgetModelLimit(c);
         // 背景活動日誌（AgentHub.Journal.cs）
         JournalTurnStarted(c, startedByCli);
         // running.json 跟著這一對掛鉤走（每個開始之後一定有一個結束；AgentHub.InterruptedTurns.cs，和接收者無關）

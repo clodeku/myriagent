@@ -53,7 +53,8 @@ internal sealed record AgentToolOutputEvent(string ToolId, string Delta) : Agent
 
 /// <summary>
 /// 工具結束；MediaPaths＝工具產出、要顯示在畫面上的圖片／影片；ArtifactMarkdown＝完成後更新的 Markdown 產物全文；
-/// Diff＝工具結束才知道的檔案差異（Claude 的 Bash 指令改了哪些檔案，ClaudeStreamRules.BashEditDiffOf），卡片原本沒有差異時才填
+/// Diff＝工具結束才知道的檔案差異（Claude 的 Bash 指令改了哪些檔案，ClaudeStreamRules.BashEditDiffOf），卡片原本沒有差異時才填；
+/// AwaitingReport＝子代理在背景跑，結論之後才到（AgentSubagentReportEvent）：中樞記下這張卡
 /// </summary>
 internal sealed record AgentToolCompletedEvent(
     string ToolId,
@@ -61,7 +62,8 @@ internal sealed record AgentToolCompletedEvent(
     string? Output,
     IReadOnlyList<string> MediaPaths,
     string? ArtifactMarkdown = null,
-    IReadOnlyList<AgentDiffLine>? Diff = null) : AgentEvent;
+    IReadOnlyList<AgentDiffLine>? Diff = null,
+    bool AwaitingReport = false) : AgentEvent;
 
 /// <param name="Source">不是代理自己問的、畫在卡片標頭的來源（MCP 伺服器的 elicitation：「MCP：伺服器名稱」）；null＝代理問的</param>
 internal sealed record AgentQuestionEvent(
@@ -78,6 +80,7 @@ internal sealed record AgentQuestionEvent(
 /// 那個工具已經開始執行、執行到一半才要求核准（Codex 受管網路的連線核准、擴大權限）。預設 false：工具卡代表還沒核准、還沒執行的操作，
 /// CLI 重開時不算被中斷（中樞以「沒有核准、沒有執行」收尾，不跑高風險檢查）
 /// </param>
+/// <param name="DefaultToNo">這個操作不該按一個鍵就核准（Claude 的 default_to_no）：卡片把「否」排第一</param>
 internal sealed record AgentApprovalEvent(
     string RequestKey,
     string ToolName,
@@ -90,7 +93,8 @@ internal sealed record AgentApprovalEvent(
     string? FilePath = null,
     IReadOnlyList<AgentDiffLine>? Diff = null,
     string? AllowSessionLabel = null,
-    bool ToolStarted = false) : AgentEvent;
+    bool ToolStarted = false,
+    bool DefaultToNo = false) : AgentEvent;
 
 /// <summary>CLI 端自行撤銷了尚未回應的請求，畫面上的卡片改為已結束</summary>
 internal sealed record AgentRequestResolvedEvent(string RequestKey) : AgentEvent;
@@ -187,7 +191,8 @@ internal sealed record AgentRateLimitEvent(AgentProvider Provider, JObject Raw) 
 /// 只在主對話發，一輪最多一次、在 TurnCompleted 之前；中樞在這一輪結束時決定要不要自動換帳戶繼續（AccountSwitchRules）。
 /// ResetsAt＝額度何時重置（不明為 null）
 /// </summary>
-internal sealed record AgentQuotaExhaustedEvent(AgentProvider Provider, DateTimeOffset? ResetsAt) : AgentEvent;
+/// <param name="Model">只有這一個模型的額度用完（Claude 的「Fable」）：帳戶的其他模型還能用；整個帳戶的額度用完是 null</param>
+internal sealed record AgentQuotaExhaustedEvent(AgentProvider Provider, DateTimeOffset? ResetsAt, string? Model = null) : AgentEvent;
 
 /// <summary>
 /// 這一輪因為帳戶的登入失效而失敗，要重新登入才能再用這個帳戶：Claude 合成的 assistant 訊息（或失敗的 result）帶 CLI 說要重新登入的那幾句
@@ -197,7 +202,8 @@ internal sealed record AgentQuotaExhaustedEvent(AgentProvider Provider, DateTime
 /// </summary>
 internal sealed record AgentLoginLostEvent(AgentProvider Provider, bool TimeLimit) : AgentEvent;
 
-internal sealed record AgentNoticeEvent(string Message, bool IsError) : AgentEvent;
+/// <summary>畫在對話裡的一則提示或錯誤；Kind 是提示的種類（網頁依此加圖示或按鈕），一般的不給</summary>
+internal sealed record AgentNoticeEvent(string Message, bool IsError, AgentNoticeKind? Kind = null) : AgentEvent;
 
 /// <summary>
 /// Claude 拒絕啟動：這個帳戶還沒回答 Anthropic 更新的使用條款（startup_failure_reason consumer_terms_*，ClaudeStartupFailureRules）。
@@ -230,6 +236,14 @@ internal sealed record AgentSteerReadEvent(string MessageUuid) : AgentEvent;
 
 /// <summary>Claude 子代理（Agent 工具）的即時用量（task_progress／task_notification）：中樞放在標頭的 subagents，網頁畫在那張工具卡上</summary>
 internal sealed record AgentSubagentUsageEvent(SubagentUsage Usage) : AgentEvent;
+
+/// <summary>
+/// Claude 背景子代理（或以 SendMessage 請它接著做的那一次）的結論到了：Output（過程＋結論）換掉那張工具卡的輸出。
+/// 工具早就有結果、那一輪可能也結束了，中樞另外記著卡片（AgentToolCompletedEvent.AwaitingReport）
+/// </summary>
+/// <param name="Again">同一張卡之前已經回報過：接在後面</param>
+/// <param name="Unfinished">不是結論：續接時 CLI 說上一個程序結束時還沒做完（任何種類的背景工作都有，還在等結論的卡片才改）</param>
+internal sealed record AgentSubagentReportEvent(string ToolUseId, AgentItemStatus Status, string Output, bool Again, bool Unfinished = false) : AgentEvent;
 
 /// <summary>CLI 回報可選的模型清單（Claude initialize、Codex model/list）</summary>
 internal sealed record AgentModelsEvent(IReadOnlyList<AgentModelOption> Models) : AgentEvent;

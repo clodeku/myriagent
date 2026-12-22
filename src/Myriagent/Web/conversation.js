@@ -9,11 +9,11 @@ import {
   originOf, deviceOf, deviceLine, deviceShortLine, statusLine, composerGate, cardGate, deleteConfirmText, deleteProgramsCheckbox, policyChoices, needsLocalOnlyConfirm, LOCAL_ONLY_CONFIRM_TEXT, loadChunks, LAZY_BATCH, loadRetryDelay, LOAD_RETRY_MS, loadWatchStep,
   attachGate, folderPickerGate, ownerRunning, mediaPolicyNote, peerOf, controllable, peerDraftDevices, peerDraftAccount, clearBoundary,
   latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, taskHealth, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
-  remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan, trimCut, trimGhosts, liteItem, TRIM_SHOWN_AT, TRIM_HIDDEN_AT, staleViewStep, staleExpectFrom,
+  remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan, trimCut, trimGhosts, retryActionIds, liteItem, TRIM_SHOWN_AT, TRIM_HIDDEN_AT, staleViewStep, staleExpectFrom,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
 import { deviceChoices, requestCopy, fetchFile, takeReloadDraft } from './liveview.js';
-import { createItem, updateItem, fillsInPlace, applyCardGate, markItemCopied, refreshTimes, settleRetryNotes, playStepPeek, stopStepPeek, tickToolElapsed, tickThinkTimes, tickCardAges, paintAgentUsage, chipMentions, paintDelegation } from './items.js';
+import { createItem, updateItem, fillsInPlace, applyCardGate, markItemCopied, refreshTimes, settleRetryNotes, playStepPeek, stopStepPeek, tickToolElapsed, tickThinkTimes, tickCardAges, paintAgentUsage, chipMentions, paintDelegation, showRetryAction } from './items.js';
 import { completedActivities } from './fxrules.js';
 import { mentionPlain } from './accountmentions.js';
 import { Composer } from './composer.js';
@@ -167,6 +167,9 @@ export class ConvView {
     this.promptSeek = null;
     // 「歷史指令」鈕按了、等宿主的 promptHistory 中（{ requestId, timer }）
     this.historyWait = null;
+    // 顯示著「同意並重試」的提示（paintRetryActions）
+    this.retrySig = '';
+    this.retryOn = [];
     // 訊息時間的日期：跨過午夜時重畫（今天的只有時:分）
     this.timeDay = dayKey(Date.now());
     this.ctx = {
@@ -201,6 +204,8 @@ export class ConvView {
       rewind: isHub ? null : (itemId) => this.openRewindFor(itemId),
       // 子代理的即時用量（Header.subagents）：Agent 工具卡上的 token 晶片（items.paintAgentUsage）
       subagentUsage: (itemId) => (this.header && this.header.subagents && this.header.subagents[itemId]) || null,
+      // 自動模式沒有執行的動作的「同意並重試」「重試」（items.addRetryAction）：送一則一般的訊息
+      sendText: (text) => !!this.composer && this.composer.sendText(text),
       // 帳戶委派的工具卡「開啟」子對話（items.paintDelegation）
       openConversation: (cid) => this.ws.openConversation(cid),
     };
@@ -995,6 +1000,8 @@ export class ConvView {
     this.items.clear();
     this.clearTrimmed();
     this.turnRuleSig = null;
+    this.retrySig = '';
+    this.retryOn = [];
     this.nodes.clear();
     this.cardGateKey = null; // 卡片重建了：setHeader 一定重套一次閘門
     this.order = [];
@@ -2184,11 +2191,26 @@ export class ConvView {
     }
   }
 
+  /**
+   * 自動模式沒有執行的動作的「同意並重試」只留在最後一則使用者訊息之後的提示（liverules.retryActionIds）；
+   * 項目的順序或建好的節點變了才重算（串流中只是字變長時不走）
+   */
+  paintRetryActions() {
+    const sig = this.order.length + '|' + this.nodes.size + '|' + this.order.at(-1);
+    if (sig === this.retrySig) return;
+    this.retrySig = sig;
+    const on = retryActionIds(this.order.map((id) => this.items.get(id)));
+    for (const id of this.retryOn) if (!on.includes(id)) showRetryAction(this.nodes.get(id), false);
+    for (const id of on) showRetryAction(this.nodes.get(id), true);
+    this.retryOn = on;
+  }
+
   afterChange(planCheck) {
     const hd = this.header;
     this.renderPrompt();
     this.minimap.request();
     this.paintTurnRules();
+    this.paintRetryActions();
     const isEmpty = this.order.length === 0 && this.sending.length === 0;
     setHidden(this.empty, !(hd && isEmpty && !this.hasMore));
     if (!this.empty.hidden) this.renderEmpty();

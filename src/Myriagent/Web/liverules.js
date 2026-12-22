@@ -2276,6 +2276,21 @@ export function trimCut(items, { shown, protectedFrom = Infinity } = {}) {
   return cut >= TRIM_MIN_CUT ? cut : 0;
 }
 
+/**
+ * 哪些提示要顯示「同意並重試」／「重試」（item.retryText，2026-12-22）：最後一則使用者訊息與最後一次清除（/clear）之後的那幾則——使用者已經說了別的，
+ * 或對話清掉了，之前被擋下的動作就不再問。items 依順序；回 id 陣列（由新到舊）
+ */
+export function retryActionIds(items) {
+  const out = [];
+  for (let i = (Array.isArray(items) ? items.length : 0) - 1; i >= 0; i--) {
+    const it = items[i];
+    if (!it) continue;
+    if (it.kind === 'User' || clearBoundary([it]) === 0) break;
+    if (it.kind === 'Notice' && typeof it.retryText === 'string' && it.retryText) out.push(it.id);
+  }
+  return out;
+}
+
 /** 拿掉的項目的輕量紀錄：只留規則看的欄位（使用者訊息另留內容與附件：最近的指令、歷史指令、↑↓ 的輸入紀錄要用） */
 export function liteItem(it) {
   if (!it || typeof it !== 'object') return null;

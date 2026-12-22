@@ -175,7 +175,7 @@ public class ClaudeStreamParserTests
     }
 
     [Fact]
-    public void RateLimitEvent_發額度事件_被拒時另發錯誤提示()
+    public void RateLimitEvent_發額度事件_被拒但沒有因此失敗時_一輪結束才加一則錯誤()
     {
         var parser = new ClaudeStreamParser();
         var allowed = parser.Parse("""{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1791436800,"unifiedWindows":{"five_hour":{"utilization":0.15,"resetsAt":1791436800}}}}""");
@@ -183,9 +183,10 @@ public class ClaudeStreamParserTests
 
         var rejected = parser.Parse("""{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1791436800,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":1.0}}}}""");
         rejected.Events.OfType<AgentRateLimitEvent>().Single().Raw.Value<string>("status").Should().Be("rejected");
-        var notice = rejected.Events.OfType<AgentNoticeEvent>().Single();
+        rejected.Events.OfType<AgentNoticeEvent>().Should().BeEmpty("先記著：接著的訊息才說得出是整個帳戶還是單一模型用完");
+        var notice = parser.Parse("""{"type":"result","subtype":"success","is_error":false,"result":"OK","session_id":"s"}""").Events.OfType<AgentNoticeEvent>().Single();
         notice.IsError.Should().BeTrue();
-        notice.Message.Should().StartWith("Claude 訂閱額度已用完");
+        notice.Message.Should().StartWith("Claude 的 5 小時額度已用完");
 
         parser.Parse("""{"type":"rate_limit_event"}""").Events.Should().BeEmpty("沒有 rate_limit_info 就不發");
     }
@@ -500,15 +501,15 @@ public class ClaudeStreamParserTests
             """{"type":"assistant","message":{"id":"msg_A","content":[{"type":"tool_use","id":"toolu_outer","name":"Task","input":{"description":"外層","prompt":"做事"}}]},"parent_tool_use_id":null}""",
             """{"type":"assistant","message":{"id":"msg_S1","content":[{"type":"tool_use","id":"toolu_inner","name":"Agent","input":{"description":"內層","prompt":"再派"}}]},"parent_tool_use_id":"toolu_outer"}""",
             """{"type":"assistant","message":{"id":"msg_S2","content":[{"type":"tool_use","id":"toolu_g","name":"Grep","input":{"pattern":"TODO"}}]},"parent_tool_use_id":"toolu_inner"}""",
-            // 背景子代理：結果一開始就回來，之後的過程不再接到已經結束的卡
-            """{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Async agent launched","tool_use_id":"toolu_outer"}]},"parent_tool_use_id":null}""",
+            // 卡片已經有結果（不是在背景開始）：之後的過程不再接到已經結束的卡
+            """{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"外層做完了","tool_use_id":"toolu_outer"}]},"parent_tool_use_id":null}""",
             """{"type":"assistant","message":{"id":"msg_S3","content":[{"type":"tool_use","id":"toolu_g2","name":"Grep","input":{"pattern":"FIXME"}}]},"parent_tool_use_id":"toolu_inner"}""",
         });
 
         events.OfType<AgentToolOutputEvent>().Select(e => e.ToolId).Should().Equal("toolu_outer", "toolu_outer");
         events.OfType<AgentToolOutputEvent>().Last().Delta.Should().Be("▸ 搜尋內容：TODO\n");
         events.OfType<AgentToolCompletedEvent>().Single().Output.Should().Be(
-            "── 子代理執行紀錄（共 2 項步驟）──\n▸ 子代理：內層\n▸ 搜尋內容：TODO\n\n── 子代理結論 ──\nAsync agent launched");
+            "── 子代理執行紀錄（共 2 項步驟）──\n▸ 子代理：內層\n▸ 搜尋內容：TODO\n\n── 子代理結論 ──\n外層做完了");
     }
 
     [Fact]

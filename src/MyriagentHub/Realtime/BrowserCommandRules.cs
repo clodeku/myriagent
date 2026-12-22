@@ -88,6 +88,8 @@ internal static class BrowserCommandRules
         "quotaWaitCancel",
         // 安全機制換過的模型換回來：以那台活著的 Claude 程序（瀏覽器版的標頭沒有 modelSwitch）
         "modelSwitchBack",
+        // 單一模型的額度用完，在同一個帳戶改用別的模型繼續：狀態只在那台的記憶體（瀏覽器版的標頭沒有 modelLimit，在模型選單自己換）
+        "modelLimitSwitch",
         // 開終端機回答 Claude 更新的使用條款：在那台開主控台視窗（瀏覽器版的標頭沒有 claudeTerms）
         "claudeTermsTerminal",
         // 匯入本機外部 CLI 歷史對話：唯讀掃描與匯入這台電腦上的 CLI 對話紀錄（瀏覽器版無此按鈕）
@@ -160,7 +162,7 @@ internal static class BrowserCommandRules
     /// <summary><c>setting</c> 裡只能在電腦本機改的鍵（設計 8.9、SEC-24）：回 desktop_only，不寫入</summary>
     public static IReadOnlySet<string> DesktopOnlySettingKeys { get; } = Set(
         "instructions", "closeToTray", "autoUpdateCli", "autoUpdateApp", "cliRestartPolicy", "claudeRemoteControl",
-        "autoSwitchAccount", "autoSwitchCrossProvider", "shareCrossCliCustomizations", "shareAgentMemory", "claudeFallbackModel",
+        "autoSwitchAccount", "autoSwitchCrossProvider", "modelLimitStay", "shareCrossCliCustomizations", "shareAgentMemory", "claudeFallbackModel",
         "claudeIdleResumeWarning", "autoResumeAfterQuota", "backgroundWatch");
 
     /// <summary>不認得的名稱（含空字串、大小寫不同、<c>__proto__</c>）回 null</summary>

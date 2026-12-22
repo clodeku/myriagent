@@ -973,6 +973,8 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
                 // 帳戶環境（剝掉 API Key 與所有 CLAUDE*）之後才加：RESUME 變數只在系統重開時帶
                 settings.ConfigureEnvironment(env);
                 ClaudeStreamRules.ApplyLaunchEnvironment(env, settings.Effort, resumePrompt);
+                if (settings.HistoryFromOtherAccount)
+                    env[ClaudeStreamRules.DisableAccountDialogVariable] = "1";
                 // 委派要等子對話做完（含使用者核准）：MCP 工具的逾時設成同一個上限
                 if (settings.DelegationMcpPipeName != null)
                     env["MCP_TOOL_TIMEOUT"] = ((long)DelegationMcpRules.ToolTimeout.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -1406,7 +1408,7 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
         try
         {
             if (await FindResumeTranscriptAsync(settings) != null)
-                return (null, IsForkStart(settings) ? "這個延伸出來的對話還沒開始：先送一則訊息再試" : "工作資料夾換過了，先送一則訊息再試");
+                return (null, IsForkStart(settings) ? "這個對話剛延伸出來或剛換過帳戶，還沒開始：先送一則訊息再試" : "工作資料夾換過了，先送一則訊息再試");
             var started = await StartProcessAsync(settings, resumeTranscript: null);
             AgentProcess? toClose = null;
             bool cancelled;
@@ -2076,7 +2078,7 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
             // 重開時已卸下的舊程序：不再登記它的請求（新程序接續後會以新的 request id 重新要求）
             if (!ReferenceEquals(source, process))
                 return;
-            autoAllow = sessionAllowedRequests.Contains(ClaudeStreamRules.RequestKey(request.ToolName, request.Input));
+            autoAllow = !request.OneTimeOnly && sessionAllowedRequests.Contains(ClaudeStreamRules.RequestKey(request.ToolName, request.Input));
             if (!autoAllow)
                 pendingRequests[request.RequestId] = request;
         }
@@ -2092,8 +2094,8 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
         if (!string.IsNullOrWhiteSpace(request.Description) && (detail == null || !detail.Contains(request.Description, StringComparison.Ordinal)))
             detail = string.IsNullOrWhiteSpace(detail) ? request.Description : $"{request.Description}\n\n{detail}";
         Raise(new AgentApprovalEvent(request.RequestId, d.DisplayName, d.Kind, d.Title, detail, request.ToolUseId,
-            CanAllowForSession: true, IsPlan: false, d.FilePath, d.Diff,
-            ClaudeStreamRules.DescribeAllowForSession(request.ToolName, request.Suggestions)));
+            CanAllowForSession: !request.OneTimeOnly, IsPlan: false, d.FilePath, d.Diff,
+            request.OneTimeOnly ? null : ClaudeStreamRules.DescribeAllowForSession(request.ToolName, request.Suggestions), DefaultToNo: request.DefaultToNo));
     }
 
     /// <summary>
