@@ -5,7 +5,7 @@ using Myriagent.Schedules;
 namespace Myriagent.Hub;
 
 // 排程的回溯（排程頁的 S2，設計 docs/plans/2026-10-26-schedule-manager.md 第 3 節）：以前在終端機、IDE 或 Myriagent（這個功能之前）讓代理建立的排程，
-// 從各帳戶的 CLI 對話紀錄找出建立它的指令（TranscriptOriginScanner，增量、只讀、背景低優先的執行緒），連到那個工作階段：
+// 從各帳戶的 CLI 對話紀錄找出建立它的指令（TranscriptOriginScanner，增量、只讀、背景執行緒），連到那個工作階段：
 // 工作階段 id 對得上 Myriagent 的對話就連到對話，否則記成外部的工作階段，明細可以一鍵匯入成 Myriagent 對話（沿用匯入外部對話）。
 // 啟動 1 分鐘後第一次、之後每 30 分鐘一次（只讀新增的部分），「重新掃描」也會順便補一次。掃到的與讀到哪記在 schedules\scan-index.json。
 // 沒掛（AttachScheduleTranscripts；測試預設）時不掃：HubHarness 的系統預設帳戶是這台真的 ~/.claude
@@ -74,7 +74,6 @@ internal sealed partial class AgentHub
         })
         {
             IsBackground = true,
-            Priority = ThreadPriority.BelowNormal,
             Name = "排程回溯",
         };
         thread.Start();

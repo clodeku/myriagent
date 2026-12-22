@@ -30,7 +30,7 @@ internal sealed class TranscriptScanIndex
 /// <summary>
 /// 排程的回溯（S2）：增量掃各帳戶的 CLI 對話紀錄（Claude 的 projects、Codex 的 sessions、Antigravity 的 brain、Grok 的 sessions／conversations），
 /// 找出建立、修改、刪除排程的指令（TranscriptOriginRules）。只讀、FileShare.ReadWrite|Delete；先以位元組找關鍵字，有找到的區塊才逐行解析。
-/// 第一次要讀完全部（這台 2026-10-26 約 Claude 8 GB、Codex 1.1 GB），在背景低優先的執行緒；之後只讀新增的部分。檔案不見了就從索引拿掉
+/// 第一次要讀完全部（這台 2026-10-26 約 Claude 8 GB、Codex 1.1 GB），在背景執行緒；之後只讀新增的部分。檔案不見了就從索引拿掉
 /// </summary>
 internal static class TranscriptOriginScanner
 {

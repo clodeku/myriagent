@@ -60,7 +60,7 @@ internal sealed class BackgroundMarkdown : IDisposable
             pending[key] = new Job(key, conversationId, itemId, text, workingDirectory);
             if (thread is null)
             {
-                thread = new Thread(Loop) { IsBackground = true, Name = "背景 Markdown", Priority = ThreadPriority.BelowNormal };
+                thread = new Thread(Loop) { IsBackground = true, Name = "背景 Markdown" };
                 thread.Start();
             }
             Monitor.Pulse(gate);

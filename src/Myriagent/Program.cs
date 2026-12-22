@@ -66,6 +66,9 @@ internal static class Program
         }
 
         Log.Cleanup();
+        // 電腦被代理的工作占滿時畫面照樣排得到處理器；換版幫手、安裝這些模式不必
+        if (!ProcessPriority.TryRaiseSelf())
+            Log.Warn("提高 app 的處理器優先權失敗：電腦很忙的時候畫面會跟著慢");
         Log.Info($"啟動 Clode Myriagent {AppVersionInfo.Display}，資料夾 {AppPaths.Root}{(managedRelease == null ? "（開發版）" : $"，安裝 {managedRelease}")}");
         // 閃退保護：拿到單一實例之後才算一次啟動（叫醒既有實例的不算）
         if (managedRelease != null)

@@ -48,7 +48,7 @@ internal sealed record ReconcileFileResult(
 }
 
 /// <summary>
-/// 未載入的對話在執行緒集區（低優先）唯讀讀檔（WP4.3 計畫 D10、D12；步 12）：不寫任何檔、不經 <see cref="JsonFile.TryRead{T}"/>（它會把損毀的檔改名），
+/// 未載入的對話在執行緒集區唯讀讀檔（WP4.3 計畫 D10、D12；步 12）：不寫任何檔、不經 <see cref="JsonFile.TryRead{T}"/>（它會把損毀的檔改名），
 /// 不碰引擎或中樞的狀態（只有引數與檔案）。投影在引擎執行緒做（ver 由引擎配，D1、D7），這裡只交回項目
 /// </summary>
 internal static class ConversationReconciler
@@ -66,17 +66,91 @@ internal static class ConversationReconciler
     public static ReconcileFileResult Read(string directory, string? knownItemsSha256, long? metaNextOrd, OrdHint? hint)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
-        var thread = Thread.CurrentThread;
-        var priority = thread.Priority;
+        // 旁檔讀不到也算已刪除（fail-closed，ConversationStore.ReadServerDeletedFile）
+        if (ConversationStore.ReadServerDeletedFile(directory))
+            return ReconcileFileResult.Of(ReconcileFileStatus.ServerDeleted);
+
+        var path = Path.Combine(directory, ItemsFileName);
+        byte[]? bytes = null;
+        (List<AgentChatItem> Items, string Sha256)? fast = null;
         try
         {
-            thread.Priority = ThreadPriority.BelowNormal;
-            return ReadCore(directory, knownItemsSha256, metaNextOrd, hint);
+            if (File.Exists(path))
+            {
+                // 先串流算 SHA-256：和上次相同就不把整個檔讀進記憶體（每次啟動的重整多半是這種）；變了才讀
+                if (knownItemsSha256 is not null && HashShared(path) is var streamed && string.Equals(streamed, knownItemsSha256, StringComparison.Ordinal))
+                    return ReconcileFileResult.Of(ReconcileFileStatus.Unchanged, streamed);
+                // 形狀不是平常的樣子才整個檔讀進來、照原本的讀法（損毀的判斷也在那裡）
+                fast = ReadFast(path);
+                if (fast is null)
+                    bytes = ReadShared(path);
+            }
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OverflowException)
         {
-            thread.Priority = priority;
+            Log.Warn($"重整時讀不到 {path}（之後再試）：{ex.Message}");
+            return ReconcileFileResult.Of(ReconcileFileStatus.Unreadable);
         }
+
+        // 摘要以讀進來的內容為準（算完雜湊之後檔案可能又被換掉）
+        var sha = fast?.Sha256 ?? (bytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        if (sha is not null && string.Equals(sha, knownItemsSha256, StringComparison.Ordinal))
+            return ReconcileFileResult.Of(ReconcileFileStatus.Unchanged, sha);
+
+        List<AgentChatItem> items;
+        if (fast is { } read)
+        {
+            items = read.Items;
+        }
+        else if (bytes is null)
+        {
+            items = [];
+        }
+        else
+        {
+            try
+            {
+                using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true);
+                var parsed = JsonConvert.DeserializeObject<List<AgentChatItem>>(reader.ReadToEnd(), JsonFile.Settings);
+                if (parsed is null)
+                    return ReconcileFileResult.Of(ReconcileFileStatus.Corrupt, sha);
+                items = parsed.Where(i => i is not null).ToList();
+            }
+            catch (JsonException ex)
+            {
+                Log.Warn($"重整時 {path} 解析不了（唯讀、不改名；這次不送）：{ex.Message}");
+                return ReconcileFileResult.Of(ReconcileFileStatus.Corrupt, sha);
+            }
+        }
+
+        foreach (var item in items)
+            ItemLoadRules.FinalizeOnLoad(item);
+
+        var plan = OrdAssignRules.PlanLoad(items.ConvertAll(i => (i.Id, i.Ord)), metaNextOrd is >= 1 ? metaNextOrd : null,
+            ConversationStore.ReadOrdReservationFile(directory), hint);
+        var newOrds = new List<(string Id, long Ord)>();
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (items[i].Ord is >= 1)
+                continue;
+            items[i].Ord = plan.Ords[i];
+            if (items[i].Id is { } id)
+                newOrds.Add((id, plan.Ords[i]));
+        }
+
+        if (plan.Stripped)
+            Log.Warn($"重整時 {directory} 的項目沒有 Ord、meta 也沒有 NextOrd，但旁檔或發布紀錄有值（可能中間跑過舊版）：依旁檔與發布紀錄重配");
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (item.Id is { } id)
+                ids.Add(id);
+        }
+
+        // 沒有 items.json（被改名或遺失）、或有損毀備份：當成空清單照常發布，但不拿它推斷刪除
+        var trusted = sha is not null && !ConversationStore.ItemsCorruptBackupExists(directory);
+        return new ReconcileFileResult(ReconcileFileStatus.Ok, sha, items, ids, SecretAnswerScrubRules.ScrubHistory(items), newOrds, trusted);
     }
 
     /// <summary>
@@ -126,85 +200,19 @@ internal static class ConversationReconciler
         }
     }
 
-    private static ReconcileFileResult ReadCore(string directory, string? knownItemsSha256, long? metaNextOrd, OrdHint? hint)
+    /// <summary>
+    /// 快的讀法（<see cref="ItemsJsonReader"/>），同一趟算內容的 SHA-256；形狀不是 app 自己寫的樣子回 null。
+    /// 整個檔讀成位元組、轉成字串再交給 Newtonsoft 的做法，一次要配置檔案大小七倍左右的記憶體
+    /// </summary>
+    private static (List<AgentChatItem> Items, string Sha256)? ReadFast(string path)
     {
-        // 旁檔讀不到也算已刪除（fail-closed，ConversationStore.ReadServerDeletedFile）
-        if (ConversationStore.ReadServerDeletedFile(directory))
-            return ReconcileFileResult.Of(ReconcileFileStatus.ServerDeleted);
-
-        var path = Path.Combine(directory, ItemsFileName);
-        byte[]? bytes = null;
-        try
-        {
-            if (File.Exists(path))
-            {
-                // 先串流算 SHA-256：和上次相同就不把整個檔讀進記憶體（每次啟動的重整多半是這種）；變了才讀
-                if (knownItemsSha256 is not null && HashShared(path) is var streamed && string.Equals(streamed, knownItemsSha256, StringComparison.Ordinal))
-                    return ReconcileFileResult.Of(ReconcileFileStatus.Unchanged, streamed);
-                bytes = ReadShared(path);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OverflowException)
-        {
-            Log.Warn($"重整時讀不到 {path}（之後再試）：{ex.Message}");
-            return ReconcileFileResult.Of(ReconcileFileStatus.Unreadable);
-        }
-
-        // 摘要以讀進來的內容為準（算完雜湊之後檔案可能又被換掉）
-        var sha = bytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(bytes));
-        if (sha is not null && string.Equals(sha, knownItemsSha256, StringComparison.Ordinal))
-            return ReconcileFileResult.Of(ReconcileFileStatus.Unchanged, sha);
-
-        List<AgentChatItem> items;
-        if (bytes is null)
-        {
-            items = [];
-        }
-        else
-        {
-            try
-            {
-                using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true);
-                var parsed = JsonConvert.DeserializeObject<List<AgentChatItem>>(reader.ReadToEnd(), JsonFile.Settings);
-                if (parsed is null)
-                    return ReconcileFileResult.Of(ReconcileFileStatus.Corrupt, sha);
-                items = parsed.Where(i => i is not null).ToList();
-            }
-            catch (JsonException ex)
-            {
-                Log.Warn($"重整時 {path} 解析不了（唯讀、不改名；這次不送）：{ex.Message}");
-                return ReconcileFileResult.Of(ReconcileFileStatus.Corrupt, sha);
-            }
-        }
-
-        foreach (var item in items)
-            ItemLoadRules.FinalizeOnLoad(item);
-
-        var plan = OrdAssignRules.PlanLoad(items.ConvertAll(i => (i.Id, i.Ord)), metaNextOrd is >= 1 ? metaNextOrd : null,
-            ConversationStore.ReadOrdReservationFile(directory), hint);
-        var newOrds = new List<(string Id, long Ord)>();
-        for (var i = 0; i < items.Count; i++)
-        {
-            if (items[i].Ord is >= 1)
-                continue;
-            items[i].Ord = plan.Ords[i];
-            if (items[i].Id is { } id)
-                newOrds.Add((id, plan.Ords[i]));
-        }
-
-        if (plan.Stripped)
-            Log.Warn($"重整時 {directory} 的項目沒有 Ord、meta 也沒有 NextOrd，但旁檔或發布紀錄有值（可能中間跑過舊版）：依旁檔與發布紀錄重配");
-
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in items)
-        {
-            if (item.Id is { } id)
-                ids.Add(id);
-        }
-
-        // 沒有 items.json（被改名或遺失）、或有損毀備份：當成空清單照常發布，但不拿它推斷刪除
-        var trusted = bytes is not null && !ConversationStore.ItemsCorruptBackupExists(directory);
-        return new ReconcileFileResult(ReconcileFileStatus.Ok, sha, items, ids, SecretAnswerScrubRules.ScrubHistory(items), newOrds, trusted);
+        using var file = ItemsJsonTail.OpenRead(path, 1);
+        using var sha = SHA256.Create();
+        using var hashed = new CryptoStream(file, sha, CryptoStreamMode.Read);
+        if (ItemsJsonReader.TryRead(hashed) is not { } items)
+            return null;
+        // 讀到結尾時雜湊已經收尾（ItemsJsonReader 一定讀到 Read 回 0）
+        return (items.Where(i => i is not null).ToList(), Convert.ToHexStringLower(sha.Hash!));
     }
 
     /// <summary>

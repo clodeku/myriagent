@@ -144,7 +144,7 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         Hub.AttachHealth(new HealthScanner(new HealthMachine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))));
         // 排程頁：這台的 Windows 排程（工作排程器的 COM，只讀；快速操作才改），紀錄在 <資料根目錄>\schedules\
         Hub.AttachSchedules(new Myriagent.Schedules.TaskSchedulerReader(new[] { Path.Combine(AppPaths.Root, "conversations") }), Path.Combine(AppPaths.Root, "schedules"));
-        // 排程的回溯（S2）：各帳戶的 CLI 對話紀錄裡建立排程的指令（只讀、背景低優先）
+        // 排程的回溯（S2）：各帳戶的 CLI 對話紀錄裡建立排程的指令（只讀、背景執行緒）
         Hub.AttachScheduleTranscripts(Hub.DefaultTranscriptRoots);
         // 輸入區的語音訊息：錄音在這台以 faster-whisper 轉成逐字稿，連錄音檔交給代理（不呼叫 Windows 的語音輸入）
         Hub.AttachVoice(voiceTranscriber);
