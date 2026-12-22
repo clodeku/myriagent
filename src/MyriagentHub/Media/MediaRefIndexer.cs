@@ -634,26 +634,38 @@ internal sealed class MediaRefIndexer : BackgroundService
         return (items, items.Count == PageSize);
     }
 
-    /// <summary>這些對話現有的項目欄位 blob 引用：<c>{conv}:{itemId}</c> → SHA-256 的集合（唯讀；<c>blob_refs</c> 沒有 ref_id 的索引，一頁只掃一次）</summary>
+    /// <summary><see cref="ReadItemBlobRefs"/> 一個對話的查詢（測試看查詢計畫）</summary>
+    internal const string ItemBlobRefsSql = "SELECT sha256, ref_id FROM blob_refs WHERE ref_kind = $k AND ref_id >= $from AND ref_id < $to";
+
+    /// <summary>這些對話現有的項目欄位 blob 引用：<c>{conv}:{itemId}</c> → SHA-256 的集合（唯讀；一個對話一次 <c>ix_blob_refs_kind</c> 的範圍查詢，不掃整張表）</summary>
     private Dictionary<string, HashSet<string>> ReadItemBlobRefs(IReadOnlyList<string> conversationIds)
     {
         var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         if (conversationIds.Count == 0)
             return map;
-        var wanted = conversationIds.ToHashSet(StringComparer.Ordinal);
         using var connection = writer.OpenRead();
+        using var tx = connection.BeginTransaction(deferred: true);
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT sha256, ref_id FROM blob_refs WHERE ref_kind = $k";
+        cmd.Transaction = tx;
+        cmd.CommandText = ItemBlobRefsSql;
         cmd.Parameters.AddWithValue("$k", BlobRefKinds.Item);
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read())
+        var from = cmd.Parameters.AddWithValue("$from", string.Empty);
+        var to = cmd.Parameters.AddWithValue("$to", string.Empty);
+        foreach (var conversationId in conversationIds)
         {
-            var refId = reader.GetString(1);
-            if (MediaRefIndexRules.ConversationOfItemBlobRef(refId) is not { } conversation || !wanted.Contains(conversation))
-                continue;
-            if (!map.TryGetValue(refId, out var set))
-                map[refId] = set = new HashSet<string>(StringComparer.Ordinal);
-            set.Add(reader.GetString(0));
+            // ref_id 是 {conv}:{itemId}：「:」的下一個字元是「;」
+            from.Value = conversationId + ":";
+            to.Value = conversationId + ";";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var refId = reader.GetString(1);
+                if (MediaRefIndexRules.ConversationOfItemBlobRef(refId) != conversationId)
+                    continue;
+                if (!map.TryGetValue(refId, out var set))
+                    map[refId] = set = new HashSet<string>(StringComparer.Ordinal);
+                set.Add(reader.GetString(0));
+            }
         }
 
         return map;

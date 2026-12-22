@@ -471,8 +471,34 @@ internal static class SyncSchema
     /// <summary><see cref="SearchIndexes"/> 建的索引（測試比對用）</summary>
     internal static IReadOnlyList<string> SearchIndexNames { get; } = ["ix_items_search"];
 
+    /// <summary>
+    /// 拉取時不回 item 類事件的對話（已刪除、或政策不是 full）：<c>ConversationPullRules.VisibleSql</c> 的子查詢與 <see cref="PullIndexes"/> 逐字用同一段才用得到索引
+    /// </summary>
+    internal const string HiddenConversationFilter = "deleted_at IS NOT NULL OR sync_policy <> 'full'";
+
+    /// <summary>
+    /// 拉取用的索引（2026-12-22）：這幾欄排在 <c>meta_json</c>（一個對話約 50 KB）後面，沒有索引時每次拉取都要把整張 <c>conversations</c>
+    /// 連溢位頁走一遍——一次 23 MB，每有新事件每台電腦都來拉，伺服器平均每秒讀 30～40 MB。只收不回的那幾列、欄位都在索引裡，讀幾頁就好。
+    /// 同 <see cref="CommandIndexes"/>：只加索引、不升結構版本、IF NOT EXISTS（回滾安全）。第一次建要掃一次整張表，啟動時的對話目錄本來就會掃
+    /// </summary>
+    internal const string PullIndexes =
+        "CREATE INDEX IF NOT EXISTS ix_conv_hidden ON conversations(conversation_id, deleted_at, sync_policy, deleted_by) WHERE " + HiddenConversationFilter + ";";
+
+    /// <summary><see cref="PullIndexes"/> 建的索引（測試比對用）</summary>
+    internal static IReadOnlyList<string> PullIndexNames { get; } = ["ix_conv_hidden"];
+
+    /// <summary>
+    /// blob 引用依種類與引用者找的索引（2026-12-22）：主鍵的開頭是 <c>sha256</c>，以前媒體索引器每處理一批事件都把整張 <c>blob_refs</c> 掃一次、
+    /// 只為了找那幾個對話的引用（表隨圖片只增不減，實機一次 23 MB、每秒一次）；啟動時的上傳登記、每日維護的過期上傳也用它。
+    /// 欄位都在索引裡。同 <see cref="CommandIndexes"/>：只加索引、不升結構版本、IF NOT EXISTS（回滾安全）
+    /// </summary>
+    internal const string BlobRefIndexes = "CREATE INDEX IF NOT EXISTS ix_blob_refs_kind ON blob_refs(ref_kind, ref_id, sha256);";
+
+    /// <summary><see cref="BlobRefIndexes"/> 建的索引（測試比對用）</summary>
+    internal static IReadOnlyList<string> BlobRefIndexNames { get; } = ["ix_blob_refs_kind"];
+
     /// <summary>不升版本、<see cref="Migrate"/> 每次都補的索引（測試比對用）</summary>
-    internal static IReadOnlyList<string> UnversionedIndexNames { get; } = [.. CommandIndexNames, .. SearchIndexNames];
+    internal static IReadOnlyList<string> UnversionedIndexNames { get; } = [.. CommandIndexNames, .. SearchIndexNames, .. PullIndexNames, .. BlobRefIndexNames];
 
     /// <summary>建立或遷移結構（在寫入連線上、交易內）；回傳遷移前的版本（新建庫為 0）</summary>
     public static int Migrate(SqliteConnection connection)
@@ -508,6 +534,8 @@ internal static class SyncSchema
         {
             Execute(connection, tx, CommandIndexes);
             Execute(connection, tx, SearchIndexes);
+            Execute(connection, tx, PullIndexes);
+            Execute(connection, tx, BlobRefIndexes);
         }
         if (from < CurrentVersion)
             SetMeta(connection, tx, SchemaVersionKey, CurrentVersion.ToString(CultureInfo.InvariantCulture));

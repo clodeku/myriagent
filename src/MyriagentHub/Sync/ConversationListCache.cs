@@ -12,8 +12,8 @@ internal sealed record ConversationListEntry(ConversationListRow? Row, string? L
 /// <summary>
 /// 對話清單的增量讀取（瀏覽器閘道用；只在閘道迴圈、不加鎖）：讀過的列留著，之後只重讀有變更的對話，結果和整份重讀（<see cref="ConversationReader.List"/>）相同。
 /// <para>
-/// 2026-12-22 實機：每個對話的 <c>meta_json</c> 約 50 KB（模型與指令的清單），以前任何一個對話有變更就把整張清單重讀一遍——一次約 22 MB、
-/// 100 ms 的 CPU，忙的時候每秒好幾次，伺服器開了 45 小時讀了 1.5 TB，這段時間閘道的迴圈也做不了別的（回網頁的 open、推即時更新）
+/// 2026-12-22：每個對話的 <c>meta_json</c> 約 50 KB（模型與指令的清單），以前有瀏覽器連著時，任何一個對話有變更就把整張清單重讀一遍——一次約 22 MB、
+/// 100 ms 的 CPU，這段時間閘道的迴圈也做不了別的（回網頁的 open、推即時更新）
 /// </para>
 /// </summary>
 internal sealed class ConversationListCache(ConversationReader reader, int limit = ConversationViewRules.MaxListItems)

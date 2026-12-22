@@ -1,4 +1,5 @@
 using Myriagent.Sync;
+using MyriagentHub.Data;
 using MyriagentHub.Sync;
 using MyriagentHub.Tests.TestSupport;
 using Newtonsoft.Json.Linq;
@@ -270,6 +271,21 @@ public sealed class ConversationPolicyTests
         var pulled = log.Pull(Cls(SyncClasses.Item)).Events.Concat(log.Pull(Cls(SyncClasses.Meta)).Events).Select(e => e.Seq).Order().ToList();
         pulled.Should().Equal(expected);
         expected.Count.Should().BeLessThan(all.Count, "有被過濾的");
+    }
+
+    [Theory]
+    [InlineData("cls")]
+    [InlineData("stream")]
+    public async Task Pull的過濾只讀小索引_不掃整張對話表(string cursor)
+    {
+        // 2026-12-22 實機：過濾要的欄位排在 meta_json 後面，每次拉取都把整張表連溢位頁走一遍（23 MB），每有新事件每台電腦都來拉
+        await using var host = await HubTestHost.StartAsync();
+        var plan = Rows(host, "EXPLAIN QUERY PLAN SELECT seq FROM events WHERE " + cursor + " = 'x' AND seq > 5" + ConversationPullRules.VisibleSql + " ORDER BY seq LIMIT 101")
+            .Select(r => (string)r[3]!).ToList();
+
+        plan.Where(line => line.Contains("conversations", StringComparison.Ordinal)).Should().HaveCount(2)
+            .And.OnlyContain(line => line.Contains("COVERING INDEX ix_conv_hidden", StringComparison.Ordinal));
+        SyncSchema.HiddenConversationFilter.Should().EndWith("sync_policy <> '" + P.Full + "'");
     }
 
     [Theory]

@@ -100,6 +100,44 @@ public sealed class MediaRefIndexerTests
     }
 
     [Fact]
+    public async Task 找項目的blob引用只查那幾個對話_不掃整張表_其他對話的不動()
+    {
+        // 2026-12-22 實機：每處理一批事件都把整張 blob_refs（23 MB）掃一次
+        await using var host = await MediaHost.StartAsync();
+        var (device, _) = await host.DeviceAsync();
+        using var _d = device;
+        var first = await MediaSeed.ConversationAsync(host, device.Id);
+        var second = await MediaSeed.ConversationAsync(host, device.Id);
+        var shas = new List<string>();
+        foreach (var (conversation, index) in new[] { first, second }.Select((c, i) => (c, i)))
+        {
+            var content = Encoding.UTF8.GetBytes(MediaSeed.Attachments([MediaSeed.NewRef()]).ToString(Newtonsoft.Json.Formatting.None) + new string(' ', index));
+            var sha = await MediaSeed.StoreBlobAsync(host, content, BlobKinds.ItemBody);
+            shas.Add(sha);
+            await MediaSeed.ItemAsync(host, device.Id, conversation, "item1",
+                edit: item => item["attachments"] = new JObject { ["blob"] = sha, ["length"] = content.LongLength });
+        }
+        await MediaSeed.IndexedAsync(host);
+        MediaSeed.BlobRefs(host, BlobRefKinds.Item).Should().BeEquivalentTo(new[] { (shas[0], first + ":item1"), (shas[1], second + ":item1") });
+
+        await MediaSeed.ItemAsync(host, device.Id, first, "item1");
+        await MediaSeed.IndexedAsync(host);
+        MediaSeed.BlobRefs(host, BlobRefKinds.Item).Should().Equal((shas[1], second + ":item1"));
+
+        using var connection = host.Services.GetRequiredService<SyncWriter>().OpenRead();
+        foreach (var sql in new[] { MediaRefIndexer.ItemBlobRefsSql, "SELECT sha256, ref_id FROM blob_refs WHERE ref_kind = $k" })
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "EXPLAIN QUERY PLAN " + sql;
+            foreach (var name in new[] { "$k", "$from", "$to" }.Where(n => sql.Contains(n, StringComparison.Ordinal)))
+                cmd.Parameters.AddWithValue(name, "x");
+            using var reader = cmd.ExecuteReader();
+            reader.Read().Should().BeTrue();
+            reader.GetString(3).Should().StartWith("SEARCH").And.Contain("COVERING INDEX ix_blob_refs_kind");
+        }
+    }
+
+    [Fact]
     public async Task conv_itemRemoved刪那一筆的列_同對話其他項目的列還在()
     {
         await using var host = await MediaHost.StartAsync();
