@@ -842,7 +842,8 @@ internal sealed partial class AgentHub
             bool record = plan.ApplyNow || plan.AppUpdate;
             plan.InterruptedTools = record ? RunningTools(c) : new List<AgentInterruptedTool>();
             plan.PendingRequests = record ? PendingRequests(c) : new List<string>();
-            plan.HadBackground = c.Session?.HasLiveBackgroundWork ?? false;
+            // 只是 CLI 自己開的那一輪（沒有真的背景工作）不算：接續訊息會說「背景工作被停掉了」，代理就去找不存在的東西
+            plan.HadBackground = c.Session is { HasLiveBackgroundWork: true, BackgroundIsOwnTurnOnly: false };
             // 立即套用也會停掉背景工作（Claude 的 run_in_background 一啟動工具卡就是完成，看卡片看不到）：背景跑的部署、發布被打斷，同前景的一樣不自動接續
             plan.Risk = record ? FindRunningToolRisk(c) ?? (plan.HadBackground ? FindBackgroundToolRisk(c) : null) : null;
             // CLI 換版停下只在等背景工作的對話：這一輪早就結束了、不會接續，重開或更新結束後另外請代理確認背景工作（QueueBackgroundCheck）

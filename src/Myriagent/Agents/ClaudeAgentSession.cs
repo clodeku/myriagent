@@ -415,6 +415,16 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
 
     private bool HasBackgroundWorkLocked() => backgroundTaskIds.Count > 0 || cliOwnTurn || notificationTurnSince != 0;
 
+    /// <summary>算有背景工作只因為這一輪是 CLI 自己開的（清單是空的）：通知已經送到這一輪了，notificationTurnSince 還留著也不算</summary>
+    public bool BackgroundIsOwnTurnOnly
+    {
+        get
+        {
+            lock (gate)
+                return running && cliOwnTurn && backgroundTaskIds.Count == 0;
+        }
+    }
+
     /// <summary>存活的背景工作是由哪些工具開始的（background_tasks_changed 的清單對到 task_started 的 tool_use_id；對不到的不列）</summary>
     public IReadOnlyList<AgentBackgroundTool> LiveBackgroundTools
     {

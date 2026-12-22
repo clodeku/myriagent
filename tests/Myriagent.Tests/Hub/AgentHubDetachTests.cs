@@ -127,6 +127,75 @@ public sealed class AgentHubDetachTests
         rows.Single(r => r.Value<string>("conv") == free).Value<string>("blocksUpdate").Should().BeNull();
     }
 
+    /// <summary>背景指令跑完、CLI 自己開了一輪，那一輪停下來等使用者回答（會話照舊回報有背景工作，放不開）</summary>
+    private static (string Id, FakeSession Session) OwnTurnAsking(HubHarness h, bool ownTurnOnly)
+    {
+        var (id, s) = WaitingBackground(h, detachable: true);
+        if (ownTurnOnly)
+        {
+            s.LiveBackgroundTools = [];
+            h.Raise(s, new AgentBackgroundWorkEvent(0, []));
+        }
+        s.IsRunning = true;
+        s.BackgroundIsOwnTurnOnly = ownTurnOnly;
+        h.Raise(s, new AgentIdleTurnStartedEvent(AfterBackgroundTask: true));
+        s.DetachBlocked = true;
+        s.DetachBlockerText = "waitingUser";
+        h.Raise(s, new AgentApprovalEvent("r1", "執行指令", "bash", "git status", null, "t1", CanAllowForSession: true));
+        h.Raise(s, new AgentSafePointChangedEvent(false, WaitingForUser: true, HasLiveBackgroundWork: true));
+        return (id, s);
+    }
+
+    [Fact]
+    public async Task 代理自己開的一輪停下來等使用者_沒有背景工作_不擋更新_排空時照一般等回應的停下()
+    {
+        // 2026-12-23 實機：背景指令跑完、Claude 自己開了一輪之後問了問題，橫幅一直說「背景工作還在跑」，更新等到有人回答才開始
+        var (h, _) = await NewHarnessAsync();
+        using var _h = h;
+        var (id, s) = OwnTurnAsking(h, ownTurnOnly: true);
+
+        h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeFalse("沒有背景工作，和一般等你回應的一輪一樣");
+        h.OnUi(() => h.Hub.BackgroundWorkBlockers()).Should().BeNull();
+        h.OnUi(() => h.Hub.BackgroundWorkBlockerTitles()).Should().BeEmpty();
+
+        var preparation = await Prepare(h).WaitAsync(TimeSpan.FromSeconds(5));
+
+        preparation.Ready.Should().BeTrue();
+        s.Detaches.Should().Be(0, "回覆要寫回這個程序：不放開");
+        var request = s.Restarts.All.Should().ContainSingle().Subject;
+        request.Mode.Should().Be(AgentRestartMode.Immediate);
+        request.ContinuationText.Should().Contain("你正在等使用者回應").And.NotContain("背景工作", "沒有背景工作被停掉");
+        var entry = Resume(h).Conversations.Should().ContainSingle().Subject;
+        entry.Id.Should().Be(id);
+        entry.Mode.Should().Be(ResumeMode.Continue);
+        entry.BackgroundWorkStopped.Should().BeFalse();
+        entry.PendingRequests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task 代理自己開的一輪停下來等使用者_還有別的背景工作在跑_照舊擋著更新()
+    {
+        var (h, _) = await NewHarnessAsync();
+        using var _h = h;
+        var (id, _) = OwnTurnAsking(h, ownTurnOnly: false);
+
+        h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeTrue("重啟會停掉那個背景工作");
+        h.OnUi(() => h.Hub.BackgroundWorkBlockers())!.Should().ContainSingle().Which.Value<string>("conv").Should().Be(id);
+    }
+
+    [Fact]
+    public async Task 代理自己開的一輪還在做事而放不開_照舊等它做完()
+    {
+        var (h, _) = await NewHarnessAsync();
+        using var _h = h;
+        var (_, s) = WaitingBackground(h, detachable: false);
+        s.IsRunning = true;
+        s.BackgroundIsOwnTurnOnly = true;
+        h.Raise(s, new AgentIdleTurnStartedEvent(AfterBackgroundTask: true));
+
+        h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeTrue("沒有在等使用者：很快就會做完");
+    }
+
     [Fact]
     public async Task 放得開的等背景工作的對話_不擋更新_排空時放開程序_不等也不停_resume列出要接回的()
     {

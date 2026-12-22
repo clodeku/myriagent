@@ -522,6 +522,22 @@ public abstract class ClaudeSessionFakeCliTestsBase : IDisposable
                     Say 'checked'
                     Emit ('{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"checked","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"' + $sessionId + '"}')
                 }
+                { $_ -eq 'notifyask' -or $_ -eq 'notifyaskbg' } {
+                    # the CLI's own turn after a background task stops to ask the user; notifyaskbg: another background command still runs
+                    StartOwn $m
+                    Say 'ok'
+                    DoneFor $m.uuid
+                    Start-Sleep -Milliseconds 200
+                    if ($scenario -eq 'notifyaskbg') {
+                        Emit ('{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b7","tool_use_id":"tu_b7","task_type":"local_bash","description":"npm test"}],"session_id":"' + $sessionId + '"}')
+                    }
+                    Emit ('{"type":"system","subtype":"task_notification","task_id":"b6","status":"completed","summary":"done","session_id":"' + $sessionId + '"}')
+                    Init
+                    Say 'checking'
+                    Elicit 'e4' '{"subtype":"elicitation","mcp_server_name":"probe","message":"fill in","mode":"form","requested_schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}'
+                    Say 'checked'
+                    Emit ('{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"checked","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"' + $sessionId + '"}')
+                }
                 'notifystop' {
                     # the CLI's own turn after a background task runs until the host stops it
                     StartOwn $m
@@ -1620,6 +1636,31 @@ public sealed class ClaudeSessionFakeCliTests3 : ClaudeSessionFakeCliTestsBase
 
         log.Drain(300).OfType<AgentBackgroundWorkEvent>().Should().ContainSingle().Which.Count.Should().Be(0, "程序關掉，背景工作跟著沒了");
         session.HasLiveBackgroundWork.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// 2026-12-23 實機：背景指令跑完、Claude 自己開了一輪之後停下來問使用者，沒有背景工作了卻一直算有，app 更新等到有人回答才開始。
+    /// 會話要說得出「只是這一輪」；還有別的背景工作在跑的不是
+    /// </summary>
+    [Theory]
+    [InlineData("notifyask", true)]
+    [InlineData("notifyaskbg", false)]
+    public async Task CLI自己開的一輪停下來等使用者_分得出只是這一輪還是真的有背景工作(string scenario, bool ownTurnOnly)
+    {
+        using var session = new ClaudeAgentSession();
+        using var log = new EventLog(session);
+        await Turn(session, log, Settings(scenario));
+        session.BackgroundIsOwnTurnOnly.Should().BeFalse("這一輪是使用者送的、已經結束");
+
+        await log.UntilAsync(e => e is AgentQuestionEvent, seconds: 10);
+
+        session.IsRunning.Should().BeTrue();
+        session.HasLiveBackgroundWork.Should().BeTrue("通知那一輪到 result 為止照舊算背景工作");
+        session.BackgroundIsOwnTurnOnly.Should().Be(ownTurnOnly);
+
+        await session.AnswerQuestionAsync("e4", new Dictionary<string, IReadOnlyList<string>> { ["name"] = ["neo"] });
+        await log.UntilAsync(e => e is AgentTurnCompletedEvent, seconds: 10);
+        session.BackgroundIsOwnTurnOnly.Should().BeFalse("那一輪結束了");
     }
 
     [Fact]

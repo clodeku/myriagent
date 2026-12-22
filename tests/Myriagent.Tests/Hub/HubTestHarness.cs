@@ -405,6 +405,9 @@ internal sealed class FakeSession : IAgentSession
 
     public bool HasLiveBackgroundWork { get; set; }
 
+    /// <summary>測試指定：算有背景工作只因為這一輪是 CLI 自己開的（Claude 的通知那一輪）</summary>
+    public bool BackgroundIsOwnTurnOnly { get; set; }
+
     /// <summary>存活背景工作的工具（測試指定）</summary>
     public IReadOnlyList<AgentBackgroundTool> LiveBackgroundTools { get; set; } = Array.Empty<AgentBackgroundTool>();
 

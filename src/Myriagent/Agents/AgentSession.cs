@@ -364,6 +364,13 @@ internal interface IAgentSession : IDisposable
     bool HasLiveBackgroundWork { get; }
 
     /// <summary>
+    /// <see cref="HasLiveBackgroundWork"/> 是 true，但只因為正在跑的是 CLI 自己開的那一輪（Claude：背景工作完成的通知那一輪，到它的 result 為止都算），
+    /// 沒有真的背景工作：重開程序不會停掉什麼背景工作。這一輪停下來等使用者時，app 更新要照一般等你回應的一輪處理、不能當成背景工作一直等
+    /// （AgentHub.Detach.cs 的 BackgroundHoldsUpdate）
+    /// </summary>
+    bool BackgroundIsOwnTurnOnly => false;
+
+    /// <summary>
     /// 存活的背景工作是由哪些工具開始的（Claude：background_tasks_changed 的清單以 task_started 的 tool_use_id 對到工具卡；Codex 沒有，空清單）。
     /// 對不到工具的背景工作不列（有沒有背景工作看 HasLiveBackgroundWork）。中樞在立即套用、現在中斷時以它判斷被打斷的背景操作是不是高風險
     /// </summary>

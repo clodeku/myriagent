@@ -182,7 +182,7 @@ python -X utf8 tools/probes/bg_journal.py --dir <別的資料根目錄>\logs\bac
 
 各種問題該看哪些事件：
 
-- **換版為什麼一直沒開始**：看 `update.state` 的 `blocker` 怎麼變。`bgBlockers` 的 `why` 是 `carried`＝那個對話換帳戶前留下的程序還算有背景工作（`carry.start` 之後一直沒有 `carry.work`／結束）：先看那個程序底下還有沒有東西在跑；2026-12-19 查到一個是假的（接回之後沒有重新計時的「等 CLI 自己開一輪」，已修）。
+- **換版為什麼一直沒開始**：看 `update.state` 的 `blocker` 怎麼變。`bgBlockers` 的 `why` 是 `carried`＝那個對話換帳戶前留下的程序還算有背景工作（`carry.start` 之後一直沒有 `carry.work`／結束）：先看那個程序底下還有沒有東西在跑；2026-12-19 查到一個是假的（接回之後沒有重新計時的「等 CLI 自己開一輪」，已修）。`why` 是 `waitingUser` 而 `bgCount` 是空的＝代理自己開的一輪停下來等你回應、其實沒有背景工作（2026-12-23 之前的版本才會這樣擋著，回答那個對話就會繼續；之後的版本不擋）。
 - **排空卡在哪個對話**：看 `restart.wait`、`restart.snapshot`（`subject` 是在等的工具或卡片）。
 - **哪些背景工作被強迫中止**：
   - 看 `restart.expired`，以及之後同一個 `conv` 的 `restart.call`，它的 `bg` 就是被停掉的。

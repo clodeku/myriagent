@@ -65,8 +65,7 @@ internal sealed partial class AgentHub
     /// 2026-10-28 使用者要求桌面版換版一直等到背景工作都完成）。對話另開的背景程式（AgentHub.BackgroundPrograms）不算：它們和 CLI 脫鉤，app 重啟不影響
     /// </summary>
     internal bool BackgroundWorkRunning
-        => conversations.Values.Any(c => !c.IsReplica && c.Session is { HasLiveBackgroundWork: true } && LiveProcess(c) && IsLive(c)
-                                         && !KeepsProcessAcrossUpdate(c))
+        => conversations.Values.Any(BackgroundHoldsUpdate)
            // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：不跨 app 換版，重啟會停掉它們
            || conversations.Values.Any(c => !c.IsReplica && HasCarriedWork(c) && IsLive(c));
 

@@ -134,6 +134,16 @@ internal sealed partial class AgentHub
     }
 
     /// <summary>
+    /// 這個對話的會話回報的背景工作擋著 app 更新：程序放不開（<see cref="KeepsProcessAcrossUpdate"/>），重啟會停掉它們。
+    /// 例外是代理自己開的一輪停下來等你回應（核准、問卷、計畫）、其實沒有背景工作在跑的：和一般等你回應的一輪一樣不擋，排空時停下、
+    /// 新版請代理重新提出。2026-12-23 實機：背景指令跑完、Claude 自己開了一輪之後問了問題，更新就一直「等背景工作」等到有人回答——
+    /// 排空的政策表本來就會停下它，只有開始之前的這一關把那一輪算成了背景工作
+    /// </summary>
+    private bool BackgroundHoldsUpdate(ConversationState c)
+        => !c.IsReplica && c.Session is { HasLiveBackgroundWork: true } session && LiveProcess(c) && IsLive(c) && !KeepsProcessAcrossUpdate(c)
+           && !(session.BackgroundIsOwnTurnOnly && SituationOf(c) == CliRestartSituation.WaitingForUser);
+
+    /// <summary>
     /// 這個對話的背景工作為什麼擋著 app 更新（診斷用；條件同 <see cref="BackgroundWorkRunning"/>）：沒擋著的回 null。
     /// 2026-12-04：一台電腦的更新被「背景工作還在跑」擋了一整晚，那個對話之前三次都放得開——排空開始之前被擋住時哪裡都沒記原因
     /// </summary>
@@ -142,7 +152,7 @@ internal sealed partial class AgentHub
         // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：不跨 app 換版
         if (!c.IsReplica && IsLive(c) && HasCarriedWork(c))
             return "carried";
-        if (c.IsReplica || c.Session is not { HasLiveBackgroundWork: true } || !LiveProcess(c) || !IsLive(c) || KeepsProcessAcrossUpdate(c))
+        if (!BackgroundHoldsUpdate(c))
             return null;
         if (c.Restart.Plan is { CannotDetach: true })
             return "cannotDetach";
