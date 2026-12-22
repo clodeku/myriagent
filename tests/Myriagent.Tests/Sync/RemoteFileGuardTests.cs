@@ -410,9 +410,9 @@ public sealed class RemoteFileGuardTests : IDisposable
             var pending = guard.OpenAsync(file, RemoteFilePurpose.List, Scope([repo]), 1024, Ct);
             await clock.WaitForTimersAsync(1);
 
-            clock.Advance(TimeSpan.FromMilliseconds(1999));
+            clock.Advance(RemoteFileGuard.DefaultTimeout - TimeSpan.FromMilliseconds(1));
             clock.FiredCount.Should().Be(0);
-            pending.IsCompleted.Should().BeFalse("還沒到 2 秒");
+            pending.IsCompleted.Should().BeFalse("還沒到時限");
 
             clock.Advance(TimeSpan.FromMilliseconds(1));
             var result = await pending.WaitAsync(TimeSpan.FromSeconds(10));

@@ -46,7 +46,10 @@ internal static class ItemsJsonReader
     private static readonly Field[] Fields = BuildFields();
 
     /// <summary>形狀不是 app 自己寫的樣子：整份改用原本的讀法</summary>
-    private sealed class UnexpectedShapeException : Exception;
+    internal sealed class UnexpectedShapeException : Exception;
+
+    /// <summary>解析一段（完整的 JSON 陣列，元素是物件或 null）；<paramref name="origin"/>＝這一段的第一個位元組在內容裡的位置</summary>
+    internal delegate T BlockParser<out T>(ReadOnlySpan<byte> json, long origin);
 
     /// <summary>讀到的紀錄</summary>
     /// <param name="Items">項目，照檔案的順序</param>
@@ -78,7 +81,19 @@ internal static class ItemsJsonReader
 
     private static Result Read(Stream stream, bool capture, int blockBytes)
     {
-        var parts = new List<Task<Result>>();
+        var parts = ReadBlocks(stream, (json, origin) => Parse(json, origin, capture), blockBytes);
+        return parts.Count == 1 ? parts[0] : Join(parts, capture);
+    }
+
+    /// <summary>
+    /// 把整份內容切成幾段、同時解析，照檔案的順序回每一段的結果（媒體的索引 <c>MediaIndexReader</c> 也用它：只取幾個欄位，不建整份項目）。
+    /// 看不懂的丟例外（<see cref="UnexpectedShapeException"/>、JsonException…），呼叫端改用原本的讀法
+    /// </summary>
+    internal static List<T> ReadBlocks<T>(Stream stream, BlockParser<T> parse, int blockBytes = BlockBytes)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(parse);
+        var parts = new List<Task<T>>();
         using var slots = new SemaphoreSlim(Workers + 1);
         var pool = new BufferPool();
         // 多留 2 個位元組：段落前後補 [ 與 ]
@@ -108,11 +123,9 @@ internal static class ItemsJsonReader
                     if (!first)
                         buffer[0] = (byte)'[';
                     // 最後一段（小的檔只有這一段）在這條執行緒解析
-                    var last = Parse(buffer.AsSpan(start, filled - start), origin + start, capture);
-                    if (parts.Count == 0)
-                        return last;
+                    var last = parse(buffer.AsSpan(start, filled - start), origin + start);
                     Task.WaitAll(parts.ToArray());
-                    return Join([.. parts.Select(p => p.Result), last], capture);
+                    return [.. parts.Select(p => p.Result), last];
                 }
 
                 var at = buffer.AsSpan(0, filled).LastIndexOf(ItemEnd);
@@ -152,7 +165,7 @@ internal static class ItemsJsonReader
                 {
                     try
                     {
-                        return Parse(block.AsSpan(begin, length), position, capture);
+                        return parse(block.AsSpan(begin, length), position);
                     }
                     finally
                     {
@@ -214,7 +227,6 @@ internal static class ItemsJsonReader
         return new Result(items, snapshots, segments, longDiffLines);
     }
 
-    /// <summary>解析一段：完整的 JSON 陣列，元素是物件或 null。<paramref name="origin"/>＝這一段的第一個位元組在內容裡的位置</summary>
     private static Result Parse(ReadOnlySpan<byte> json, long origin, bool capture)
     {
         var items = new List<AgentChatItem>(json.Length / 4096 + 4);

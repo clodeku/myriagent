@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using System.Text;
+using System.Diagnostics;
 using Myriagent.Agents;
 using Myriagent.Core;
 using Myriagent.Hub;
@@ -15,7 +15,7 @@ internal sealed record ResolvedMedia(string Path, string FileName, int? Sequence
 /// <c>media_refs_local</c> 的列 → 本機的檔（WP4.7 計畫 D26、D45；<see cref="MediaServer"/> 與 <see cref="ThumbnailPublisher"/> 共用，任何執行緒）：
 /// <list type="number">
 /// <item>經 RunOnUiAsync 問中樞的快照（<see cref="QueryAsync"/>），對話不可見就到此為止。</item>
-/// <item>解析路徑（<see cref="Resolve"/>）：附件由 <c>attachment_id</c>；項目已載入時用中樞解析的，沒載入時唯讀讀 items.json（同一份檔重用索引）。</item>
+/// <item>解析路徑（<see cref="ResolveAsync"/>）：附件由 <c>attachment_id</c>；項目已載入時用中樞解析的，沒載入時唯讀讀 items.json（同一份檔重用索引）。</item>
 /// <item>Codex 產生的圖片（Q2-A，<see cref="SubstituteGeneratedAsync"/>）改用 <c>attachments\generated\</c> 的複本（第一次用時複製）。</item>
 /// <item>守門員的範圍（<see cref="BuildScopeAsync"/>）：原檔與縮圖只收這一個檔，檔案下載是工作資料夾與 attachments\；根目錄的正規化快取 1 分鐘。</item>
 /// </list>
@@ -25,26 +25,35 @@ internal sealed class LocalMediaResolver
 {
     private const string ItemsFileName = "items.json";
 
-    private const int ReadBufferBytes = 64 * 1024;
-
     /// <summary>未載入的對話 items.json 的索引最多留幾個對話（超過就丟最早建的那一個）</summary>
     private const int MaxIndexedConversations = 8;
 
+    /// <summary>讀索引花了這麼久就記一筆（正常幾百毫秒；電腦滿載時才會到，伺服器等首位元組最多 15 秒）</summary>
+    private static readonly TimeSpan SlowIndexRead = TimeSpan.FromSeconds(3);
+
     /// <summary>
-    /// 讀 items.json 的索引一次只有一個（合併前審查 R1：同一個對話的圖片同時進來 20 個轉送時，同一份檔只讀、只解析一次，其他的等同一個結果）。
-    /// 寫 <see cref="indexes"/> 與 <see cref="indexOrder"/> 都在這把鎖裡；讀快取不用鎖
+    /// 只護著索引的登記（<see cref="loading"/>、<see cref="indexOrder"/> 與寫 <see cref="indexes"/>），讀檔時不握著：讀快取不用鎖。
+    /// 同一份檔只讀一次（合併前審查 R1：同一個對話的圖片同時進來 20 個轉送時，其他的等同一個結果），不同的對話各讀各的——
+    /// 以前整個讀檔都在一把鎖裡，一個大對話在讀時，別的對話的圖也要排隊等它（2026-12-23）
     /// </summary>
-    private readonly object indexLoadGate = new();
+    private readonly object indexGate = new();
 
-    /// <summary>索引建立的先後（超過上限時丟最早的；只在 <see cref="indexLoadGate"/> 裡用）</summary>
+    /// <summary>正在讀的索引（對話的 items.json → 那一次）；等的人等同一個 Task，不佔執行緒</summary>
+    private readonly Dictionary<string, IndexLoad> loading = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>索引建立的先後（超過上限時丟最早的；只在 <see cref="indexGate"/> 裡用）</summary>
     private readonly Queue<string> indexOrder = new();
-
-    private static readonly JsonSerializer IndexSerializer = CreateIndexSerializer();
 
     private int indexReads;
 
     /// <summary>根目錄正規化的快取（GetDriveType、GetLongPathName）留多久</summary>
     private static readonly TimeSpan RootCacheLifetime = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// 正規化不了的（多半是電腦忙到逾時）只留一下子：根目錄算不出來時範圍裡少一個資料夾，裡面的檔一律當成不在範圍、回 403——
+    /// 以前一樣留 1 分鐘，忙一下子就整分鐘都破圖
+    /// </summary>
+    private static readonly TimeSpan FailedRootCacheLifetime = TimeSpan.FromSeconds(3);
 
     private const int MaxCachedRoots = 256;
 
@@ -58,6 +67,9 @@ internal sealed class LocalMediaResolver
         /// <summary>同一份檔（長度與修改時間都相同）</summary>
         public bool Matches(long length, long lastWriteTicks) => Length == length && LastWriteTicks == lastWriteTicks;
     }
+
+    /// <summary>讀一次索引（讀到的是哪一份檔）</summary>
+    private sealed record IndexLoad(long Length, long LastWriteTicks, Task<ItemsIndex> Result);
 
     /// <param name="scope">經 RunOnUiAsync 問中樞（對話不在回 null）</param>
     /// <param name="guard">守門員（開檔、正規化根目錄、Codex 產生圖片的原檔）</param>
@@ -78,7 +90,7 @@ internal sealed class LocalMediaResolver
     /// <summary>測試：讀過幾次 items.json（建索引的次數）</summary>
     internal int IndexReadsForTest => Volatile.Read(ref indexReads);
 
-    /// <summary>測試接縫：建索引之前呼叫（在鎖裡；測試拿來拉長同時進來的時間窗）</summary>
+    /// <summary>測試接縫：建索引之前在讀檔的執行緒呼叫（測試拿來拉長同時進來的時間窗）</summary>
     internal Action? IndexReadingForTest { get; set; }
 
     /// <summary>問中樞這個參照的對話快照</summary>
@@ -89,7 +101,7 @@ internal sealed class LocalMediaResolver
     }
 
     /// <summary>參照對到的檔（項目或附件已經不在、items.json 讀不了回 null）；只對看得到的快照呼叫</summary>
-    public ResolvedMedia? Resolve(MediaScopeSnapshot snapshot, LocalMediaRefRow row)
+    public async Task<ResolvedMedia?> ResolveAsync(MediaScopeSnapshot snapshot, LocalMediaRefRow row, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(row);
@@ -103,7 +115,7 @@ internal sealed class LocalMediaResolver
                 return new ResolvedMedia(resolved.Path, resolved.FileName, null);
             return new ResolvedMedia(KeptOr(snapshot.KeptPath, resolved.Path), resolved.FileName, snapshot.MediaSequence);
         }
-        return ResolveFromFile(snapshot.ConversationDirectory, row);
+        return await ResolveFromFileAsync(snapshot.ConversationDirectory, row, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -150,7 +162,7 @@ internal sealed class LocalMediaResolver
         return new RemoteFileScope(snapshot.ConversationId, listRoots, new HashSet<string>([path], StringComparer.OrdinalIgnoreCase), folders);
     }
 
-    /// <summary>根目錄正規化（同一個值 1 分鐘內重用：每個轉送都要算七八個根，GetDriveType 不必每次問）</summary>
+    /// <summary>根目錄正規化（同一個值 1 分鐘內重用、算不出來的 3 秒：每個轉送都要算七八個根，GetDriveType 不必每次問）</summary>
     private async Task<string?> NormalizeAsync(string path, CancellationToken ct)
     {
         var now = Environment.TickCount64;
@@ -159,12 +171,12 @@ internal sealed class LocalMediaResolver
         var normalized = await Guard.NormalizeRootAsync(path, ct).ConfigureAwait(false);
         if (roots.Count >= MaxCachedRoots)
             roots.Clear();
-        roots[path] = (normalized, now + (long)RootCacheLifetime.TotalMilliseconds);
+        roots[path] = (normalized, Environment.TickCount64 + (long)(normalized is null ? FailedRootCacheLifetime : RootCacheLifetime).TotalMilliseconds);
         return normalized;
     }
 
     /// <summary>項目沒載入（中樞不在 UI 執行緒讀檔）：唯讀讀 items.json 找參照對到的檔；同一份檔（長度與修改時間相同）重用索引</summary>
-    private ResolvedMedia? ResolveFromFile(string conversationDirectory, LocalMediaRefRow row)
+    private async Task<ResolvedMedia?> ResolveFromFileAsync(string conversationDirectory, LocalMediaRefRow row, CancellationToken ct)
     {
         var path = Path.Combine(conversationDirectory, ItemsFileName);
         try
@@ -172,8 +184,7 @@ internal sealed class LocalMediaResolver
             // 很大的紀錄另有尾段檔（ItemsJsonTail）：鍵把它算進去、內容讀接起來的
             if (ItemsJsonTail.Stamp(path) is not var (length, ticks))
                 return null;
-            if (!indexes.TryGetValue(path, out var index) || !index.Matches(length, ticks))
-                index = LoadIndex(path, length, ticks);
+            var index = await GetIndexAsync(path, length, ticks).WaitAsync(ct).ConfigureAwait(false);
 
             var item = index.Items.GetValueOrDefault(row.ItemId);
             if (MediaServerRules.Resolve(item, row.AttachmentId, row.MediaPath) is not { } resolved)
@@ -193,70 +204,63 @@ internal sealed class LocalMediaResolver
     /// <summary>這台替代理媒體留的副本還在就給副本（原檔被刪或被覆寫也看得到當時那一張，<see cref="MediaKeepRules"/>），否則照原路徑</summary>
     private static string KeptOr(string? keptPath, string original) => keptPath is not null && File.Exists(keptPath) ? keptPath : original;
 
+    /// <summary>這份檔的索引：快取有就直接給，正在讀就等同一個結果，都沒有就開始讀（單一飛行）</summary>
+    private Task<ItemsIndex> GetIndexAsync(string path, long length, long lastWriteTicks)
+    {
+        if (indexes.TryGetValue(path, out var ready) && ready.Matches(length, lastWriteTicks))
+            return Task.FromResult(ready);
+        lock (indexGate)
+        {
+            if (indexes.TryGetValue(path, out var cached) && cached.Matches(length, lastWriteTicks))
+                return Task.FromResult(cached);
+            if (loading.TryGetValue(path, out var current) && current.Length == length && current.LastWriteTicks == lastWriteTicks)
+                return current.Result;
+            // 專用的執行緒：大的紀錄要讀幾百 MB，不佔執行緒集區的
+            var load = new IndexLoad(length, lastWriteTicks, Task.Factory.StartNew(() => LoadIndex(path, length, lastWriteTicks),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+            // 等的人都取消了（瀏覽器離開）而讀檔又失敗：沒有人看結果，例外在這裡看掉
+            _ = load.Result.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            loading[path] = load;
+            return load.Result;
+        }
+    }
+
     /// <summary>
-    /// 建索引（單一飛行）：在鎖裡再查一次快取，同一份檔已經有了就直接用；否則讀檔、寫回快取。新的對話超過上限時丟最早建的那一個（不整個清掉，
-    /// 換對話瀏覽時其他的不必重讀）
+    /// 讀檔、寫回快取（讀檔的執行緒）。新的對話超過上限時丟最早建的那一個（不整個清掉，換對話瀏覽時其他的不必重讀）
     /// </summary>
     private ItemsIndex LoadIndex(string path, long length, long lastWriteTicks)
     {
-        lock (indexLoadGate)
+        ItemsIndex? index = null;
+        try
         {
-            if (indexes.TryGetValue(path, out var cached) && cached.Matches(length, lastWriteTicks))
-                return cached;
             IndexReadingForTest?.Invoke();
             Interlocked.Increment(ref indexReads);
-            var index = ReadIndex(path, length, lastWriteTicks);
-            if (!indexes.ContainsKey(path))
-            {
-                while (indexes.Count >= MaxIndexedConversations && indexOrder.TryDequeue(out var oldest))
-                    indexes.TryRemove(oldest, out _);
-                indexOrder.Enqueue(path);
-            }
-
-            indexes[path] = index;
+            var started = Stopwatch.GetTimestamp();
+            index = new ItemsIndex(length, lastWriteTicks, MediaIndexReader.Read(path));
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            if (elapsed >= SlowIndexRead)
+                Log.Info($"替遠端讀對話的媒體索引花了 {elapsed.TotalSeconds:0.0} 秒（{path}）");
             return index;
         }
-    }
-
-    /// <summary>
-    /// 只留每個項目的 id、附件、媒體路徑與留下的副本：以串流反序列化成 <see cref="IndexEntry"/>（不產生整份檔的字串、不建文字與工具輸出的物件，
-    /// 其他欄位略過；合併前審查 R1）
-    /// </summary>
-    private static ItemsIndex ReadIndex(string path, long length, long lastWriteTicks)
-    {
-        List<IndexEntry>? entries;
-        using (var stream = ItemsJsonTail.OpenRead(path, ReadBufferBytes))
-        using (var reader = new StreamReader(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true))
-        using (var json = new JsonTextReader(reader))
-            entries = IndexSerializer.Deserialize<List<IndexEntry>>(json);
-        var map = new Dictionary<string, AgentChatItem>(StringComparer.Ordinal);
-        foreach (var entry in entries ?? [])
+        finally
         {
-            if (entry?.Id is not { } id)
-                continue;
-            map[id] = new AgentChatItem { Id = id, Attachments = entry.Attachments ?? [], MediaPaths = entry.MediaPaths ?? [], KeptMedia = entry.KeptMedia };
+            lock (indexGate)
+            {
+                // 讀的期間檔案又變了、有人開始讀新的那一份：登記的是別人，不要拿掉
+                if (loading.TryGetValue(path, out var current) && current.Length == length && current.LastWriteTicks == lastWriteTicks)
+                    loading.Remove(path);
+                if (index is not null)
+                {
+                    if (!indexes.ContainsKey(path))
+                    {
+                        while (indexes.Count >= MaxIndexedConversations && indexOrder.TryDequeue(out var oldest))
+                            indexes.TryRemove(oldest, out _);
+                        indexOrder.Enqueue(path);
+                    }
+                    indexes[path] = index;
+                }
+            }
         }
-
-        return new ItemsIndex(length, lastWriteTicks, map);
-    }
-
-    /// <summary>存檔的設定（同 items.json 的 <see cref="JsonFile.Settings"/>）；和 JsonConvert.DeserializeObject 一樣檢查陣列之後沒有多餘的內容</summary>
-    private static JsonSerializer CreateIndexSerializer()
-    {
-        var serializer = JsonSerializer.Create(JsonFile.Settings);
-        serializer.CheckAdditionalContent = true;
-        return serializer;
-    }
-
-    /// <summary>items.json 一個項目裡索引要的欄位（名稱同 <see cref="AgentChatItem"/>）</summary>
-    private sealed class IndexEntry
-    {
-        public string? Id { get; set; }
-
-        public List<AgentAttachment>? Attachments { get; set; }
-
-        public List<string>? MediaPaths { get; set; }
-
-        public Dictionary<string, string>? KeptMedia { get; set; }
     }
 }

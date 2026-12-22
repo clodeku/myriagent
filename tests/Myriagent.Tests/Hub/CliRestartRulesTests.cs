@@ -383,6 +383,17 @@ public class CliRestartRulesTests
         => CliRestartRules.FindRisk("MCP：db", "mcp", "query", "{ \"sql\": \"DROP TABLE orders\" }")!.RuleId.Should().Be("sql-drop");
 
     [Fact]
+    public void 高風險_比對逾時_預設規則當成符合_自訂樣式略過()
+    {
+        // 時限極短、又會大量回溯的樣式：兩次都逾時
+        var slow = new System.Text.RegularExpressions.Regex("(a+)+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(1));
+        var text = new string('a', 40) + "!";
+        CliRestartRules.SafeIsMatch(slow, text, whenTimedOut: true).Should().BeTrue("漏擋會重做不可重複的操作");
+        CliRestartRules.SafeIsMatch(slow, text, whenTimedOut: false).Should().BeFalse();
+        CliRestartRules.SafeIsMatch(slow, "b", whenTimedOut: true).Should().BeFalse("沒有逾時就照比對的結果");
+    }
+
+    [Fact]
     public void 高風險_設定可停用預設規則與加自訂樣式_寫錯的樣式略過()
     {
         CliRestartRules.FindRisk("執行指令", "bash", "kubectl get pods", null, disabledRules: new[] { "KUBECTL" }).Should().BeNull("停用的 id 不分大小寫");

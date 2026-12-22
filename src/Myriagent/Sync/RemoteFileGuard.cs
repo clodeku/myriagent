@@ -48,13 +48,16 @@ internal sealed class GuardedFile(FileStream stream, string finalPath, long leng
 /// <item>開檔（唯讀、共用讀寫刪）之後以 GetFinalPathNameByHandle 取真實路徑重跑第 1、4、5 步（防開檔前一刻被換成 junction），
 /// 有多個硬連結時每個名字都要能給（<see cref="RemoteFileGuardRules.AreLinkNamesAllowed"/>），另外拒絕超過上限的檔；不通過就關掉串流。</item>
 /// </list>
-/// 每個碰檔案系統的階段都在背景執行緒、各自有逾時（<c>timeout</c>，預設 2 秒；網路磁碟機與 SMB 會卡住）；逾時之後才完成的開檔會被關掉。
+/// 每個碰檔案系統的階段都在背景執行緒、各自有逾時（<c>timeout</c>，預設 5 秒；網路磁碟機與 SMB 會卡住）；逾時之後才完成的開檔會被關掉。
 /// 不碰中樞、SignalR 與 SQLite，可以從任何執行緒呼叫
 /// </summary>
 internal sealed class RemoteFileGuard
 {
-    /// <summary>每個檔案系統階段的逾時（設計 8.7 第 2 步的 2 秒）</summary>
-    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(2);
+    /// <summary>
+    /// 每個檔案系統階段的逾時。設計 8.7 第 2 步原本是 2 秒；2026-12-23 改成 5 秒：電腦滿載時本機的檔光是排到執行緒就會超過 2 秒，
+    /// 好好的圖被當成逾時拒絕，而會真的卡住的網路磁碟在判斷磁碟種類那一步就擋掉了
+    /// </summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly long MaxFileTime = DateTime.MaxValue.ToFileTimeUtc();
 
@@ -95,7 +98,7 @@ internal sealed class RemoteFileGuard
         this.time = time;
     }
 
-    /// <summary>正式用的守門員：真的 GetDriveType、2 秒逾時、系統時鐘</summary>
+    /// <summary>正式用的守門員：真的 GetDriveType、預設的逾時、系統時鐘</summary>
     public static RemoteFileGuard CreateDefault() => new(QueryDriveKind, DefaultTimeout, TimeProvider.System);
 
     /// <summary>開始過的檔案系統階段數（含查磁碟種類；測試確認字串層擋下的路徑完全沒碰檔案系統）</summary>

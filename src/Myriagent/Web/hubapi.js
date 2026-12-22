@@ -1,4 +1,4 @@
-// 瀏覽器版的擁有者 HTTP 操作（WP3.5 步驟 10；web-protocol 第六節第 12 點）：撤銷電腦、移除已撤銷的電腦（設計 14.22）、從目錄刪除帳戶、上傳附件（E4，WP4.6 步 11）。只在 isHub 時呼叫（桌面不會走到這裡）。
+// 瀏覽器版的擁有者 HTTP 操作（WP3.5 步驟 10；web-protocol 第六節第 12 點）：撤銷電腦、移除已撤銷的電腦（設計 14.22）、從目錄刪除帳戶、上傳附件（E4，WP4.6 步 11）。只在 isHub 時呼叫（桌面不會走到這裡；例外是 askMediaStatus：桌面看其他電腦的圖片也問得到）。
 // - 一律同源 POST、帶 X-Myriagent-Csrf: 1 與 Content-Type: application/json（伺服器的 OriginGuard；撤銷的原因不是 JSON 會被當成沒有原因）。
 // - 要近期驗證：403 step_up_required → 密碼對話框 → POST /api/v1/auth/stepup → 原請求重送一次；重送後還是 step_up_required 就回錯誤，不迴圈。
 // - 任何一個請求 401（登入失效）→ location.replace('/')。
@@ -174,6 +174,25 @@ export async function fetchMediaBlob(url, { signal, onProgress, maxBytes } = {})
     if (onProgress) onProgress(loaded, total);
   }
   return { blob: new Blob(chunks, type ? { type } : undefined), type };
+}
+
+/**
+ * 媒體載入失敗時問伺服器一次為什麼（mediaretry.js；img 的 error 事件看不到狀態碼）：只要第一個位元組。
+ * 回 { status, error }：error 是錯誤回應的代碼（沒有就是 null），連不上時 status 是 0；不丟錯
+ */
+export async function askMediaStatus(url) {
+  try {
+    const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'same-origin', cache: 'no-store' });
+    let error = null;
+    if (res.status >= 400) {
+      try { error = (await res.json()).error; } catch { /* 沒有本文 */ }
+    } else if (res.body) {
+      res.body.cancel().catch(() => {});
+    }
+    return { status: res.status, error };
+  } catch {
+    return { status: 0, error: null };
+  }
 }
 
 /**

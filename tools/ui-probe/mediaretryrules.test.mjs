@@ -102,3 +102,25 @@ test('回報：第一次失敗與重試後仍失敗是兩則（訊息不同，�
   // 沒給說明時和以前一樣
   assert.deepEqual(E.fromMedia('img', 'https://a/t/1', page), { kind: 'media', message: 'img 載入失敗', source: 'https://a/t/1', detail: null });
 });
+
+test('原圖一直載入不到：只有經伺服器轉送的原圖有縮圖可以先顯示', () => {
+  assert.equal(MR.thumbFallbackUrl('https://agent.example.com/m/AbC_1-2'), 'https://agent.example.com/t/AbC_1-2?s=320');
+  assert.equal(MR.thumbFallbackUrl('https://myriagent.local/m/k1'), 'https://myriagent.local/t/k1?s=320', '桌面看其他電腦的對話也是');
+  for (const url of ['https://myriagent.local/media?path=C%3A%5Ca.png', 'https://a.example/t/k1?s=320', 'https://a.example/m/', 'https://a.example/m/a/b', 'data:image/png;base64,AA', '', null])
+    assert.equal(MR.thumbFallbackUrl(url), null, String(url));
+});
+
+test('伺服器的回答寫成一句話', () => {
+  assert.equal(MR.describeReply(504, 'timeout'), '再問一次：伺服器回 504 timeout');
+  assert.equal(MR.describeReply(503, null), '再問一次：伺服器回 503');
+  assert.equal(MR.describeReply(502, '<b>'), '再問一次：伺服器回 502', '不是代碼的不寫');
+  assert.equal(MR.describeReply(206, null), '再問一次：伺服器給得出來（206）');
+  assert.equal(MR.describeReply(0, null), '再問一次：連不上');
+});
+
+test('沒有訊號也再試一次的時間比訊號之間的間隔長（不會被間隔擋掉）', () => {
+  assert.ok(MR.LATE_RETRY_MS > MR.EXTRA_MIN_GAP_MS);
+  const state = MR.newRetryState();
+  const { now } = failRepeatedly(state, 0, 10);
+  assert.equal(MR.onSignal(state, now + MR.LATE_RETRY_MS), true);
+});

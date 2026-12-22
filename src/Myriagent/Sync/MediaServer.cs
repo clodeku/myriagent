@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -22,7 +23,7 @@ internal sealed record MediaJob(int Generation, MediaRequest Request, LocalMedia
 /// <summary>
 /// 桌面回覆媒體轉送（WP4.7 計畫 D26、D28、D36）：伺服器以 <c>MediaRequest</c> 要位元組，這裡以 <c>PUT /api/v1/device/relay/{relayId}</c>（E7）回。
 /// <list type="number">
-/// <item>引擎執行緒（<see cref="HandleAsync"/>）：同時超過 20 個的回 503（不佔名額），其他佔一個名額，之後全部在背景（不卡引擎執行緒）。</item>
+/// <item>引擎執行緒（<see cref="HandleAsync"/>）：依到達的順序登記名額（同時 20 個，滿了排隊、最多等 <see cref="MediaServerRules.SlotWait"/>，排不到回 503），之後全部在背景（不卡引擎執行緒）。</item>
 /// <item>背景：參照不明或用途不符 404 → 經 RunOnUiAsync 取中樞的快照，對話不可見 404 → 解析路徑（<see cref="LocalMediaResolver"/>：附件由 <c>attachment_id</c>；
 /// 項目沒載入時唯讀讀 items.json）→ 遠端政策（Q1-A）→ Codex 產生的圖片換成複本（Q2-A）→ <see cref="RemoteFileGuard.OpenAsync"/>
 /// → 依用途回原檔的一段、縮圖（自己的 <see cref="ThumbnailService"/>，320 px PNG）
@@ -40,10 +41,12 @@ internal sealed class MediaServer : IDisposable
     private readonly Func<string, int, CancellationToken, Task<byte[]?>> thumbnail;
     private readonly ConcurrentDictionary<long, Relay> relays = new();
     private readonly SemaphoreSlim fileGate = new(1, 1);
+
+    /// <summary>同時做幾個轉送的名額（滿了依到達的順序排隊）</summary>
+    private readonly SemaphoreSlim slots = new(MediaRelayRules.MaxConcurrentPerDevice, MediaRelayRules.MaxConcurrentPerDevice);
     private readonly object thumbnailGate = new();
     private ThumbnailService? thumbnails;
     private long nextRelay;
-    private int active;
     private int disposed;
 
     private sealed record Relay(int Generation, CancellationTokenSource Cancel);
@@ -67,7 +70,10 @@ internal sealed class MediaServer : IDisposable
     }
 
     /// <summary>佔著名額的轉送數（不含回 503 的）</summary>
-    public int Active => Volatile.Read(ref active);
+    public int Active => MediaRelayRules.MaxConcurrentPerDevice - slots.CurrentCount;
+
+    /// <summary>名額滿了最多排隊多久（測試調短）</summary>
+    internal TimeSpan SlotWait { get; set; } = MediaServerRules.SlotWait;
 
     /// <summary>測試：參照的解析（Codex 產生圖片的複製次數）</summary>
     internal LocalMediaResolver Resolver => resolver;
@@ -83,7 +89,7 @@ internal sealed class MediaServer : IDisposable
     }
 
     /// <summary>
-    /// 引擎執行緒呼叫：轉送 id 不合格的直接丟掉（放不進網址）；名額滿了回 503。回傳的工作在背景跑完（引擎拿來算進行中的工作），一律不丟例外
+    /// 引擎執行緒呼叫：轉送 id 不合格的直接丟掉（放不進網址）；名額滿了排隊（<see cref="MediaServerRules.SlotWait"/>），排不到回 503。回傳的工作在背景跑完（引擎拿來算進行中的工作），一律不丟例外
     /// </summary>
     public Task HandleAsync(MediaJob job, CancellationToken connection)
     {
@@ -96,14 +102,13 @@ internal sealed class MediaServer : IDisposable
             return Task.CompletedTask;
         }
 
-        var counted = Interlocked.Increment(ref active) <= MediaRelayRules.MaxConcurrentPerDevice;
-        if (!counted)
-            Interlocked.Decrement(ref active);
         var id = Interlocked.Increment(ref nextRelay);
         var cancel = CancellationTokenSource.CreateLinkedTokenSource(connection);
         cancel.CancelAfter(MediaServerRules.RelayTimeout);
         relays[id] = new Relay(job.Generation, cancel);
-        return Task.Run(() => ProcessAsync(job, counted, id, cancel));
+        // 名額依到達的順序給：在引擎的執行緒登記，不等
+        var slot = slots.WaitAsync(SlotWait, cancel.Token);
+        return Task.Run(() => ProcessAsync(job, slot, id, cancel));
     }
 
     /// <summary>這條連線丟掉了：取消它上面還在跑的轉送（任何執行緒）</summary>
@@ -148,15 +153,23 @@ internal sealed class MediaServer : IDisposable
         http.Dispose();
     }
 
-    private async Task ProcessAsync(MediaJob job, bool counted, long id, CancellationTokenSource cancel)
+    private async Task ProcessAsync(MediaJob job, Task<bool> slot, long id, CancellationTokenSource cancel)
     {
         var ct = cancel.Token;
         GuardedFile? file = null;
+        var counted = false;
         // 替別台送檔案（電腦狀態面板的檔案傳輸）：送的期間與之後一小段時間不自動換版重啟（FileTransferActivity）
         using var transfer = job.Request.Purpose == MediaPurposes.File ? FileTransferActivity.Begin() : null;
         try
         {
+            counted = await slot.ConfigureAwait(false);
+            if (!counted)
+                Log.Warn($"媒體轉送 {job.Request.RelayId}：{MediaRelayRules.MaxConcurrentPerDevice} 個名額都還沒做完，排了 {SlotWait.TotalSeconds:0} 秒沒有輪到（回忙碌）");
+            var started = Stopwatch.GetTimestamp();
             var reply = counted ? await PrepareAsync(job, opened => file = opened, ct).ConfigureAwait(false) : new Reply(503);
+            var prepared = Stopwatch.GetElapsedTime(started);
+            if (prepared >= MediaServerRules.SlowPrepare)
+                Log.Warn($"媒體轉送 {job.Request.RelayId}（{job.Request.Purpose}、對話 {job.Row?.ConversationId}）準備了 {prepared.TotalSeconds:0.0} 秒：伺服器最多等 15 秒，超過的瀏覽器會看到載入失敗");
             await SendAsync(job.Request.RelayId, reply, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -182,7 +195,7 @@ internal sealed class MediaServer : IDisposable
             relays.TryRemove(id, out _);
             cancel.Dispose();
             if (counted)
-                Interlocked.Decrement(ref active);
+                slots.Release();
         }
     }
 
@@ -204,7 +217,7 @@ internal sealed class MediaServer : IDisposable
             return Rejected(MediaServerRules.Decide(known: true, visible: false, job.Policy, request.Purpose)!.Value);
         }
 
-        if (resolver.Resolve(snapshot, row) is not { } target)
+        if (await resolver.ResolveAsync(snapshot, row, ct).ConfigureAwait(false) is not { } target)
         {
             Refused(request, row, "對不到檔（項目已不在、或項目裡沒有這個媒體）");
             return Rejected(new MediaVerdict(404, MediaErrorCodes.NotFound));

@@ -435,7 +435,7 @@ internal static class CliRestartRules
 
     /// <summary>
     /// 被打斷的工具是不是不可重複的高風險操作（設計 7.7）：預設規則（可用 disabledRules 的 id 停用）＋使用者加的樣式
-    /// （不分大小寫的 .NET 正規式，比對工具名稱、一行摘要與輸入；寫錯或比對逾時的樣式略過）。不符合回 null
+    /// （不分大小寫的 .NET 正規式，比對工具名稱、一行摘要與輸入；寫錯或比對逾時的樣式略過，預設規則逾時當成符合）。不符合回 null
     /// </summary>
     /// <param name="toolName">顯示名稱（執行指令、MCP：server…）</param>
     /// <param name="toolKind">工具種類（bash、mcp、edit…）</param>
@@ -453,13 +453,13 @@ internal static class CliRestartRules
         {
             foreach (var (id, description, pattern) in CommandRules)
             {
-                if (!disabled.Contains(id) && SafeIsMatch(pattern, text))
+                if (!disabled.Contains(id) && SafeIsMatch(pattern, text, whenTimedOut: true))
                     return new CliRiskMatch(id, description, operation);
             }
         }
 
         if (string.Equals(kind, "mcp", StringComparison.OrdinalIgnoreCase) && !disabled.Contains(McpRuleId)
-            && !SafeIsMatch(ReadOnlyToolName, (title ?? string.Empty).Trim()))
+            && !SafeIsMatch(ReadOnlyToolName, (title ?? string.Empty).Trim(), whenTimedOut: false))
             return new CliRiskMatch(McpRuleId, "無法判斷副作用的 MCP 工具", operation);
 
         foreach (var custom in extraPatterns ?? Array.Empty<string>())
@@ -476,7 +476,7 @@ internal static class CliRestartRules
                 Log.Warn($"高風險操作的自訂樣式寫錯了，已略過：{custom}（{ex.Message}）");
                 continue;
             }
-            if (SafeIsMatch(regex, text))
+            if (SafeIsMatch(regex, text, whenTimedOut: false))
                 return new CliRiskMatch(CustomRuleId, custom, operation);
         }
 
@@ -488,17 +488,25 @@ internal static class CliRestartRules
         IEnumerable<string>? extraPatterns = null, IEnumerable<string>? disabledRules = null)
         => FindRisk(toolName, toolKind, title, detail, extraPatterns, disabledRules) != null;
 
-    private static bool SafeIsMatch(Regex regex, string text)
+    /// <summary>
+    /// 比對一次；逾時的再試一次——時限是牆上時間，電腦滿載時這條執行緒沒輪到也會逾時（2026-12-23 實機）。兩次都逾時回
+    /// <paramref name="whenTimedOut"/>：預設規則當成符合（漏擋會重做不可重複的操作），使用者自訂的樣式略過（多半是寫得太慢）
+    /// </summary>
+    internal static bool SafeIsMatch(Regex regex, string text, bool whenTimedOut)
     {
-        try
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            return regex.IsMatch(text);
+            try
+            {
+                return regex.IsMatch(text);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // 再試一次
+            }
         }
-        catch (RegexMatchTimeoutException)
-        {
-            Log.Warn($"高風險操作的樣式比對逾時，已略過：{regex}");
-            return false;
-        }
+        Log.Warn($"高風險操作的樣式比對兩次都逾時，{(whenTimedOut ? "當成符合（請使用者確認）" : "已略過")}：{regex}");
+        return whenTimedOut;
     }
 
     // ───────────────────────────── 文字 ─────────────────────────────

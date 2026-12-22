@@ -1,5 +1,7 @@
 using Myriagent.Agents;
 using Myriagent.Core;
+using Myriagent.Hub;
+using Myriagent.Tests.Protocol.Remote;
 using Myriagent.Tests.TestSupport;
 using Newtonsoft.Json.Linq;
 
@@ -120,6 +122,46 @@ public sealed class AgentHubBackgroundLoadTests
             loader.Drain(Wait).Should().BeTrue();
             loader.Written.Should().Be(2, "同一個對話只讀一份");
             h.Items(id).Count(i => i.Text.Contains("背景讀到的回覆", StringComparison.Ordinal)).Should().Be(1);
+            h.Ui.Errors.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task 遠端對沒載入的大對話送訊息_等背景讀好才進閘門_接著的停止排在後面()
+    {
+        // 2026-12-23 實機：手機對放掉了紀錄的對話送訊息，幾百 MB 的紀錄在 UI 執行緒讀，所有視窗跟著停住
+        var (h, id, loader) = await StartAsync();
+        using (h)
+        {
+            h.Ui.Invoke(() => h.Settings.Sync.RemoteControlLevel = SyncSettings.LevelControl);
+            Task<RemoteOutcome> Remote(object command)
+                => h.Ui.Invoke(() => h.Hub.ExecuteRemoteAsync(
+                    new RemoteViewContext("cmd-" + Guid.NewGuid().ToString("N"), RemoteSamples.DeviceId, id, 1, 1, false, 1_000, 2_000, false, "Chrome・Windows"),
+                    JObject.FromObject(command), _ => { }));
+            var gate = Block(loader);
+            Task<RemoteOutcome> rename, send, stop;
+            try
+            {
+                rename = Remote(new { cmd = "rename", conversationId = id, title = "不必等紀錄" });
+                (await rename.WaitAsync(Wait)).State.Should().Be("done", "用不到項目的指令照舊馬上做");
+                send = Remote(new { cmd = "send", conversationId = id, text = "手機送的" });
+                stop = Remote(new { cmd = "stop", conversationId = id });
+                h.OnUi(() => h.Hub.ItemsLoadPendingForTests(id)).Should().BeTrue();
+                h.OnUi(() => h.Hub.ItemsLoadedForTests(id)).Should().BeFalse("UI 執行緒沒有自己讀");
+                send.IsCompleted.Should().BeFalse();
+                stop.IsCompleted.Should().BeFalse("排在送出後面：先送出、接著按停止，順序不能反過來");
+            }
+            finally
+            {
+                gate.Set();
+            }
+
+            (await send.WaitAsync(Wait)).State.Should().Be("done");
+            (await stop.WaitAsync(Wait)).State.Should().Be("done");
+            loader.Drain(Wait).Should().BeTrue();
+            loader.Written.Should().Be(2, "卡住的那一份＋讀這個對話的一份：只讀一次");
+            var texts = h.Items(id).Select(i => i.Text).ToList();
+            texts.Should().Contain(t => t.Contains("背景讀到的回覆", StringComparison.Ordinal)).And.Contain("手機送的");
             h.Ui.Errors.Should().BeEmpty();
         }
     }

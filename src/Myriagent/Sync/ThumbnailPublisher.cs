@@ -164,7 +164,7 @@ internal sealed class ThumbnailPublisher : IDisposable
         try
         {
             var snapshot = await resolver.QueryAsync(row, deviceId, ct).ConfigureAwait(false);
-            if (snapshot is not { Visible: true } || resolver.Resolve(snapshot, row) is not { } target)
+            if (snapshot is not { Visible: true } || await resolver.ResolveAsync(snapshot, row, ct).ConfigureAwait(false) is not { } target)
                 return Drop(row, "對話看不到或項目已經不在");
             if (await resolver.SubstituteGeneratedAsync(snapshot, row, target, ct).ConfigureAwait(false) is not { } path)
                 return Drop(row, "Codex 產生的圖片沒有複本", target.Path, warn: true);

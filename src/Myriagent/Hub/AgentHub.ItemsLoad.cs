@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Myriagent.Agents;
 using Myriagent.Core;
+using Myriagent.Remote;
+using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Hub;
 
@@ -10,7 +12,8 @@ namespace Myriagent.Hub;
 /// <list type="bullet">
 /// <item>紀錄還沒讀、檔案又不小（<see cref="BackgroundLoadMinBytes"/>）的本機對話：open 照常把 view 記進 ViewIds（看不看得到、未讀、git 照常），
 /// 讀檔與解析在專用的執行緒，讀好回 UI 執行緒以 <see cref="ApplyLoadedItems"/>（和同步讀的同一段）放進對話，再依序回覆等著的 open。</item>
-/// <item>等的期間別處要用項目（送出、遠端指令、同步的快照…）照舊同步讀（EnsureItems），背景讀到的就丟掉；背景讀不到（被占用、失敗）時，
+/// <item>遠端（手機、其他電腦）對沒載入的大對話送訊息、回應卡片時，指令等背景讀好才進閘門（<see cref="LoadItemsForRemoteAsync"/>）。</item>
+/// <item>等的期間別處要用項目（這台的送出、同步的快照…）照舊同步讀（EnsureItems），背景讀到的就丟掉；背景讀不到（被占用、失敗）時，
 /// 回覆照舊同步讀一次（還是讀不到就照原本的提示）。</item>
 /// <item>每一次 open 都回一則（網頁以次數抵掉等著的回覆：分頁在等的期間關掉了也照送，網頁當成過期的回覆丟掉）；
 /// 網頁重新載入、視窗關掉的不送（新的頁面沒有在等它，送了反而多開一個分頁）；對話在等的期間刪掉了不送。</item>
@@ -64,6 +67,9 @@ internal sealed partial class AgentHub
         public readonly List<(string ViewId, Action Reply)> Replies = new();
 
         public readonly long StartedAt = Stopwatch.GetTimestamp();
+
+        /// <summary>有遠端指令在等：之後到的遠端指令也排在它後面（先送出、接著按停止，順序不能反過來）</summary>
+        public bool RemoteWaiting;
     }
 
     private sealed partial class ConversationState
@@ -152,6 +158,33 @@ internal sealed partial class AgentHub
             c.PendingItemsLoad = null;
             reply();
         }
+    }
+
+    /// <summary>一定會用到整份項目的遠端指令：送出（一輪開始）、回應卡片（找那張卡）、換帳戶（前文節錄）</summary>
+    private static bool RemoteCommandNeedsItems(string? name)
+        => name is "send" or "voiceMessage" or "skipQuestion" or "setAccount" || RemoteCardRules.IsCardCommand(name);
+
+    /// <summary>
+    /// 遠端指令要用項目、那個對話的紀錄還沒載入而且很大：先在背景讀（2026-12-23 實機：手機對放掉了紀錄的對話送訊息，
+    /// 幾百 MB 的紀錄在 UI 執行緒讀，所有視窗跟著停住）。不必等回 null。
+    /// 對話在等的期間刪掉時沒有人叫醒，最多等 <see cref="StuckItemsLoadLimit"/>，之後閘門照常判斷（還沒載入的照舊同步讀）
+    /// </summary>
+    private Task? LoadItemsForRemoteAsync(JObject command)
+    {
+        if (itemsLoaders is null || disposed
+            || command["conversationId"] is not JValue { Type: JTokenType.String, Value: string wireId }
+            || FindByWireId(wireId) is not { ItemsLoaded: false, IsDraft: false, IsReplica: false } c)
+            return null;
+        var name = command["cmd"] is JValue { Type: JTokenType.String, Value: string text } ? text : null;
+        if (!RemoteCommandNeedsItems(name) && c.PendingItemsLoad is not { RemoteWaiting: true })
+            return null;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        WhenItemsLoaded(c, string.Empty, () => ready.TrySetResult());
+        if (ready.Task.IsCompleted)
+            return null;
+        if (c.PendingItemsLoad is { } load)
+            load.RemoteWaiting = true;
+        return Task.WhenAny(ready.Task, Task.Delay(StuckItemsLoadLimit));
     }
 
     /// <summary>items.json 的大小；不在、讀不到屬性是 null（交給同步讀照原本的做法處理）</summary>

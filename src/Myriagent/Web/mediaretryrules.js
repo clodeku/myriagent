@@ -12,6 +12,12 @@ export const RETRY_DELAYS_MS = [1500, 5000, 12000];
 /** 接著重試都失敗之後，靠外面的訊號最多再試幾次 */
 export const EXTRA_RETRIES = 4;
 
+/**
+ * 圖片接著重試都失敗之後，沒有訊號也再試一次的等待（來源電腦滿載、伺服器逾時的情況，十幾秒之後通常就好了；頁面一直開著、
+ * 一直連著時什麼訊號都不會來）。影片不做：失敗時已經顯示說明，使用者自己會再按
+ */
+export const LATE_RETRY_MS = 30000;
+
 /** 靠訊號的重試之間至少隔多久（訊號可能一下子來好幾個） */
 export const EXTRA_MIN_GAP_MS = 8000;
 
@@ -93,4 +99,27 @@ export function imageRetryable(url, inItem) {
   if (!inItem || typeof url !== 'string' || !url) return false;
   const head = url.slice(0, 5).toLowerCase();
   return head !== 'data:' && head !== 'blob:';
+}
+
+/**
+ * 原圖一直載入不到時先顯示的縮圖（2026-12-23：手機打開大對話，來源電腦來不及回原圖，整批都是破圖；縮圖多半已經在伺服器上）。
+ * 只有經伺服器轉送的原圖（/m/{鍵}）有對應的縮圖；其他的（這台的檔、縮圖自己）回 null
+ */
+export function thumbFallbackUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  const m = /^\/m\/([A-Za-z0-9_-]+)$/.exec(u.pathname);
+  return m && /^https?:$/.test(u.protocol) ? u.origin + '/t/' + m[1] + '?s=320' : null;
+}
+
+/** 問伺服器為什麼給不出來（describeReply）最多幾次、多久之內：一個對話可能幾十張圖一起失敗 */
+export const ASK_LIMIT = 4;
+export const ASK_WINDOW_MS = 60 * 1000;
+
+/** 伺服器的回答寫成一句話（放進回報）：狀態碼與錯誤代碼；status 0＝連不上 */
+export function describeReply(status, code) {
+  if (!status) return '再問一次：連不上';
+  if (status < 400) return '再問一次：伺服器給得出來（' + status + '）';
+  const text = typeof code === 'string' && /^[a-z_]{1,40}$/.test(code) ? ' ' + code : '';
+  return '再問一次：伺服器回 ' + status + text;
 }

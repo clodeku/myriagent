@@ -418,16 +418,17 @@ public sealed class MediaServerTests : IDisposable
     // ── 名額與取消 ──
 
     [Fact]
-    public async Task 第21個同時回503_不佔名額()
+    public async Task 名額滿了排隊_排不到才回503_不佔名額()
     {
         var path = Photo();
+        Server().SlotWait = TimeSpan.FromMilliseconds(300);
         answer = _ => files.Snapshot(resolved: (path, "photo.png"));
         relay.Hold = put => put.Status == 206;
         var jobs = Enumerable.Range(0, MediaRelayRules.MaxConcurrentPerDevice + 1).Select(_ => Job(Attachment(), MediaPurposes.Media, new MediaRange(0, 1))).ToList();
 
         var running = jobs.Select(job => Server().HandleAsync(job, CancellationToken.None)).ToList();
         await relay.WaitForHeldAsync(MediaRelayRules.MaxConcurrentPerDevice);
-        // 第 21 個不等前面的放行就回 503（不限名額時它也被擋住：10 秒逾時，不讓測試卡住）
+        // 第 21 個排了 0.3 秒沒輪到就回 503（不限名額時它也被擋住：10 秒逾時，不讓測試卡住）
         await running[^1].WaitAsync(TimeSpan.FromSeconds(10));
 
         Server().Active.Should().Be(20);
@@ -438,6 +439,47 @@ public sealed class MediaServerTests : IDisposable
         await Task.WhenAll(running);
         Server().Active.Should().Be(0);
         relay.Puts.Count(p => p.Status == 206).Should().Be(20);
+    }
+
+    [Fact]
+    public async Task 名額滿了排隊_前面的做完就輪到_不回忙碌()
+    {
+        // 2026-12-23：手機打開大對話，這台的 20 個還在做、伺服器已經逾時放掉名額；接著的重試一律馬上被回 503，二十幾張圖全部破圖
+        var path = Photo();
+        answer = _ => files.Snapshot(resolved: (path, "photo.png"));
+        relay.Hold = put => put.Status == 206;
+        var jobs = Enumerable.Range(0, MediaRelayRules.MaxConcurrentPerDevice + 5).Select(_ => Job(Attachment(), MediaPurposes.Media, new MediaRange(0, 1))).ToList();
+
+        var running = jobs.Select(job => Server().HandleAsync(job, CancellationToken.None)).ToList();
+        await relay.WaitForHeldAsync(MediaRelayRules.MaxConcurrentPerDevice);
+        relay.Puts.Should().HaveCount(MediaRelayRules.MaxConcurrentPerDevice, "後面 5 個在排隊，什麼都還沒回");
+        Server().Active.Should().Be(MediaRelayRules.MaxConcurrentPerDevice);
+
+        relay.Release.SetResult();
+        await Task.WhenAll(running).WaitAsync(TimeSpan.FromSeconds(20));
+
+        relay.Puts.Should().HaveCount(jobs.Count).And.OnlyContain(p => p.Status == 206);
+        Server().Active.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task 排隊時連線關閉_不佔名額也不回覆()
+    {
+        var path = Photo();
+        answer = _ => files.Snapshot(resolved: (path, "photo.png"));
+        relay.Hold = put => put.Status == 206;
+        var first = Enumerable.Range(0, MediaRelayRules.MaxConcurrentPerDevice)
+            .Select(_ => Server().HandleAsync(Job(Attachment(), MediaPurposes.Media, new MediaRange(0, 1), generation: 1), CancellationToken.None)).ToList();
+        await relay.WaitForHeldAsync(MediaRelayRules.MaxConcurrentPerDevice);
+        var waiting = Server().HandleAsync(Job(Attachment(), MediaPurposes.Media, new MediaRange(0, 1), generation: 2), CancellationToken.None);
+
+        Server().CancelConnection(2);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+
+        relay.Release.SetResult();
+        await Task.WhenAll(first);
+        relay.Puts.Should().HaveCount(MediaRelayRules.MaxConcurrentPerDevice);
+        Server().Active.Should().Be(0);
     }
 
     [Fact]

@@ -55,6 +55,15 @@ internal static class MediaServerRules
     /// <summary>一個轉送最久多久（伺服器那邊有首位元組 15 秒的逾時；這裡防瀏覽器讀得極慢時卡住名額）</summary>
     public static readonly TimeSpan RelayTimeout = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// 名額都有人用時最多排隊多久：比伺服器等首位元組的 15 秒短，輪到時還來得及回。伺服器自己也把每台限制在同樣的個數，
+    /// 平常不會排；它等不到首位元組先放掉、這台還在做的時候才會（2026-12-23：以前一律馬上回忙碌，手機的重試因此跟著全部失敗）
+    /// </summary>
+    public static readonly TimeSpan SlotWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>準備一個回覆花了這麼久就記一筆（伺服器等首位元組最多 15 秒，超過就算逾時）</summary>
+    public static readonly TimeSpan SlowPrepare = TimeSpan.FromSeconds(5);
+
     /// <summary>純文字的副檔名（加上嚴格 UTF-8 判斷取聯集，D36）</summary>
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
     {

@@ -5469,6 +5469,71 @@ async function runVideoPolicyOff() {
   await HP.closePage(app);
 }
 
+/**
+ * 原圖一直載不到時先換成縮圖（2026-12-23 查記錄：手機打開很大的對話，那台來不及在 15 秒內把圖交出來、伺服器回 504，之後三次重試也失敗，
+ * 整頁破圖要重新整理才好）：重試用完→顯示 /t/ 的縮圖、回報帶伺服器回的狀態碼；過 30 秒在旁邊再載一次原圖，還是不行就留著縮圖、行了才換回原圖。
+ * 計時器用 Playwright 的假時鐘推進（重試合計約 18.5 秒＋30 秒）
+ */
+async function runImageThumbFallback() {
+  const id = LF.CONV.idle;
+  const key = 'd_A-slowimg';
+  const media = '/m/' + key;
+  const thumb = '/t/' + key + '?s=320';
+  let ready = false;
+  let asked = 0;
+  const app = await openWithLayout('image-thumb-fallback', layoutOf([[[id], id]]), {
+    open: {
+      media: (p) => {
+        if (p !== media) return null;
+        asked++;
+        return ready ? null : { status: 504, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body: '{"error":"timeout"}' };
+      },
+    },
+  });
+  app.expect((m) => /Failed to load resource/.test(m.text) && /status of 504/.test(m.text) && m.url.includes(media), '原圖刻意回 504');
+  const { page, hub } = app;
+  await waitLoaded(app, [id]);
+  await page.clock.install();
+  hub.push({ type: 'item', conversationId: id, item: { id: 'slow1', kind: 'Assistant', status: 'Done', time: NOW, html: '<p>截圖好了：</p>', media: [{ url: media, kind: 'image', name: '畫面.png' }], seq: 9001 } });
+  const img = () => page.evaluate((sel) => {
+    const i = document.querySelector(sel);
+    const u = i && new URL(i.src);
+    return i ? { src: u.pathname + u.search, ok: i.complete && i.naturalWidth > 0 } : null;
+  }, '.it[data-id="slow1"] .mimg img');
+  const reports = () => hub.cmds('clientError').map((c) => c.cmd).filter((r) => String(r.src || r.url || '').includes(key) || JSON.stringify(r).includes(key));
+  // 推進假時鐘：每 5 秒讓伺服器說一句話，不然連線在假的 30 秒之後逾時、重連會整個重新載入對話
+  const advance = async (ms) => {
+    for (let left = ms; left > 0; left -= 5000) {
+      hub.push({ type: 'commandResult', requestId: 'keepalive', state: 'done' });
+      await sleep(30);
+      await page.clock.runFor(Math.min(left, 5000));
+    }
+  };
+  // 三次重試：每一次都等到伺服器真的被問過，再推進到下一次
+  const tries = [];
+  for (const [wait, want] of [[0, 1], [1500, 2], [5000, 3], [12000, 4]]) {
+    if (wait) await advance(wait + 100);
+    tries.push(!!(await until(() => (asked >= want ? true : null), 4000)));
+  }
+  const fallback = await until(async () => { const i = await img(); return i && i.src === thumb && i.ok ? i : null; }, 5000);
+  const final = await until(() => reports().find((r) => JSON.stringify(r).includes('重試後仍失敗')) || null, 5000);
+  await shot(app, 'hub-image-thumb-fallback');
+  // 30 秒後在旁邊再載一次：還是不行就留著縮圖，不會又變回破圖
+  const before = asked;
+  await advance(30100);
+  const again = await until(() => (asked > before ? true : null), 4000);
+  await sleep(200);
+  const kept = await img();
+  // 之後載得到了（電腦重新上線等訊號來時）：換回原圖
+  ready = true;
+  await advance(9000);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const restored = await until(async () => { const i = await img(); return i && i.src === media && i.ok ? i : null; }, 5000);
+  check('hubImageThumbFallback', tries.every(Boolean) && !!fallback && !!final && JSON.stringify(final).includes('伺服器回 504 timeout') && !!again
+    && !!kept && kept.src === thumb && kept.ok && !!restored, { tries, fallback, final, again, kept, restored, asked });
+  await HP.closePage(app);
+}
+
 async function runDesktopReplicaMedia() {
   // K-M2：副本的圖片附件與媒體是 ReplicaMediaUrls 的 https://myriagent.local/m/{key}、/t/{key}?s=320（桌面的 CSP 下載得到、不違規）
   const id = LF.CONV.running;
@@ -7252,6 +7317,7 @@ const SCENARIOS = [
   { checks: ['hubFileFetchDialog', 'hubFileRefErrorFixedText', 'hubFileRefAbsoluteRejected', 'hubOfficeFileDownloads'], run: runFileFetch },
   { checks: ['hubFileOutsideTransfer', 'hubMobileFileOutsideShare'], run: runFileOutside },
   { checks: ['hubVideoPolicyOff'], run: runVideoPolicyOff },
+  { checks: ['hubImageThumbFallback'], run: runImageThumbFallback },
   { checks: ['desktopReplicaMedia'], run: runDesktopReplicaMedia },
   { checks: ['desktopReplicaMediaLate'], run: runDesktopReplicaMediaLate },
   { checks: ['hubLongTasks'], run: runLongTasks },

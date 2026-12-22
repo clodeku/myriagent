@@ -46,41 +46,94 @@ public sealed class LocalMediaResolverTests : IDisposable
         // 拉長讀檔的時間：沒有單一飛行時，同時進來的每一個都會自己讀一次
         resolver.IndexReadingForTest = () => Thread.Sleep(200);
 
-        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => resolver.Resolve(snapshot, Row()))));
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => resolver.ResolveAsync(snapshot, Row()))));
 
         results.Should().OnlyContain(r => r != null && r.Path == photo && r.FileName == "圖.png" && r.Sequence == null);
         resolver.IndexReadsForTest.Should().Be(1, "同一份檔只讀、只解析一次，其他的等同一個結果");
     }
 
     [Fact]
-    public void 超過8個對話時只丟最早建的那一個_其他的不重讀()
+    public async Task 一個對話正在讀時_別的對話不必等它()
+    {
+        var resolver = Resolver();
+        var (big, bigPhoto) = Conversation("big");
+        var (small, smallPhoto) = Conversation("small");
+        var reading = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        var first = 0;
+        // 先開始讀的那一個卡住（很大的紀錄、電腦滿載）
+        resolver.IndexReadingForTest = () =>
+        {
+            if (Interlocked.Exchange(ref first, 1) != 0)
+                return;
+            reading.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+        };
+        var slow = resolver.ResolveAsync(big, Row());
+        try
+        {
+            reading.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+
+            (await resolver.ResolveAsync(small, Row()).WaitAsync(TimeSpan.FromSeconds(10)))!.Path.Should().Be(smallPhoto);
+            slow.IsCompleted.Should().BeFalse();
+            // 等的人取消（瀏覽器離開）：只有它不等了，讀到的別人照用
+            using var cancel = new CancellationTokenSource();
+            var gone = resolver.ResolveAsync(big, Row(), cancel.Token);
+            await cancel.CancelAsync();
+            await FluentActions.Awaiting(() => gone).Should().ThrowAsync<OperationCanceledException>();
+        }
+        finally
+        {
+            release.Set();
+        }
+        (await slow.WaitAsync(TimeSpan.FromSeconds(10)))!.Path.Should().Be(bigPhoto);
+        resolver.IndexReadsForTest.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task 紀錄壞掉_等同一次讀取的每一個都是找不到_下次再讀()
+    {
+        var resolver = Resolver();
+        var (snapshot, photo) = Conversation("c1");
+        var itemsJson = Path.Combine(snapshot.ConversationDirectory, "items.json");
+        var good = File.ReadAllBytes(itemsJson);
+        File.WriteAllText(itemsJson, "[{\"Id\": \"item-1\", \"Attachments\": [");
+
+        (await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => resolver.ResolveAsync(snapshot, Row())))).Should().OnlyContain(r => r == null);
+
+        File.WriteAllBytes(itemsJson, good);
+        (await resolver.ResolveAsync(snapshot, Row()))!.Path.Should().Be(photo);
+    }
+
+    [Fact]
+    public async Task 超過8個對話時只丟最早建的那一個_其他的不重讀()
     {
         var resolver = Resolver();
         var conversations = Enumerable.Range(1, 9).Select(i => Conversation($"c{i}")).ToList();
 
         foreach (var (snapshot, _) in conversations.Take(8))
-            resolver.Resolve(snapshot, Row()).Should().NotBeNull();
+            (await resolver.ResolveAsync(snapshot, Row())).Should().NotBeNull();
         resolver.IndexReadsForTest.Should().Be(8);
 
-        resolver.Resolve(conversations[8].Snapshot, Row()).Should().NotBeNull();
+        (await resolver.ResolveAsync(conversations[8].Snapshot, Row())).Should().NotBeNull();
         resolver.IndexReadsForTest.Should().Be(9);
 
-        resolver.Resolve(conversations[1].Snapshot, Row()).Should().NotBeNull();
+        (await resolver.ResolveAsync(conversations[1].Snapshot, Row())).Should().NotBeNull();
         resolver.IndexReadsForTest.Should().Be(9, "第 2 個對話的索引還在（原本超過上限就整個清掉，換對話瀏覽時全部重讀）");
-        resolver.Resolve(conversations[0].Snapshot, Row()).Should().NotBeNull();
+        (await resolver.ResolveAsync(conversations[0].Snapshot, Row())).Should().NotBeNull();
         resolver.IndexReadsForTest.Should().Be(10, "最早建的那一個被丟掉了");
     }
 
     [Fact]
-    public void 只取索引的欄位_代理媒體有序號_檔案改了重讀()
+    public async Task 只取索引的欄位_代理媒體有序號_檔案改了重讀()
     {
         var resolver = Resolver();
         var (snapshot, _) = Conversation("c1");
 
-        var media = resolver.Resolve(snapshot, new LocalMediaRefRow(MediaTestFiles.NewId(), MediaTestFiles.ConversationId, "item-0", null, @"C:\repo\out\chart.png", 1));
+        var media = await resolver.ResolveAsync(snapshot, new LocalMediaRefRow(MediaTestFiles.NewId(), MediaTestFiles.ConversationId, "item-0", null, @"C:\repo\out\chart.png", 1));
         media.Should().Be(new ResolvedMedia(@"C:\repo\out\chart.png", "chart.png", 1));
-        resolver.Resolve(snapshot, Row(attachmentId: "att-9")).Should().BeNull("items.json 裡沒有這個附件");
-        resolver.Resolve(snapshot, Row(itemId: "item-9")).Should().BeNull("沒有這個項目");
+        (await resolver.ResolveAsync(snapshot, Row(attachmentId: "att-9"))).Should().BeNull("items.json 裡沒有這個附件");
+        (await resolver.ResolveAsync(snapshot, Row(itemId: "item-9"))).Should().BeNull("沒有這個項目");
         resolver.IndexReadsForTest.Should().Be(1);
 
         var itemsJson = Path.Combine(snapshot.ConversationDirectory, "items.json");
@@ -90,7 +143,7 @@ public sealed class LocalMediaResolverTests : IDisposable
         });
         File.SetLastWriteTimeUtc(itemsJson, DateTime.UtcNow.AddMinutes(1));
 
-        resolver.Resolve(snapshot, Row(attachmentId: "att-2"))!.FileName.Should().Be("新.png");
+        (await resolver.ResolveAsync(snapshot, Row(attachmentId: "att-2")))!.FileName.Should().Be("新.png");
         resolver.IndexReadsForTest.Should().Be(2);
     }
 }

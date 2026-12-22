@@ -358,6 +358,9 @@ internal sealed partial class AgentHub
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(output);
         context.Begin(output, RemoteOutputWindow);
+        // 閒置時從記憶體放掉的大紀錄（AgentHub.ItemsUnload.cs）先在背景讀回來，UI 執行緒不必停下來讀
+        if (LoadItemsForRemoteAsync(command) is { } loading)
+            await loading;
         RunRemoteGate(context, command);
         if (!context.IsCompleted)
         {

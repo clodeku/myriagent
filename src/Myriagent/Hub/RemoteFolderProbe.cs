@@ -213,8 +213,8 @@ internal sealed class WindowsRemoteFolderFileSystem : IRemoteFolderFileSystem
 /// </summary>
 internal static class RemoteFolderProbe
 {
-    /// <summary>整體逾時（D18）</summary>
-    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(2);
+    /// <summary>整體逾時（D18）。和這台自己送出時的檢查一樣 5 秒：2 秒在電腦滿載時會把好好的資料夾當成無法存取（2026-12-23）</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
     /// <param name="context">
     /// 禁止清單用的資料夾，在呼叫端（中樞的 UI 執行緒）組好的原始路徑：中樞的狀態只能在 UI 執行緒讀，展開在背景做

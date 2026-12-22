@@ -368,7 +368,7 @@ public sealed class AgentHubMediaKeepTests
     }
 
     [Fact]
-    public void 遠端取檔_項目已載入與沒載入_都給副本_副本不在給原檔()
+    public async Task 遠端取檔_項目已載入與沒載入_都給副本_副本不在給原檔()
     {
         using var h = new HubHarness();
         h.OnUi(() => { h.Hub.AttachMediaKeeper(); return 0; });
@@ -388,13 +388,13 @@ public sealed class AgentHubMediaKeepTests
         loaded.ItemsLoaded.Should().BeTrue();
         loaded.KeptPath.Should().Be(kept);
         var resolver = new LocalMediaResolver((_, _) => Task.FromResult<MediaScopeSnapshot?>(loaded), MediaTestFiles.Guard());
-        resolver.Resolve(loaded, row).Should().Be(new ResolvedMedia(kept, "shot.png", 1));
+        (await resolver.ResolveAsync(loaded, row)).Should().Be(new ResolvedMedia(kept, "shot.png", 1));
 
         var notLoaded = loaded with { ItemsLoaded = false, Resolved = null, KeptPath = null, ConversationDirectory = dir };
-        resolver.Resolve(notLoaded, row).Should().Be(new ResolvedMedia(kept, "shot.png", 1));
+        (await resolver.ResolveAsync(notLoaded, row)).Should().Be(new ResolvedMedia(kept, "shot.png", 1));
 
         File.Delete(kept);
-        resolver.Resolve(notLoaded, row)!.Path.Should().Be(shot, "副本不在就照原檔");
+        (await resolver.ResolveAsync(notLoaded, row))!.Path.Should().Be(shot, "副本不在就照原檔");
     }
 
     [Fact]
