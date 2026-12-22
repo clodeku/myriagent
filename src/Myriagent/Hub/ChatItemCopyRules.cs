@@ -102,6 +102,8 @@ internal static class ChatItemCopyRules
             QuotaHome = meta.QuotaHome,
             DeferredAccount = meta.DeferredAccount,
             BackgroundWatch = meta.BackgroundWatch,
+            AwaitsAnswer = meta.AwaitsAnswer,
+            CarriedResults = meta.CarriedResults,
             ColdResume = meta.ColdResume,
         };
     }

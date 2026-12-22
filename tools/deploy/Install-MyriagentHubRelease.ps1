@@ -140,6 +140,8 @@ function Remove-DirectoryTree([string]$Path) {
     }
 }
 
+function Get-FirstLine([string]$Text) { return ($Text -split "`r?`n")[0] }
+
 # ------------------------------------------------------------------------------------------------
 # Service operations (replaceable by -ServiceShim for dry runs)
 # ------------------------------------------------------------------------------------------------
@@ -624,7 +626,10 @@ try {
     }
     foreach ($d in @(Get-ChildItem -LiteralPath $ReleasesDir -Directory -Force)) {
         if ($keep.Contains($d.Name)) { continue }
-        Remove-DirectoryTree $d.FullName
+        # One release that is still in use must not stop the others from being removed (2026-12-23: a crash snapshot kept the
+        # files of one release open and every later deployment skipped the whole retention).
+        try { Remove-DirectoryTree $d.FullName }
+        catch { Write-Log "old release $($d.Name) is still in use, will retry at the next deployment: $(Get-FirstLine $_.Exception.Message)" 'WARN'; continue }
         Remove-Item -LiteralPath (Join-Path $ReleasesDir ($d.Name + '.manifest.json')) -Force -ErrorAction SilentlyContinue
         Write-Log "removed old release $($d.Name)"
     }
@@ -635,7 +640,8 @@ try {
     $backups = Join-Path $DataRoot 'backups'
     $pre = @(Get-ChildItem -LiteralPath $backups -Directory -Filter 'predeploy-*' -Force -ErrorAction SilentlyContinue | Sort-Object CreationTimeUtc -Descending)
     foreach ($old in @($pre | Select-Object -Skip $KeepPredeploy)) {
-        Remove-DirectoryTree $old.FullName
+        try { Remove-DirectoryTree $old.FullName }
+        catch { Write-Log "old pre-deploy database copy $($old.Name) could not be removed: $(Get-FirstLine $_.Exception.Message)" 'WARN'; continue }
         Write-Log "removed old pre-deploy database copy $($old.Name)"
     }
     $logs = @(Get-ChildItem -LiteralPath $logDir -File -Filter 'deploy-*.log' -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)

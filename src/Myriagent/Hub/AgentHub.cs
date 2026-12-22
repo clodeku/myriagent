@@ -250,6 +250,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             var state = new ConversationState(meta);
             conversations[meta.Id] = state;
             RestoreQueue(state);
+            // 上次結束時還沒交給代理的留守背景工作的結果（AgentHub.Carried.cs）
+            LoadCarriedResults(state);
             // 上次結束時還在執行的一輪（running.json）：第一次主視窗就緒時接續（AgentHub.InterruptedTurns.cs）
             LoadRunMarker(state);
             // 沒有自動接續、還沒按的「繼續」（continue.json）：還原標頭的按鈕（AgentHub.ContinueOffers.cs）
@@ -1255,6 +1257,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             foreach (var item in finalized)
                 HookItemChanged(c, item);
         }
+        // 還在等回答的提問卡：以讀到的項目為準（這個欄位出現之前的對話、別處改過的），下次存檔寫進 meta
+        NoteAwaitsAnswer(c);
         // 修正之前延伸出來的對話：其他對話資料夾裡的媒體補留一份（AgentHub.MediaKeep.cs）
         RepairForkMediaLater(c);
         // 修正之前的回覆：內文以 Markdown 圖片語法引用、留了副本的本機圖片補進媒體，其他電腦與瀏覽器版才看得到
@@ -1265,6 +1269,13 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         TrimLongDiffLines(c);
 
         return c.Items;
+    }
+
+    /// <summary>meta 記的「有提問卡在等回答」照項目更新（紀錄載入著才知道）；AwaitsUser 在紀錄還沒讀進來時靠它</summary>
+    private static void NoteAwaitsAnswer(ConversationState c)
+    {
+        if (c.ItemsLoaded && !c.IsReplica)
+            c.Meta.AwaitsAnswer = c.Index.AwaitsAnswer(c.Items) ? true : null;
     }
 
     // ───────────────────────────── 送出 ─────────────────────────────
@@ -2019,7 +2030,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     private async Task StopAsync(ConversationState? c)
     {
-        if (c?.Session == null || !c.Running)
+        if (c is not { Running: true })
             return;
         // app 更新交棒中：這一輪的程序放開在代理主機上（或正在放開、接回），這時停不了——接回之後再按
         if (c.Restart.Plan is { Detaching: true } or { Detached: not null } || c.Restart.Attaching)
@@ -2030,6 +2041,13 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         c.StopRequested = true;
         // 按了停止：這一輪結束前 app 就結束（或當掉）也不在下次啟動接續
         DeleteRunMarker(c);
+        // 送出的途中、程序還沒開（換了 Claude 帳戶之後的第一則在等對話紀錄複製好）：還沒有東西可以停，SendCoreAsync 開程序之前看到就收尾。
+        // 以前這時按停止完全沒反應、那一輪照樣開始（2026-12-23）
+        if (c.Session == null)
+        {
+            SetStatus(c, "停止中…");
+            return;
+        }
         // 還在等著插進這一輪的訊息不插了（留在佇列，跟著佇列暫停）
         c.SteerCancel?.Cancel();
         // 這一輪交辦出去、還沒完成的子工作一起停（AgentHub.Delegation.cs）
@@ -2057,7 +2075,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     /// <param name="remoteOrigin">遠端的 answer（WP4.4 計畫 D21）：當成訊息送出的回答是代理輸入，入列與送出都帶著這個來源（取出時照樣重查）</param>
     private async Task AnswerAsync(ConversationState? c, string? itemId, JObject? answersJson, RemoteOrigin? remoteOrigin = null, JObject? notesJson = null)
     {
-        var item = c == null ? null : FindItem(c, itemId);
+        var item = c == null ? null : FindLoadedItem(c, itemId);
         if (c == null || item == null || item.Kind != AgentItemKind.Question || item.Status != AgentItemStatus.Waiting || RejectStaleCard(c, item))
             return;
 
@@ -2140,7 +2158,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     private async Task SkipQuestionAsync(ConversationState? c, string? itemId)
     {
-        var item = c == null ? null : FindItem(c, itemId);
+        var item = c == null ? null : FindLoadedItem(c, itemId);
         // 只有問卷卡能略過：skipQuestion 不帶摘要（閘門 5h 不比對卡片），核准卡與計畫卡要走各自帶摘要的指令（D36）
         if (c == null || item == null || item.Kind != AgentItemKind.Question || item.Status != AgentItemStatus.Waiting || RejectStaleCard(c, item))
             return;
@@ -2183,7 +2201,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     /// <param name="note">不是使用者按的（完全自動放行）：卡片上的說明</param>
     private async Task ApproveAsync(ConversationState? c, string? itemId, string? choiceText, string? message, RemoteOrigin? remoteOrigin = null, string? note = null)
     {
-        var item = c == null ? null : FindItem(c, itemId);
+        var item = c == null ? null : FindLoadedItem(c, itemId);
         if (c == null || item == null || item.Kind != AgentItemKind.Approval || item.Status != AgentItemStatus.Waiting || c.Session == null || item.RequestKey == null
             || RejectStaleCard(c, item))
             return;
@@ -2233,7 +2251,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     private async Task ApprovePlanAsync(ConversationState? c, string? itemId, string? choiceText, string? message)
     {
-        var item = c == null ? null : FindItem(c, itemId);
+        var item = c == null ? null : FindLoadedItem(c, itemId);
         if (c == null || item == null || item.Kind != AgentItemKind.PlanApproval || item.Status != AgentItemStatus.Waiting || c.Session == null || item.RequestKey == null
             || RejectStaleCard(c, item))
             return;
@@ -2269,6 +2287,16 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 
     private static AgentChatItem? FindItem(ConversationState c, string? itemId)
         => c.Index.Find(c.Items, itemId);
+
+    /// <summary>
+    /// 使用者按了卡片上的按鈕：紀錄可能不在記憶體（閒置時放掉了，開著的分頁還是那一份；app 重新啟動之後還沒讀），先讀回來再找。
+    /// 以前直接找不到就什麼都不做，網頁的卡片停在「送出中」、答案也沒送出去（2026-12-23）
+    /// </summary>
+    private AgentChatItem? FindLoadedItem(ConversationState c, string? itemId)
+    {
+        EnsureItems(c);
+        return FindItem(c, itemId);
+    }
 
     // ───────────────────────────── 對話設定 ─────────────────────────────
 
@@ -3156,6 +3184,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             return;
         try
         {
+            NoteAwaitsAnswer(c);
             SaveMeta(c, metaLater);
             var itemsSaved = saveItems && c.ItemsLoaded;
             if (itemsSaved)
@@ -3281,8 +3310,28 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         if (disposed || !conversations.TryGetValue(conversationId, out var c))
             return;
         c.ItemsUnsaved = true;
+        // 每 30 秒的維護會一直再試：提示隔一段時間才再說一次
+        var now = DateTime.Now;
+        if (now - c.SaveFailureToldAt < SaveFailureRepeat)
+            return;
+        c.SaveFailureToldAt = now;
         Toast($"對話存檔失敗：{ex.Message}", isError: true);
     }
+
+    /// <summary>同一個對話的存檔一直失敗時，提示至少隔這麼久</summary>
+    private static readonly TimeSpan SaveFailureRepeat = TimeSpan.FromMinutes(10);
+
+    private sealed partial class ConversationState
+    {
+        /// <summary>上次提示這個對話存檔失敗的時間</summary>
+        public DateTime SaveFailureToldAt;
+    }
+
+    /// <summary>
+    /// 有還沒寫進磁碟的項目、維護與結束時要存的對話。不只執行中的：閒置時也會加項目（背景程式結束的提示、委派的說明），
+    /// 一輪結束那次的背景存檔也可能失敗。以前只存執行中的，這些在 app 重開之後就不見了，那個對話的紀錄也因為「還沒存」一直放不掉（2026-12-23）
+    /// </summary>
+    private static bool HasUnsavedItems(ConversationState c) => c.ItemsUnsaved && c.ItemsLoaded && !c.IsDraft && !c.IsReplica;
 
     /// <summary>
     /// 定期維護存執行中的對話：紀錄在 UI 執行緒只取快照（<see cref="AgentChatItem.CloneForSave"/>，欄位複製、字串共用；沒變的項目沿用上次的快照），
@@ -3305,13 +3354,13 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     /// <summary>維護時排到後面的對話之間隔多久（讓畫面與輸入先處理）</summary>
     private static readonly TimeSpan SaveLaterGap = TimeSpan.FromMilliseconds(50);
 
-    /// <summary>維護時排到後面的對話一個一個存；輪到時已經結束、存過、刪掉的略過</summary>
+    /// <summary>維護時排到後面的對話一個一個存；輪到時已經存過、刪掉的略過</summary>
     private void SaveLater(Queue<ConversationState> waiting)
         => _ = Task.Delay(SaveLaterGap).ContinueWith(_ => host.BeginInvoke(() =>
         {
             while (!disposed && waiting.TryDequeue(out var c))
             {
-                if (!c.Running || !c.ItemsUnsaved || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c))
+                if (!HasUnsavedItems(c) || !conversations.TryGetValue(c.Meta.Id, out var live) || !ReferenceEquals(live, c))
                     continue;
                 SaveConversationInBackground(c);
                 if (waiting.Count > 0)
@@ -3397,7 +3446,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             if (c.QueueUnread && RestoreQueue(c))
                 PostComposer(c);
             PersistQueueIfChanged(c);
-            if (c.Running && c.ItemsUnsaved)
+            if (HasUnsavedItems(c))
             {
                 // 取快照要逐項和上次的比：很長的對話同時有好幾個在執行時，擠在同一下會讓畫面頓一下，超過一小段的排到後面、一個一個存
                 if (saving.Elapsed < MaintenanceSaveSlice)
@@ -3512,7 +3561,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         try
         {
             SettleBackgroundSaves(TimeSpan.FromSeconds(5));
-            foreach (var c in conversations.Values.Where(c => c.Running).ToList())
+            foreach (var c in conversations.Values.Where(c => c.Running || HasUnsavedItems(c)).ToList())
                 SaveConversation(c, saveItems: true);
             WriteRunMarkersOnExit(closedByApp: false);
         }
@@ -3549,8 +3598,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         PersistQueuesOnExit();
         // 背景排著的先寫完（寫不完的在這裡補寫）；之後的存檔一律同步（disposed）
         SettleBackgroundSaves(TimeSpan.FromSeconds(10));
-        foreach (var c in conversations.Values.Where(c => c.Running).ToList())
+        foreach (var c in conversations.Values.Where(c => c.Running || HasUnsavedItems(c)).ToList())
             SaveConversation(c, saveItems: true);
+        // 這一輪由新版接回的對話，留守的程序（換帳戶時留下的）跟著 app 結束：記成被中斷的結果，新版交給代理（AgentHub.Carried.cs）
+        KeepCarriedOnExit();
         // CLI 自己當掉後暫時留著的標記：正常結束 app 時不留（AgentHub.InterruptedTurns.cs 的 RunMarkerHold）
         DropHeldRunMarkers();
         // 關程序之前：快照要看得到正在執行的工具與背景工作
@@ -3622,8 +3673,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             PersistQueuesOnExit();
             // 背景排著的先寫完（最多 10 秒，寫不完的在這裡補寫），接著執行中的對話照常同步存最後一份（同步寫之前會先等背景那份，順序不會顛倒）
             SettleBackgroundSaves(TimeSpan.FromSeconds(10));
-            foreach (var c in conversations.Values.Where(c => c.Running).ToList())
+            foreach (var c in conversations.Values.Where(c => c.Running || HasUnsavedItems(c)).ToList())
                 SaveConversation(c, saveItems: true);
+            KeepCarriedOnExit();
             // 沒經過 ShutdownAsync 就結束（Windows 確定登出、關機或重新開機）：執行中的一輪下次啟動接續
             WriteRunMarkersOnExit(closedByApp: true);
             tokenTally.FlushNow();

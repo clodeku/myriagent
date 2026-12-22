@@ -154,6 +154,38 @@ internal static class BrowserDraftRules
         return accounts;
     }
 
+    /// <summary>
+    /// 帳戶快照裡「哪個帳戶在哪些電腦上有連結」的指紋（狀態是 <see cref="AccountViewRules.AbsentStatus"/> 的那格是沒有連結；JSON 不合格是空字串）。
+    /// 對話清單與標頭的帳戶是照連結對到的：連結搬到另一個帳戶時指紋會變、要重送，只有用量或狀態變時不會
+    /// </summary>
+    public static string LinksOf(string accountsJson)
+    {
+        ArgumentNullException.ThrowIfNull(accountsJson);
+        JArray array;
+        try
+        {
+            array = JArray.Parse(accountsJson);
+        }
+        catch (JsonException)
+        {
+            return string.Empty;
+        }
+        var links = new List<string>();
+        foreach (var account in array.OfType<JObject>())
+        {
+            if (account["id"] is not JValue { Type: JTokenType.String } id || account["devices"] is not JArray devices)
+                continue;
+            foreach (var device in devices.OfType<JObject>())
+            {
+                if (device["deviceId"] is JValue { Type: JTokenType.String } deviceId
+                    && (device["status"] as JValue)?.Value as string != AccountViewRules.AbsentStatus)
+                    links.Add((string?)id + "\n" + (string?)deviceId);
+            }
+        }
+        links.Sort(StringComparer.Ordinal);
+        return string.Join('\r', links);
+    }
+
     /// <summary>newConversation 帶來的 <c>paneId</c>：1～<see cref="MaxPaneIdLength"/> 字的字串原樣送回，其他當成沒帶（null）</summary>
     public static string? PaneId(JToken? token) =>
         token is JValue { Type: JTokenType.String } value && (string?)value is { Length: > 0 and <= MaxPaneIdLength } paneId ? paneId : null;

@@ -20,7 +20,7 @@ public sealed class ChatItemCopyRulesTests
     [InlineData(typeof(AgentQuestionOption), 3)]
     [InlineData(typeof(AgentPlanStep), 2)]
     [InlineData(typeof(AgentMediaRef), 3)]
-    [InlineData(typeof(AgentConversation), 41)]
+    [InlineData(typeof(AgentConversation), 43)]
     public void 屬性數釘住(Type type, int count)
         => PublishTestItems.Properties(type).Should().HaveCount(count, type.Name);
 
@@ -157,6 +157,8 @@ public sealed class ChatItemCopyRulesTests
             CodexSkills = [new("test", "C:/skills/test/SKILL.md")],
             ResumeAt = "7e7e44d7-c310-428c-8c7b-6074ae338563",
             QuotaWait = new QuotaWait("acc", new DateTimeOffset(2026, 10, 26, 15, 1, 0, TimeSpan.FromHours(8))),
+            AwaitsAnswer = true,
+            CarriedResults = [new CarriedResult("執行指令：npm test", CarriedOutcome.Completed, Summary: "3 passed")],
             PermissionMode = AgentPermissionMode.FullAccess,
             WorkingDirectory = @"C:\work",
             LastCliVersion = "1.2.3",
@@ -194,7 +196,8 @@ public sealed class ChatItemCopyRulesTests
         copy.Should().NotBeSameAs(meta);
         foreach (var property in PublishTestItems.Properties(typeof(AgentConversation)))
         {
-            if (property.GetValue(meta) is ICollection list)
+            // 陣列（還沒交給代理的背景工作結果）一律整個換掉、不就地改：快照可以共用
+            if (property.GetValue(meta) is ICollection list and not Array)
             {
                 // 容器（Codex 的技能、帳戶委派的選取清單）：內容相同、實例是新的
                 property.GetValue(copy).Should().BeEquivalentTo(list, property.Name).And.NotBeSameAs(list);

@@ -825,10 +825,12 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 對話有沒有等使用者回應的卡片（問卷、核准、計畫確認），與網頁分頁的「!」同一個判定：含 Codex 非同步提問
-    /// （這一輪結束後仍等著回答）。清單、帳戶卡與系統匣都用它；閒置回收另用 WaitingCount（非同步提問不需要程序活著）
+    /// （這一輪結束後仍等著回答）。清單、帳戶卡與系統匣都用它；閒置回收另用 WaitingCount（非同步提問不需要程序活著）。
+    /// 紀錄還沒讀進來（app 剛重新啟動、換版）時照 meta 記的（<see cref="AgentConversation.AwaitsAnswer"/>）：以前這時一律是「沒有在等」，
+    /// 代理停下來問的問題就沒有任何標記，要剛好點開那個對話才看得到（同步出去的也是，手機與其他電腦的標記跟著消失；2026-12-23）
     /// </summary>
     private static bool AwaitsUser(ConversationState c)
-        => c.Index.AwaitsUser(c.Items);
+        => c.Index.AwaitsUser(c.Items) || (!c.ItemsLoaded && !c.IsReplica && c.Meta.AwaitsAnswer == true);
 
     private JObject RenderCli()
     {

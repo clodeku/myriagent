@@ -254,7 +254,8 @@
     if (!isObj(v) || !Array.isArray(v.panes) || v.panes.length > MAX_PANES || !v.panes.every(validPane)) return null;
     if (v.focusedPane !== undefined && v.focusedPane !== null && !isStr(v.focusedPane)) return null;
     if (v.sidebarCollapsed !== undefined && typeof v.sidebarCollapsed !== 'boolean') return null;
-    if (v.view !== undefined && v.view !== 'chat' && v.view !== 'dashboard') return null;
+    // 檢視的名稱由網頁認（app.js；不認得的當成對話）：在這裡逐一列舉的話，新增一個檢視時整份版面就存不住（2026-12-23：排程）
+    if (v.view !== undefined && !isStr(v.view)) return null;
     return v;
   }
 

@@ -123,6 +123,26 @@ public sealed class BrowserDraftRulesTests
     }
 
     [Fact]
+    public void 帳戶與電腦的連結_只看有沒有連結_用量與狀態變了不算()
+    {
+        static JObject Account(string id, string percent, params (string Device, string Status)[] cells) => new()
+        {
+            ["id"] = id,
+            ["provider"] = "Claude",
+            ["usage"] = percent,
+            ["devices"] = new JArray(cells.Select(c => new JObject { ["deviceId"] = c.Device, ["status"] = c.Status })),
+        };
+        var before = BrowserDraftRules.LinksOf(new JArray(Account("la_a", "10", ("d1", "ready"), ("d2", "absent")), Account("la_b", "10", ("d1", "absent"), ("d2", "ready"))).ToString());
+        BrowserDraftRules.LinksOf(new JArray(Account("la_b", "90", ("d2", "loginRequired"), ("d1", "absent")), Account("la_a", "20", ("d1", "error"))).ToString())
+            .Should().Be(before, "用量、狀態、順序變了，連結沒變");
+        BrowserDraftRules.LinksOf(new JArray(Account("la_a", "10", ("d1", "absent")), Account("la_b", "10", ("d1", "ready"), ("d2", "ready"))).ToString())
+            .Should().NotBe(before, "d1 的連結搬到 la_b");
+        BrowserDraftRules.LinksOf("[]").Should().BeEmpty();
+        BrowserDraftRules.LinksOf("{").Should().BeEmpty("JSON 不合格");
+        BrowserDraftRules.LinksOf("""["x",{"id":1},{"id":"a","devices":null},{"id":"a","devices":[1,{"deviceId":null}]}]""").Should().BeEmpty();
+    }
+
+    [Fact]
     public void paneId_字串原樣_其他當成沒帶()
     {
         BrowserDraftRules.PaneId("p1").Should().Be("p1");

@@ -4,34 +4,6 @@ using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Hub;
 
-/// <summary>留守的背景工作怎麼結束的</summary>
-internal enum CarriedOutcome
-{
-    /// <summary>做完了</summary>
-    Completed,
-
-    /// <summary>失敗</summary>
-    Failed,
-
-    /// <summary>被停止（使用者按了停止，或 CLI 回報 stopped／killed）</summary>
-    Stopped,
-
-    /// <summary>跟著程序一起沒了、結果不明（留守的程序意外結束、CLI 更新、帳戶被移除…）</summary>
-    Lost,
-}
-
-/// <summary>
-/// 一個留守的背景工作的結果，等著交給現在的代理（AgentHub.Carried.cs）
-/// </summary>
-/// <param name="Label">「執行指令：npm test」（BackgroundWorkRules.Labels 的寫法）</param>
-/// <param name="Summary">CLI 給的摘要；背景子代理的是它最後的回報（<paramref name="SummaryIsReport"/>）</param>
-/// <param name="Output">輸出的尾端（已解碼、已截短）；沒有是 null</param>
-/// <param name="OutputFile">完整的輸出檔（代理可以自己讀）；沒有是 null</param>
-/// <param name="Why">Lost 的原因（給代理與使用者看的一句話）</param>
-/// <param name="Quiet">不因此叫代理接著處理（使用者自己按了停止）：只在下一則送出時順便告訴代理</param>
-internal sealed record CarriedResult(string Label, CarriedOutcome Outcome, string? Summary = null, string? Output = null, string? OutputFile = null,
-    bool SummaryIsReport = false, string? Why = null, bool Quiet = false);
-
 /// <summary>
 /// 留守的程序（2026-12-06 使用者要求：換帳戶、換模型時原本的工作連背景工作都要繼續，不要被「還有背景工作在跑」擋住）的純規則：
 /// 換帳戶時舊程序還有背景工作就不關，留著把背景工作跑完（AgentHub.Carried.cs），結束時把結果交給現在的代理。

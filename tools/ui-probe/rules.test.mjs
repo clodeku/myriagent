@@ -870,6 +870,10 @@ test('parseLayout', () => {
   assert.deepEqual(plain(HR.parseLayout(JSON.stringify({ panes: [] }))), { panes: [] });
   const twelvePanes = { panes: Array.from({ length: 12 }, (_, i) => ({ id: 'p' + (i + 1), tabs: [], active: null })) };
   assert.deepEqual(plain(HR.parseLayout(JSON.stringify(twelvePanes))), twelvePanes, '12 個窗格（4 欄 × 3 排）');
+  for (const view of ['chat', 'dashboard', 'schedules', '之後才有的檢視']) {
+    const v = { panes: [{ id: 'p1', tabs: ['c1'], active: 'c1' }], view };
+    assert.deepEqual(plain(HR.parseLayout(JSON.stringify(v))), v, '在「' + view + '」時的版面照樣存得住');
+  }
   const bad = [
     '{', '', 'null', '[]', '"x"', '42',
     JSON.stringify({ panes: Array.from({ length: 13 }, (_, i) => ({ id: 'p' + (i + 1), tabs: [] })) }),
@@ -882,7 +886,7 @@ test('parseLayout', () => {
     JSON.stringify({ panes: [null] }),
     JSON.stringify({ panes: [], focusedPane: 1 }),
     JSON.stringify({ panes: [], sidebarCollapsed: 'yes' }),
-    JSON.stringify({ panes: [], view: 'settings' }),
+    JSON.stringify({ panes: [], view: 1 }),
   ];
   for (const text of bad) assert.equal(HR.parseLayout(text), null, text);
   assert.equal(HR.parseLayout(null), null);

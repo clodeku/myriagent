@@ -110,6 +110,7 @@ function onDock(id, reason, released) {
   if (reason === 'failed') {
     // 要開回的那一則已經不在了（別處刪掉、超過保留數）：說明、開一個新的
     pending = false;
+    carry = released && released.text ? released.text : '';
     toast('那一則臨時對話已經不在了，開了一個新的');
     if (open) request(currentAccountId());
   }

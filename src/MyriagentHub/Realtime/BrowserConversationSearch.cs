@@ -60,6 +60,9 @@ internal sealed class BrowserConversationSearch(BrowserGateway gateway, Conversa
         /// <summary>有內文的項目依 ord 排好的原文（比對用）</summary>
         public string[] Texts = [];
 
+        /// <summary><see cref="Items"/> 換過、<see cref="Texts"/> 還沒跟上（中途讀取失敗的話，下次沒有新的項目也要重排）</summary>
+        public bool Dirty;
+
         /// <summary>有幾筆讀不到內文（不含本來就是空的）</summary>
         public int Unreadable;
 
@@ -229,7 +232,7 @@ internal sealed class BrowserConversationSearch(BrowserGateway gateway, Conversa
                 var (count, sum) = session.Fingerprint(id);
                 if (count == entry.Items.Count && sum == entry.SeqSum)
                 {
-                    if (changed.Count > 0)
+                    if (entry.Dirty)
                         Rebuild(entry);
                     entry.Stamp = row.LastSeq;
                     return;
@@ -268,15 +271,19 @@ internal sealed class BrowserConversationSearch(BrowserGateway gateway, Conversa
             entry.Unreadable++;
         entry.SeqSum += item.LastSeq;
         entry.MaxSeq = Math.Max(entry.MaxSeq, item.LastSeq);
+        entry.Dirty = true;
     }
 
     /// <summary>有內文的項目依 ord（同 ord 依 id）排成比對用的陣列</summary>
-    private static void Rebuild(Cached entry) =>
+    private static void Rebuild(Cached entry)
+    {
         entry.Texts = entry.Items
             .Where(p => !string.IsNullOrEmpty(p.Value.Text))
             .OrderBy(p => p.Value.Ord).ThenBy(p => p.Key, StringComparer.Ordinal)
             .Select(p => p.Value.Text!)
             .ToArray();
+        entry.Dirty = false;
+    }
 
     /// <summary><c>{type:"conversationSearch", requestId, query, hits:[{conversationId, snippet}]}</c>（web-protocol 第一節；片段是純文字，網頁以文字節點顯示）</summary>
     internal static ClientOutboxMessage Message(string requestId, string query, IReadOnlyList<(string ConversationId, string? Snippet)> hits) =>

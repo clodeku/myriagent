@@ -59,7 +59,9 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 維護（每 30 秒）：等著額度重置的閒置對話。設定關了、帳戶換了就不等；等待期間有別的帳戶可以接手（設定「額度用完時自動換帳戶」開著）就換過去；
-    /// 時間到了就以同一個帳戶隱藏送出接續訊息（等你回應、換版、背景工作、Remote Control 有人在用時下次再看）
+    /// 時間到了就以同一個帳戶隱藏送出接續訊息（等你回應、換版、CLI 更新中、代理自己的一輪還沒完時下次再看）。
+    /// 還有背景工作在跑照樣送：送進同一個程序、不影響它們——以前要等背景工作都結束，開著預覽伺服器這類不會結束的，
+    /// 額度重置了也永遠不會接著做（2026-12-23）
     /// </summary>
     private void TickQuotaWait()
     {
@@ -72,7 +74,7 @@ internal sealed partial class AgentHub
                 SaveConversation(c, saveItems: false);
                 continue;
             }
-            if (c.Running || IsRestartInFlight(c) || c.PendingAccountSwitch != null)
+            if (c.Running || IsRestartInFlight(c) || IsCliUpdateBlocking(c.Meta.Provider) || c.PendingAccountSwitch != null)
                 continue;
             var now = AccountSwitchClock();
             // 等待期間別的帳戶恢復了：照自動換帳戶換過去（換過去就是一輪新的開始，HookTurnStarted 清掉等待）
@@ -86,7 +88,8 @@ internal sealed partial class AgentHub
                 continue;
             }
             var items = EnsureItems(c, notifyUnreadable: false);
-            if (!c.ItemsLoaded || items.Any(i => i.Status == AgentItemStatus.Waiting) || (c.Session?.HasLiveBackgroundWork ?? false))
+            if (!c.ItemsLoaded || items.Any(i => i.Status == AgentItemStatus.Waiting)
+                || c.Session is { HasLiveBackgroundWork: true, BackgroundIsOwnTurnOnly: true })
                 continue;
             ForgetQuotaWait(c);
             c.QuotaResumeAttempts++;

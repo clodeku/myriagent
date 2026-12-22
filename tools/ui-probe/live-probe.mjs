@@ -1084,8 +1084,14 @@ async function runQuickChat() {
   const mounted = await quickIs(QD);
   const qc = hub.cmds('quickChat').map((c) => c.cmd);
   const hist0 = await until(() => hub.cmds('quickChatHistory').length || null, 3000);
+  // 送出第一則之後馬上又打的字：草稿換成正式對話時要留在輸入框（以前整個不見）
+  const TYPED = '那明天呢';
+  await page.fill('.qc .cinput', TYPED);
   hub.push({ type: 'conversationClosed', conversationId: QD, replacedBy: Q });
   const swapped = await until(() => page.evaluate((id) => !!document.querySelector('.qc .conv[data-conv="' + id + '"]') || null, Q), 4000);
+  const typedKept = await until(() => page.evaluate((t) => (document.querySelector('.qc .cinput')?.value === t ? true : null), TYPED), 2000);
+  check('hubQuickChatSwapKeepsTyped', !!typedKept, await page.evaluate(() => document.querySelector('.qc .cinput')?.value ?? null));
+  await page.fill('.qc .cinput', '');
   const opened = hub.cmds('open').map((c) => c.cmd.conversationId).includes(Q);
   const inPane = await page.evaluate((id) => !!document.querySelector('#workspace .conv[data-conv="' + id + '"]'), Q);
   // 自動朗讀（預設開，2026-11-17）：一輪正常結束時，瀏覽器以自己的語音念這一輪最後的回答；語音通知的「完成」不念（不會疊在一起）；
@@ -2538,6 +2544,41 @@ async function runSendRejected() {
   const toasts = (await HP.domToasts(app)).slice(t0);
   check('hubSendRejectedRestores', !!res && mid.text === '' && !!after && after.text === '被拒絕的訊息' && JSON.stringify(toasts) === JSON.stringify([SERVER_TOAST]),
     { result: res, beforeSendRejected: mid.text, after: after && after.text, toasts });
+  await HP.closePage(app);
+}
+
+// 沒有送出、退回輸入框的字又是草稿了：頁面重新載入（輸入框是空的）後伺服器整份的草稿帶著它，要填回來——以前當成「剛送出的那句」清掉，字就不見了
+async function runSendReturnedDraft() {
+  const id = LF.CONV.idle;
+  const T = '被退回、還要再送的訊息';
+  const app = await openWithLayout('send-returned-draft', layoutOf([[[id], id]]));
+  const { page, hub } = app;
+  await waitLoaded(app, [id]);
+  hub.onCmd('send', (cmd, arg) => ({ push: [serverResult(arg.commandId, 'rejected', 'offline'), { type: 'sendRejected', conversationId: cmd.conversationId, text: cmd.text }] }));
+  await typeAndEnter(app, id, T);
+  const back = await until(async () => ((await composerState(app, id)).text === T ? true : null), 3000);
+  const posted = await until(() => (hub.cmds('composerDraft').some((c) => c.cmd.text === T) ? true : null), 3000);
+  await page.reload({ waitUntil: 'load' });
+  await waitLoaded(app, [id]);
+  hub.push({ type: 'composerDrafts', full: true, drafts: [{ conversationId: id, text: T, rev: 12, at: Date.now(), from: '這個瀏覽器' }] });
+  const kept = await until(async () => ((await composerState(app, id)).text === T ? true : null), 2000);
+  check('hubSendReturnedDraftKept', !!back && !!posted && !!kept, { back, posted, kept });
+  await HP.closePage(app);
+}
+
+// 送出的結果不明：輸入框上方說明；之後對話裡看得到那一則（送到了）就收掉
+async function runSendUnknownSettle() {
+  const id = LF.CONV.idle;
+  const T = '結果不明的訊息';
+  const app = await openWithLayout('send-unknown-settle', layoutOf([[[id], id]]));
+  const { hub } = app;
+  await waitLoaded(app, [id]);
+  hub.onCmd('send', (cmd, arg) => ({ push: [serverResult(arg.commandId, 'unknown')] }));
+  await typeAndEnter(app, id, T);
+  const told = await until(async () => (await composerState(app, id)).settle, 3000);
+  hub.push({ type: 'item', conversationId: id, item: { id: 'uq1', kind: 'User', status: 'Done', time: Date.now(), seq: 9001, text: T, html: '<p>' + T + '</p>', attachments: [] } });
+  const gone = await until(async () => ((await composerState(app, id)).settle === null ? true : null), 3000);
+  check('hubSendUnknownSettleGoes', !!told && !!gone, { told, gone });
   await HP.closePage(app);
 }
 
@@ -7256,6 +7297,8 @@ const SCENARIOS = [
   { checks: ['hubPhoneAcctsFolded', 'hubPhoneSwipeLeftCloses', 'hubPhoneSwipeLeftMonitor', 'hubPhoneSwipeIgnored', 'hubPhoneDragFollowsFinger', 'hubPhoneSwipeRightOpens', 'hubPhoneTapChatCloses', 'hubPhonePickCloses', 'hubPhoneDrawerNoHScroll', 'hubPhoneSearchBottomLeft', 'hubPhoneWideUnchanged', 'hubPhoneBrandRunMatches'], run: runPhoneDrawer },
   { checks: ['hubSendTrackedDone', 'hubRttReadout'], run: runSendDone },
   { checks: ['hubSendRejectedRestores'], run: runSendRejected },
+  { checks: ['hubSendReturnedDraftKept'], run: runSendReturnedDraft },
+  { checks: ['hubSendUnknownSettleGoes'], run: runSendUnknownSettle },
   { checks: ['hubSendRateLimitedGiveUpRestores'], run: runSendRateLimited },
   { checks: ['hubSendNotSentRestores'], run: runSendNotSent },
   { checks: ['hubSendOfflineKeepsText'], run: runSendOffline },
@@ -7291,7 +7334,7 @@ const SCENARIOS = [
   { checks: ['hubVoiceDictationMeter'], run: runVoiceDictationMeter },
   { checks: ['hubPaneZoom'], run: runPaneZoom },
   { checks: ['hubComposerDraft'], run: runComposerDraft },
-  { checks: ['hubQuickChat', 'hubQuickChatAutoSpeak', 'hubQuickChatHistory', 'hubQuickChatDelete', 'hubQuickChatNotifyOpensPanel', 'hubQuickChatGone'], run: runQuickChat },
+  { checks: ['hubQuickChat', 'hubQuickChatSwapKeepsTyped', 'hubQuickChatAutoSpeak', 'hubQuickChatHistory', 'hubQuickChatDelete', 'hubQuickChatNotifyOpensPanel', 'hubQuickChatGone'], run: runQuickChat },
   { checks: ['hubComposerDraftSentStaysCleared'], run: runComposerDraftSent },
   { checks: ['hubVoiceDictationDiag', 'hubVoiceDictationDiagMode'], run: runVoiceDictationDiag },
   { checks: ['hubResyncReopens', 'hubResyncNullNoop'], run: runResync },

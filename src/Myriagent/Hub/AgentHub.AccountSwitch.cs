@@ -200,6 +200,10 @@ internal sealed partial class AgentHub
         bool stopping = c.StopRequested;
         if (atTurnEnd && c.PendingAccountSwitch is { AtTurnEnd: false })
             atTurnEnd = false;
+        // 訊息還在送出的途中、程序還沒開（等前一次換帳戶的對話紀錄複製好）：現在停下的話這則訊息沒有任何代理看到，接手的也不知道——
+        // 等它送到、第一個步驟完成就換（EvaluatePendingAccountSwitch）
+        if (!atTurnEnd && !stopping && c.Session == null)
+            atTurnEnd = true;
         c.PendingAccountSwitch = new PendingAccountSwitch(account.Id, rememberAccount, atTurnEnd);
         // 之前選了、在等背景工作結束才換的：以這次選的為準（這一輪結束時還有背景工作就再等一次）
         DropDeferredAccountSwitch(c, "replaced");
@@ -505,6 +509,10 @@ internal sealed partial class AgentHub
             || c.Meta.ResumeAt != null || c.PendingAccountSwitch != null || c.Meta.DeferredAccount != null || c.Goal != null)
             return false;
         if (!fromSend && session is { HasRemoteControl: true } && localNow - c.LastActivity < AccountSwitchRules.ReturnRemoteIdle)
+            return false;
+        // 換過去的帳戶也用完了、在等額度重置（AgentHub.QuotaWait.cs）：由它換過去而且接著做。這裡只換帳戶、不送接續訊息，
+        // 換了之後那邊看到帳戶不同就不等了——額度明明恢復了，工作卻停在那裡（2026-12-23）
+        if (!fromSend && c.Meta.QuotaWait != null)
             return false;
         var now = AccountSwitchClock();
         DateTimeOffset? exhaustedUntil = ExhaustedFor(home.Model).TryGetValue(account.Id, out var until) ? until : null;

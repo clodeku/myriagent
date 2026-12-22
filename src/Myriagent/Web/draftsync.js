@@ -6,7 +6,7 @@ import { h, setHidden } from './util.js';
 import { icon } from './icons.js';
 import { post, isCollaborator } from './store.js';
 import { isDraftId } from './liverules.js';
-import { DRAFT_SYNC_DELAY_MS, shouldPublish, remoteDraftAction, mergeDrafts, draftPreview, draftSourceLabel, isBlankDraft, SENT_KEY, parseSent, rememberSent, wasSent } from './draftsyncrules.js';
+import { DRAFT_SYNC_DELAY_MS, shouldPublish, remoteDraftAction, mergeDrafts, draftPreview, draftSourceLabel, isBlankDraft, SENT_KEY, parseSent, rememberSent, forgetSent, wasSent } from './draftsyncrules.js';
 
 const drafts = new Map();
 
@@ -37,6 +37,14 @@ function sentList() {
 export function noteSent(id, text) {
   if (typeof id !== 'string' || !id) return;
   try { localStorage.setItem(SENT_KEY, JSON.stringify(rememberSent(sentList(), id, text, Date.now()))); } catch { /* 存不了就算了 */ }
+}
+
+/** 這個輸入框現在留著的就是剛送出過的那句（被退回、取消插入、放回輸入框、叫回上一則）：它又是草稿了，不能再當成送出的清掉 */
+function keepSent(id, text) {
+  try {
+    const list = sentList();
+    if (wasSent(list, id, text)) localStorage.setItem(SENT_KEY, JSON.stringify(forgetSent(list, id, text)));
+  } catch { /* 存不了就算了 */ }
 }
 
 /** 這個對話記得的別處草稿（沒有是 null） */
@@ -76,6 +84,7 @@ export function createDraftSync(composer) {
     if (!shouldPublish(value, posted)) return;
     posted = isBlankDraft(value) ? '' : value;
     synced = posted;
+    if (posted) keepSent(id(), posted);
     noteLocal(id(), posted);
     post({ cmd: 'composerDraft', conversationId: id(), text: posted });
     if (offered && offered.text === posted) hideOffer();

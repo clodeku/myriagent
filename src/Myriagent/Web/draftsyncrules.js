@@ -116,6 +116,13 @@ export function rememberSent(list, id, text, now) {
   return rest.slice(-SENT_MAX);
 }
 
+/** 使用者又把這些字留在輸入框（沒有送出的退回來、取消插入、放回輸入框、叫回上一則）：不再算「剛送出的」，重新載入時才不會被清掉 */
+export function forgetSent(list, id, text) {
+  if (isBlankDraft(text)) return list;
+  const t = text.trim();
+  return list.filter((e) => !(e.id === id && e.text === t));
+}
+
 /** 這個對話最近送出過這些字嗎（前後空白不算） */
 export function wasSent(list, id, text) {
   if (isBlankDraft(text)) return false;

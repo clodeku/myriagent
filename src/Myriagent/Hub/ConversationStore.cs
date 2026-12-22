@@ -254,10 +254,10 @@ internal sealed class ConversationStore
     /// </summary>
     private static (List<AgentChatItem> Items, JsonReadStatus Status, string? BackupPath)? TryLoadWithTail(string path)
     {
-        if (!ItemsJsonTail.Exists(path) || !File.Exists(path))
-            return null;
         try
         {
+            if (!ItemsJsonTail.Exists(path) || !File.Exists(path))
+                return null;
             var (stream, tail) = ItemsJsonTail.Open(path, 1 << 20);
             using (stream)
             {

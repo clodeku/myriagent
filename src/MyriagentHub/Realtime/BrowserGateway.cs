@@ -62,6 +62,9 @@ internal sealed partial class BrowserGateway(
     private int dirty;
     private BrowserSnapshotData? snapshot;
     private IReadOnlyList<DraftAccount> draftAccounts = [];
+
+    /// <summary>目前快照裡帳戶與電腦的連結（<see cref="BrowserDraftRules.LinksOf"/>；只在迴圈裡讀寫）</summary>
+    private string accountLinks = string.Empty;
     private long? lastReadAt;
     private long? retryAt;
     private int failures;
@@ -243,7 +246,14 @@ internal sealed partial class BrowserGateway(
         Update(BrowserParts.Accounts, previous?.AccountsJson, next.AccountsJson, json => "{\"type\":\"accounts\",\"accounts\":" + json + "}");
         // 草稿的帳戶（步 13）：帳戶快照變了才重新解析
         if (previous is null || !string.Equals(previous.AccountsJson, next.AccountsJson, StringComparison.Ordinal))
+        {
             Volatile.Write(ref draftAccounts, BrowserDraftRules.AccountsOf(next.AccountsJson));
+            // 某台的帳戶連結搬到別的帳戶（改登別的帳號、合併）：清單與標頭的帳戶照連結對（ConversationReader），跟著重送；只有用量變時不送
+            var links = BrowserDraftRules.LinksOf(next.AccountsJson);
+            if (previous is not null && !string.Equals(accountLinks, links, StringComparison.Ordinal))
+                MarkAllConversationDevices();
+            accountLinks = links;
+        }
         Update(BrowserParts.Devices, previous?.DevicesJson, next.DevicesJson, json => "{\"type\":\"devices\",\"devices\":" + json + "}");
         // 裝置目錄變了（改名、撤銷）：對話清單與開著的標頭帶裝置名稱，跟著重送（WP4.2 步 10）
         if (previous is not null && versions[BrowserParts.Devices] != devicesVersion)

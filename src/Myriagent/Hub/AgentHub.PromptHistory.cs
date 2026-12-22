@@ -13,7 +13,22 @@ internal sealed partial class AgentHub
     {
         if (c == null || view is RemoteResponseView)
             return;
-        var prompts = c.ItemsLoaded ? AgentHubRules.RecentPrompts(c.Items) : [];
+        if (c.ItemsLoaded || c.IsDraft || c.IsReplica)
+        {
+            SendPromptHistory(view, c, requestId);
+            return;
+        }
+        // 閒置時從記憶體放掉的紀錄（AgentHub.ItemsUnload.cs）讀回來再找：以前直接回空的，選單就說沒有送過指令（2026-12-23）。很大的在背景讀，讀好才回
+        WhenItemsLoaded(c, view.Id, () =>
+        {
+            EnsureItems(c, notifyUnreadable: false);
+            SendPromptHistory(view, c, requestId);
+        });
+    }
+
+    private void SendPromptHistory(IAgentView view, ConversationState c, string? requestId)
+    {
+        var prompts = AgentHubRules.RecentPrompts(c.Items);
         Post(view, new JObject
         {
             ["type"] = "promptHistory",

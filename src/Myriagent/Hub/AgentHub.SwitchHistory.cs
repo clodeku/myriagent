@@ -97,6 +97,9 @@ internal sealed partial class AgentHub
     /// <summary>測試用：當成 app 重新啟動過（複製的工作只在記憶體）</summary>
     internal void ForgetForkSourceCopyForTest(string conversationId) => conversations[conversationId].ForkSourceCopy = null;
 
+    /// <summary>測試用：換掉複製的工作（送出的途中停在等副本的那一步）</summary>
+    internal void SetForkSourceCopyForTest(string conversationId, Task<bool> copy) => conversations[conversationId].ForkSourceCopy = copy;
+
     /// <summary>剛換過帳戶的對話：新的代理怎麼知道前情（給提示與接續訊息的文字）</summary>
     private static SwitchHistory HistoryOf(ConversationState c)
         => c.Meta is { Provider: AgentProvider.Claude, SessionStarted: true, ForkSourceTranscript: not null }

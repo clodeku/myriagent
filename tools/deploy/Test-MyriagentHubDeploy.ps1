@@ -494,11 +494,20 @@ try {
 
     Write-Host 'S12 the deploy inbox does not answer the drain (J) -> the request is withdrawn before the stop, deploy goes on'
     [System.IO.File]::WriteAllText($inboxPause, 'paused', $utf8)
+    # Two leftovers of older releases, the first one with a file in use: the second one is removed all the same.
+    $stuck12 = Join-Path $installRoot 'releases\0.0.1-aaaaaaa'
+    $free12 = Join-Path $installRoot 'releases\0.0.2-bbbbbbb'
+    foreach ($d12 in @($stuck12, $free12)) {
+        [void](New-Item -ItemType Directory -Path $d12 -Force)
+        [System.IO.File]::WriteAllText((Join-Path $d12 'in-use.dll'), 'x', $utf8)
+    }
+    $lock12 = [System.IO.File]::Open((Join-Path $stuck12 'in-use.dll'), 'Open', 'Read', 'None')
     try {
         $r = Invoke-Install (Install-Args $J)
         $left12 = @(Get-ChildItem -LiteralPath (Join-Path $dataRoot 'admin-inbox\deploy') -File -Force | Where-Object { $_.Name -like 'drain-*' })
     }
-    finally { Remove-Item -LiteralPath $inboxPause -Force -ErrorAction SilentlyContinue }
+    finally { $lock12.Dispose(); Remove-Item -LiteralPath $inboxPause -Force -ErrorAction SilentlyContinue }
+    Assert-True ((Test-Path -LiteralPath $stuck12) -and -not (Test-Path -LiteralPath $free12) -and $r.Text -match 'old release 0\.0\.1-aaaaaaa is still in use') 'S12 an old release in use does not stop the retention of the others'
     Assert-True ($r.Code -eq 0 -and (Get-Current) -eq $J.release) "S12 J deployed without a drain answer (got $($r.Code))"
     Assert-True ($r.Text -match 'drain not acknowledged within 5 s; request withdrawn') 'S12 the unanswered drain request is withdrawn'
     Assert-True ($left12.Count -eq 0) ("S12 no drain request left for the new release to execute at start (found {0})" -f (($left12 | ForEach-Object { $_.Name }) -join ', '))

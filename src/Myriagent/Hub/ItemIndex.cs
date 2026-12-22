@@ -359,6 +359,23 @@ internal sealed class ItemIndex
         return awaits;
     }
 
+    /// <summary>
+    /// 有沒有以訊息作答、還在等使用者回答的卡片（Codex 的非同步提問、Antigravity 的計畫確認）：app 重新啟動之後照樣等著的只有這一種，
+    /// 其他等待中的卡片在載入時收尾（ItemLoadRules）
+    /// </summary>
+    public bool AwaitsAnswer(List<AgentChatItem> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        SyncCards(items);
+        foreach (var item in cards)
+        {
+            if (item.AnswerAsMessage && IsAwaiting(item))
+                return true;
+        }
+
+        return false;
+    }
+
     /// <summary>等待中的項目數（改以下一則訊息回答的不算）：同 <c>items.Count(i => i.Status == Waiting &amp;&amp; !i.AnswerAsMessage)</c></summary>
     public int WaitingCount(List<AgentChatItem> items)
     {

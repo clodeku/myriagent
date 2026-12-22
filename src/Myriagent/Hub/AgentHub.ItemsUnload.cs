@@ -133,7 +133,8 @@ internal sealed partial class AgentHub
             LiveProcess: c.Session?.HasLiveProcess == true,
             BackgroundWork: HasBackgroundWork(c),
             Programs: HasPrograms(c),
-            AwaitingUser: c.WaitingCount > 0 || c.RequestItems.Values.Any(i => i.Status == AgentItemStatus.Waiting),
+            // 以訊息作答的卡（非同步提問）不算在 WaitingCount，app 重新啟動之後也不在 RequestItems：看項目本身
+            AwaitingUser: c.WaitingCount > 0 || AwaitsUser(c) || c.RequestItems.Values.Any(i => i.Status == AgentItemStatus.Waiting),
             Queued: c.Queue.Count > 0 || c.PendingAttachments.Count > 0 || c.PendingFeedback.Count > 0 || c.QueueUnread,
             Unsaved: c.ItemsUnsaved,
             Writing: itemsWriter?.IsPending(id) == true,

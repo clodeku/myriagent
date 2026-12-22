@@ -102,6 +102,12 @@ test('最近送出的訊息：記下、比對（前後空白不算）、過期�
   const raw = JSON.stringify([...list, { id: 'c9', text: 'old', at: now - D.SENT_TTL_MS - 1 }, { bad: true }]);
   assert.deepEqual(D.parseSent(raw, now + 10).map((e) => e.id), ['c1']);
   assert.deepEqual(D.parseSent('{壞掉', now), []);
+  // 又留在輸入框的（被退回、取消插入、放回輸入框）：不再算剛送出的，別的對話、別的字不動
+  const both = D.rememberSent(D.rememberSent([], 'c1', '甲', now), 'c2', '甲', now);
+  assert.equal(D.wasSent(D.forgetSent(both, 'c1', ' 甲 '), 'c1', '甲'), false);
+  assert.equal(D.wasSent(D.forgetSent(both, 'c1', '甲'), 'c2', '甲'), true);
+  assert.equal(D.forgetSent(both, 'c1', '乙').length, 2);
+  assert.equal(D.forgetSent(both, 'c1', '').length, 2);
   let many = [];
   for (let i = 0; i < D.SENT_MAX + 5; i++) many = D.rememberSent(many, 'c1', 't' + i, now + i);
   assert.equal(many.length, D.SENT_MAX);

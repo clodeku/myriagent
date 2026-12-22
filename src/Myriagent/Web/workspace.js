@@ -1025,7 +1025,7 @@ export function handleConversation(msg) {
   // 回給嵌在別頁的面板（quickChat 帶面板的記號當 paneId）
   if (typeof msg.paneId === 'string' && docks.has(msg.paneId)) { mountDock(msg.paneId, msg); return; }
   // 〔遠端〕面板裡的草稿換成了正式對話（swapDock）：open 的回覆沒有 paneId，照等著的 id 嵌回面板
-  for (const [tk, d] of docks) if (d.expect === id) { d.expect = null; mountDock(tk, msg); return; }
+  for (const [tk, d] of docks) if (d.expect === id) { mountDock(tk, msg); return; }
   let cv = convs.get(id);
   if (!cv) {
     // 已經關掉的分頁不因主動重送而重開（第二輪合併前審查 R1）
@@ -1439,6 +1439,7 @@ function mountDock(token, msg) {
   const id = msg.conversationId;
   const p = paneOf(id);
   if (!d.open) {
+    if (d.expect === id) { d.expect = null; d.wanted = false; d.carryText = ''; }
     // 面板在等回覆的期間關掉了：開在窗格裡的照常更新，否則告訴宿主不看了（草稿就此丟掉）
     if (p) { const pcv = convs.get(id); if (pcv) pcv.load(msg); } else if (!convs.has(id)) post({ cmd: 'close', conversationId: id });
     return;
@@ -1447,6 +1448,8 @@ function mountDock(token, msg) {
   // 只擋 expectDock 的等待（wanted）：swapDock 等的是草稿換成的正式對話，那段期間照舊收別的
   if (d.wanted && d.expect && d.expect !== id) { if (!p && !convs.has(id)) post({ cmd: 'close', conversationId: id }); return; }
   if (d.id && d.id !== id) releaseDock(token, true, 'replaced');
+  const carried = d.expect === id ? d.carryText : '';
+  d.carryText = '';
   d.expect = null;
   d.wanted = false;
   if (p) detachTab(p, id);
@@ -1456,6 +1459,7 @@ function mountDock(token, msg) {
   d.el.replaceChildren(cv.root);
   d.id = id;
   cv.load(msg);
+  if (carried && carried.trim()) cv.restoreText(carried);
   if (d.shown) cv.show(); else cv.hide();
   if (!msg.reload) bump(awaitingReply, id, -1);
   reportVisible(false);
@@ -1472,6 +1476,8 @@ function swapDock(id, newId) {
   if (!tk || typeof newId !== 'string' || !newId || newId === id) return false;
   const d = docks.get(tk);
   const cv = convs.get(id);
+  // 送出第一則之後又打的字：草稿的畫面要銷毀了，嵌回正式對話時放回輸入框（mountDock；同分頁的 replaceDraft）
+  d.carryText = cv ? cv.composer.ta.value : '';
   if (cv) { cv.destroy(); convs.delete(id); }
   d.id = null;
   d.expect = newId;
@@ -1500,6 +1506,7 @@ export function expectDock(token, id) {
     if (cv) { cv.destroy(); convs.delete(d.id); }
     d.id = null;
   }
+  d.carryText = '';
   d.expect = id;
   d.wanted = true;
   d.el.replaceChildren(h('div', { class: 'qc-swap' }, icon('clock'), h('span', { text: '載入對話中…' })));
@@ -1507,14 +1514,16 @@ export function expectDock(token, id) {
   return true;
 }
 
-/** 面板等著的對話被關掉了（不存在、已刪除）：不等了，告訴面板（onChange 的 'failed'）。回 true＝已處理 */
+/** 面板等著的對話被關掉了（不存在、已刪除）：不等了，告訴面板（onChange 的 'failed'，第三個參數帶草稿換過來時留著的字）。回 true＝已處理 */
 function failDock(id) {
   for (const d of docks.values()) {
     if (d.expect !== id) continue;
+    const text = d.carryText || '';
+    d.carryText = '';
     d.expect = null;
     d.wanted = false;
     d.el.replaceChildren();
-    if (d.onChange) d.onChange(null, 'failed');
+    if (d.onChange) d.onChange(null, 'failed', { id, text });
     return true;
   }
   return false;
@@ -1526,7 +1535,7 @@ function failDock(id) {
  */
 export function releaseDock(token, notify = true, reason = 'released') {
   const d = docks.get(token);
-  if (d && !d.id && d.expect) { d.expect = null; d.wanted = false; d.el.replaceChildren(); return; }
+  if (d && !d.id && d.expect) { d.expect = null; d.wanted = false; d.carryText = ''; d.el.replaceChildren(); return; }
   if (!d || !d.id) return;
   const id = d.id;
   d.id = null;

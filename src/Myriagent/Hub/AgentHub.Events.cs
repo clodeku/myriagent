@@ -692,8 +692,10 @@ internal sealed partial class AgentHub
         accounts.ReportTurnCompleted(c.Meta.AccountId);
         // 代理可能在這一輪新增或調整了工作資料夾的 .agents/ Skills／Workflows／Agents：背景重掃一次
         RequestAntigravityWorkspaceScan(c, force: true);
-        // CLI 熱更新：自動接續的狀態清掉；等著換版的對話現在處理（閒置的關程序，下一則訊息用新版）
-        OnTurnEndedForRestart(c);
+        // CLI 熱更新：自動接續的狀態清掉；等著換版的對話現在處理（閒置的關程序，下一則訊息用新版）。
+        // 下面馬上在同一個程序換模型接著做的不處理：先關了程序，接續訊息就送不出去、對話停在那裡（2026-12-23）；接著的那一輪照執行中的規則換版
+        if (!changingModel || userSwitch != null)
+            OnTurnEndedForRestart(c);
 
         // 執行中手動換帳戶：立即換的這一輪被停下（或失敗）就換過去並隱藏送出接續訊息；停止還沒生效這一輪就自己做完了，只換帳戶（同沒在執行時），
         // 排隊的訊息照常在新帳戶送。這一輪結束時才換的只換帳戶（正常結束時排隊的訊息在新帳戶送，停止與失敗照常暫停佇列），

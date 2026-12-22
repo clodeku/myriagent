@@ -86,7 +86,10 @@ internal sealed partial class AgentHub
         /// <summary>留守的舊程序（換帳戶時還有背景工作在跑的；通常沒有或只有一個，最多 CarriedWorkRules.MaxCarried）。只在記憶體</summary>
         public readonly List<CarriedSession> Carried = new();
 
-        /// <summary>留守的背景工作的結果，還沒交給代理的（對話執行中、排隊暫停時先留著）。只在記憶體</summary>
+        /// <summary>
+        /// 留守的背景工作的結果，還沒交給代理的（對話執行中、排隊暫停時先留著）。改動之後要 <see cref="StoreCarriedResults"/>：
+        /// 跟著 meta.json 存（app 換版、重開之後照樣交給代理）
+        /// </summary>
         public readonly List<CarriedResult> CarriedResults = new();
     }
 
@@ -426,6 +429,8 @@ internal sealed partial class AgentHub
         if (!string.IsNullOrEmpty(stopId) && !carried.Reported.Add(stopId))
             return false;
         c.CarriedResults.Add(result);
+        StoreCarriedResults(c);
+        SaveConversation(c, saveItems: false);
         Journal("carry.result", c, new JObject
         {
             ["from"] = carried.AccountId,
@@ -566,12 +571,7 @@ internal sealed partial class AgentHub
         var live = carried.Work.Count > 0 ? carried.Work : null;
         if (live != null && lostWhy != null)
         {
-            var lost = live.Tools.Where(t => string.IsNullOrEmpty(t.StopId) || !carried.Reported.Contains(t.StopId)).ToList();
-            foreach (var tool in lost)
-                results |= AddCarriedResult(c, carried, tool.StopId, new CarriedResult(CarriedWorkRules.Label(tool), CarriedOutcome.Lost, Why: lostWhy));
-            // 沒對到工具的背景工作：至少讓代理知道有東西被停了
-            if (lost.Count == 0 && live.Tools.Count == 0)
-                results |= AddCarriedResult(c, carried, null, new CarriedResult(live.Count > 1 ? $"{live.Count} 個背景工作" : "背景工作", CarriedOutcome.Lost, Why: lostWhy));
+            results |= AddLostWork(c, carried, lostWhy);
             if (IsLive(c))
             {
                 EnsureItems(c);
@@ -611,6 +611,71 @@ internal sealed partial class AgentHub
             CheckBarrier(carried.Provider);
         if (results)
             ContinueAfterCarried(c);
+    }
+
+    /// <summary>還沒交給代理的結果放進 meta（跟著下一次存檔寫進 meta.json）</summary>
+    private static void StoreCarriedResults(ConversationState c)
+        => c.Meta.CarriedResults = c.CarriedResults.Count > 0 ? c.CarriedResults.ToArray() : null;
+
+    /// <summary>app 停了超過這麼久才重開：還沒交給代理的結果不自動送（同中斷的一輪超過 1 小時不自動接續）</summary>
+    private static readonly TimeSpan CarriedResultMaxAge = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// 啟動時：上次還沒交給代理的結果放回來——剛換版、重開的照常交給代理（對話閒置時的維護、接回的那一輪結束時）；
+    /// 停下很久的不為它叫醒代理，附在下一則送出的訊息後面（同使用者自己停掉的）
+    /// </summary>
+    private void LoadCarriedResults(ConversationState c)
+    {
+        if (c.Meta.CarriedResults is not { Length: > 0 } saved)
+            return;
+        // app 停了多久看 meta.json 最後寫入的時間（執行中的每 30 秒與結束時都會寫；UpdatedAt 是這一輪開始的時間，很長的一輪會被當成很久以前）
+        bool stale;
+        try
+        {
+            stale = DateTime.Now - File.GetLastWriteTime(store.GetMetaPath(c.Meta.Id)) > CarriedResultMaxAge;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            stale = true;
+        }
+        c.CarriedResults.AddRange(saved.Where(r => r is { Label: not null }).Select(r => stale ? r with { Quiet = true } : r));
+    }
+
+    /// <summary>
+    /// app 結束之前（關程序之前）：留守的程序跟著結束。從清單消失、還沒等到結束事件的照記成結束了；還在跑的——這個對話的程序已經放開、
+    /// 由新版接回的（代理主機）記成被中斷：接回成功後 running.json 不再說它們被停掉，沒有別的地方會告訴代理。
+    /// 其他對話照舊由 running.json（或 resume.json）請代理確認，這裡不重複記
+    /// </summary>
+    private void KeepCarriedOnExit()
+    {
+        foreach (var c in conversations.Values.Where(c => c.Carried.Count > 0 && !c.IsReplica && IsLive(c)).ToList())
+        {
+            bool reattached = c.Restart.Plan is { Detached: not null };
+            foreach (var carried in c.Carried.Where(k => !k.Retired))
+            {
+                foreach (var tool in carried.Unreported)
+                    AddCarriedResult(c, carried, tool.StopId, EndedWithoutDetail(carried, tool));
+                carried.Unreported.Clear();
+                if (reattached)
+                    AddLostWork(c, carried, "Clode Myriagent 更新時，原本的程序跟著結束了");
+            }
+        }
+    }
+
+    /// <summary>留守的程序還在跑的背景工作都記成被中斷；回傳有沒有記下</summary>
+    private bool AddLostWork(ConversationState c, CarriedSession carried, string why)
+    {
+        if (carried.Work.Count < 1)
+            return false;
+        bool added = false;
+        var lost = carried.Work.Tools.Where(t => string.IsNullOrEmpty(t.StopId) || !carried.Reported.Contains(t.StopId)).ToList();
+        foreach (var tool in lost)
+            added |= AddCarriedResult(c, carried, tool.StopId, new CarriedResult(CarriedWorkRules.Label(tool), CarriedOutcome.Lost, Why: why));
+        // 沒對到工具的背景工作：至少讓代理知道有東西被停了
+        if (lost.Count == 0 && carried.Work.Tools.Count == 0)
+            added |= AddCarriedResult(c, carried, null,
+                new CarriedResult(carried.Work.Count > 1 ? $"{carried.Work.Count} 個背景工作" : "背景工作", CarriedOutcome.Lost, Why: why));
+        return added;
     }
 
     /// <summary>對話被刪、帳戶被移除的對話、app 結束：留守的程序直接關掉（不記結果、不加提示）</summary>
@@ -732,6 +797,7 @@ internal sealed partial class AgentHub
             return false;
         }
         c.CarriedResults.Clear();
+        StoreCarriedResults(c);
         c.CarriedNotContinued = 0;
         int continues = BackgroundWorkRules.NoteAutoContinue(c.BackgroundContinueTimes, now);
         var stillRunning = BackgroundWorkRules.Labels(CarriedTools(c));
@@ -790,6 +856,7 @@ internal sealed partial class AgentHub
             // 結果那一段也列出還在跑的，不必另外說明
             sb.Append(CarriedWorkRules.ResultsAppendix(results, BackgroundWorkRules.Labels(running)));
             c.CarriedResults.Clear();
+            StoreCarriedResults(c);
         }
         else
         {
@@ -806,6 +873,8 @@ internal sealed partial class AgentHub
             Restore = () =>
             {
                 c.CarriedResults.InsertRange(0, results);
+                StoreCarriedResults(c);
+                SaveConversation(c, saveItems: false);
                 c.CarriedNotContinued = notContinued;
                 foreach (var k in unbriefed)
                     k.Briefed = false;

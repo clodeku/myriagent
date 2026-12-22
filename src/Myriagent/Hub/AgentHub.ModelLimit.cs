@@ -67,8 +67,14 @@ internal sealed partial class AgentHub
     /// <summary>「改用 Opus 5.6 繼續」（modelLimitSwitch）：已經開始別的一輪、換過帳戶的不做</summary>
     private void SwitchLimitedModel(ConversationState? c)
     {
-        if (c?.ModelLimit is not { } offer || c.Running || IsRestartInFlight(c))
+        if (c?.ModelLimit is not { } offer || c.Running)
             return;
+        // 程序正在換版、CLI 正在更新：隱藏送出排不進佇列（DeferSendDuringRestart 只提示），按鈕留著、等好了再按
+        if (IsRestartInFlight(c) || IsCliUpdateBlocking(c.Meta.Provider))
+        {
+            Toast($"{UpdatingSubject(c.Meta.Provider)}，請稍候再按「改用 {offer.Fallback.Label} 繼續」");
+            return;
+        }
         _ = ContinueOnOtherModelAsync(c, offer);
     }
 
@@ -78,7 +84,8 @@ internal sealed partial class AgentHub
     /// </summary>
     private async Task ContinueOnOtherModelAsync(ConversationState c, ModelLimitOffer offer)
     {
-        var steps = AccountSwitchRules.RecentSteps(c.Items);
+        // 閒置時紀錄可能已經從記憶體放掉（AgentHub.ItemsUnload.cs）：先讀回來，接續訊息才列得出最近做過的事
+        var steps = AccountSwitchRules.RecentSteps(EnsureItems(c, notifyUnreadable: false));
         Log.Info($"對話 {c.Meta.Id} 的 {offer.Limited} 額度用完：在同一個帳戶改用 {offer.Fallback.Value} 繼續");
         ForgetModelLimit(c);
         ForgetModelSwitch(c);
@@ -100,6 +107,13 @@ internal sealed partial class AgentHub
         // 等的時候使用者自己送出了、換了帳戶或模型、刪掉了對話：不再接著送
         if (disposed || !IsLive(c) || c.Running || c.Meta.Model != offer.Fallback.Value)
             return;
+        // 等的時候開始換版了（關掉閒置的程序）：接續訊息送不出去，留下「改用…繼續」的按鈕，不能就這樣停著
+        if (IsRestartInFlight(c))
+        {
+            c.ModelLimit = offer;
+            MarkHeaderDirty(c);
+            return;
+        }
         var notice = ModelLimitRules.BuildSwitchedNotice(accounts.Find(c.Meta.AccountId)?.Label, offer.Limited, offer.ResetsAt, offer.Fallback.Label, AccountSwitchClock());
         await SendCoreAsync(c, ModelLimitRules.BuildContinuation(offer.Limited, steps), new List<AgentAttachment>(),
             hiddenNotice: notice, hiddenNoticeKind: AgentNoticeKind.AccountSwitch, rememberLocal: false, returnHome: false);

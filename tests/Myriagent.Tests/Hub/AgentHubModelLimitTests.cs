@@ -1,6 +1,7 @@
 using Myriagent.Accounts;
 using Myriagent.Agents;
 using Myriagent.Hub;
+using Myriagent.Tests.TestSupport;
 using Myriagent.Usage;
 using Newtonsoft.Json.Linq;
 
@@ -123,6 +124,30 @@ public class AgentHubModelLimitTests
         h.Command(h.Main, "modelLimitSwitch", new { conversationId = id });
         await h.Ui.DrainAsync();
         s1.Sent.All.Count.Should().Be(after);
+    }
+
+    [Fact]
+    public async Task 換版的途中改用Opus_接續訊息照樣送得出去()
+    {
+        // 這一輪結束就處理換版（關掉閒置的程序）的話，接著要送的接續訊息會被丟掉、對話停在那裡
+        using var h = NewHarness();
+        var old = CliIdentities.Claude("2.1.295", fileId: 1);
+        await h.SwitchCliAsync(AgentProvider.Claude, null, old);
+        h.Command(h.Main, "setting", new { key = "modelLimitStay", value = true });
+        var (id, s1) = Start(h, h.Claude);
+        h.ProcessStarted(s1, "p1", old);
+        h.Raise(s1, new AgentToolStartedEvent("t1", "執行指令", "bash", "dotnet build", "dotnet build"));
+        s1.SafePoint = false;
+        h.Raise(s1, new AgentSafePointChangedEvent(ToolRunning: true, WaitingForUser: false, HasLiveBackgroundWork: false));
+        await h.SwitchCliAsync(AgentProvider.Claude, old, CliIdentities.Claude("2.1.297", fileId: 2));
+        s1.SafePoint = null;
+        int sent = h.Sessions.Sum(s => s.Sent.Count);
+
+        HitModelLimit(h, s1);
+
+        await h.WaitUntilAsync(() => h.Sessions.Sum(s => s.Sent.Count) > sent, "改用 Opus 接著做");
+        h.Sessions.SelectMany(s => s.Sent.All).Last().Settings.Model.Should().Be("opus");
+        h.IsRunning(id).Should().BeTrue();
     }
 
     [Theory]

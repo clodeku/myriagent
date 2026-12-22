@@ -710,6 +710,20 @@ internal sealed class AgentConversation
     public BackgroundWatchLog? BackgroundWatch { get; set; }
 
     /// <summary>
+    /// 有以訊息作答的卡片（Codex 的非同步提問、Antigravity 的計畫確認）還在等使用者回答（2026-12-23）：這種卡 app 重新啟動之後照樣等著，
+    /// 紀錄卻要用到才讀進來——讀進來之前「等你回應」的標記靠它。存檔時照項目更新，載入之後以項目為準。
+    /// 可為 null、沒有在等（null）時不寫進 meta.json，前一版忽略。只在這台有意義（上線的是算好的 waiting）
+    /// </summary>
+    public bool? AwaitsAnswer { get; set; }
+
+    /// <summary>
+    /// 換帳戶時留在舊程序跑完的背景工作（Hub/AgentHub.Carried.cs）的結果，還沒交給現在的代理的（2026-12-23）：app 換版時對話的這一輪由新版接回、
+    /// 照常執行，結果只放在記憶體的話就沒有人告訴代理——它被告知「結果會送來、不要重跑」，就一直等。整個換掉、不就地改。
+    /// 可為 null、沒有時（null）不寫進 meta.json，前一版忽略。只在這台有意義（不上線）
+    /// </summary>
+    public CarriedResult[]? CarriedResults { get; set; }
+
+    /// <summary>
     /// Claude 回報的快取過期後整份重送的額度成本（get_context_usage 的 coldResumeQuota）：送出前的快取提醒以它算這一則約用掉
     /// 5 小時額度的幾 %（網頁 claudeoptrules.cacheResumeWarning）。每一輪之後的回應更新；CLI 不知道價格（沒有訂閱方案）時是 null、不提醒。
     /// 記在 meta 是因為使用者常在 app 重開之後才回到閒置的對話。可為 null、null 時不寫進 meta.json，前一版忽略。只在這台有意義（不上線）
@@ -734,6 +748,35 @@ internal sealed record QuotaWait(string AccountId, DateTimeOffset Until);
 /// <param name="AccountId">要換到的帳戶</param>
 /// <param name="RememberAccount">false＝遠端選的（換過去時不改「上次使用的帳戶」）</param>
 internal sealed record DeferredAccountSwitch(string AccountId, bool RememberAccount);
+
+/// <summary>留守的背景工作怎麼結束的（<see cref="CarriedResult"/>；存成名稱）</summary>
+[JsonConverter(typeof(StringEnumConverter))]
+internal enum CarriedOutcome
+{
+    /// <summary>做完了</summary>
+    Completed,
+
+    /// <summary>失敗</summary>
+    Failed,
+
+    /// <summary>被停止（使用者按了停止，或 CLI 回報 stopped／killed）</summary>
+    Stopped,
+
+    /// <summary>跟著程序一起沒了、結果不明（留守的程序意外結束、CLI 更新、app 更新、帳戶被移除…）</summary>
+    Lost,
+}
+
+/// <summary>
+/// 一個留守的背景工作的結果，等著交給現在的代理（Hub/AgentHub.Carried.cs、<see cref="AgentConversation.CarriedResults"/>）
+/// </summary>
+/// <param name="Label">「執行指令：npm test」（BackgroundWorkRules.Labels 的寫法）</param>
+/// <param name="Summary">CLI 給的摘要；背景子代理的是它最後的回報（<paramref name="SummaryIsReport"/>）</param>
+/// <param name="Output">輸出的尾端（已解碼、已截短）；沒有是 null</param>
+/// <param name="OutputFile">完整的輸出檔（代理可以自己讀）；沒有是 null</param>
+/// <param name="Why">Lost 的原因（給代理與使用者看的一句話）</param>
+/// <param name="Quiet">不因此叫代理接著處理（使用者自己按了停止）：只在下一則送出時順便告訴代理</param>
+internal sealed record CarriedResult(string Label, CarriedOutcome Outcome, string? Summary = null, string? Output = null, string? OutputFile = null,
+    bool SummaryIsReport = false, string? Why = null, bool Quiet = false);
 
 /// <summary>背景工作健檢的檢查紀錄（<see cref="AgentConversation.BackgroundWatch"/>；整個換掉、不就地改）</summary>
 /// <param name="Sent">自動請代理檢查的時間（只留 24 小時內的：限制一個對話一天檢查幾次）</param>

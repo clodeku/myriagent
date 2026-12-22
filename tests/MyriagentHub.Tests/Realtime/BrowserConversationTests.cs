@@ -643,6 +643,48 @@ public sealed class BrowserConversationTests
         messages[3]["items"]![0]!["deviceName"]!.Value<string>().Should().Be("新的名字", "清單重讀（名稱在 device_streams）");
     }
 
+    [Fact]
+    public async Task 帳戶連結搬到別的帳戶_開著的標頭與清單重送_只有用量變時不送()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync();
+        await h.SeedAsync(device, C1, 1);
+        // 對話的 localAccountId 是 acc-1（ConversationSamples.Meta）；deviceSeq 接在 SeedAsync 的兩則之後
+        async Task<string> LinkAsync(string identity, params SyncEvent[] events)
+        {
+            (await EventLogTests.AppendAsync(h.Host, device, EventLogTests.Batch([.. events, EventLogTests.Ev(events.Length == 0 ? 3 : 5, SyncEventKinds.LinkUpsert, EventLogTests.Link("acc-1", identity))])))
+                .Ack.Results.Should().OnlyContain(r => r.Rejected == null);
+            using var read = h.Host.Services.GetRequiredService<MyriagentHub.Data.SyncWriter>().OpenRead();
+            return (string)MyriagentHub.Data.SqliteSetup.Scalar(read, $"SELECT logical_account_id FROM account_links WHERE device_id = '{device}' AND local_account_id = 'acc-1'")!;
+        }
+        string Accounts(string linked, int used) => $$"""[{"id":"{{linked}}","provider":"Claude","usage":{{used}},"devices":[{"deviceId":"{{device}}","status":"ready"}]}]""";
+        var first = await LinkAsync("claude:org1:a@example.com");
+        h.Source.Current = h.Source.Current with { AccountsJson = Accounts(first, 1) };
+        var (a, _) = await h.ReadyAsync("b1");
+        (await h.OpenAsync(a, C1))["header"]!["accountId"]!.Value<string>().Should().Be(first);
+
+        async Task<List<JObject>> AfterAsync(string accounts, int count)
+        {
+            h.Source.Current = h.Source.Current with { AccountsJson = accounts };
+            h.Gateway.MarkDirty(BrowserParts.Accounts);
+            h.Time.Advance(TimeSpan.FromSeconds(1));
+            await h.RunAsync();
+            var messages = await a.TakeAsync(count);
+            await a.AssertNothingAsync("沒有別的");
+            return messages.ToList();
+        }
+
+        (await AfterAsync(Accounts(first, 2), 1)).Single()["type"]!.Value<string>().Should().Be("accounts", "只有用量變");
+
+        // 那台改登別的帳號：連結搬到別的邏輯帳戶（對話自己沒有變更）
+        var second = await LinkAsync("claude:org2:b@example.com", EventLogTests.Ev(4, SyncEventKinds.LinkRemoved, new LinkRemovedPayload("acc-1")));
+        second.Should().NotBe(first);
+        var after = await AfterAsync(Accounts(second, 2), 4);
+        after.Select(m => m["type"]!.Value<string>()).Should().Equal("accounts", "header", "composer", "conversations");
+        after[1]["header"]!["accountId"]!.Value<string>().Should().Be(second);
+        after[3]["items"]![0]!["accountId"]!.Value<string>().Should().Be(second);
+    }
+
     // ───── init（D42） ─────
 
     [Fact]

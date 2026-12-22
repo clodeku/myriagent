@@ -112,6 +112,61 @@ public class AgentHubQuotaWaitTests
     }
 
     [Fact]
+    public void 還有背景工作在跑_時間到了照樣接著做()
+    {
+        // 開著預覽伺服器這類不會結束的背景指令：以前要等它結束，額度重置了也永遠不會接著做
+        using var h = NewHarness(out var clock);
+        var (id, s1) = h.StartConversation(h.Main, h.Claude, "把建置修好");
+        s1.HasLiveBackgroundWork = true;
+        s1.LiveBackgroundTools = [new AgentBackgroundTool("執行指令", "bash", "npm run dev", null, StopId: "b1")];
+        h.Raise(s1, new AgentBackgroundWorkEvent(1, s1.LiveBackgroundTools));
+        HitLimit(h, s1);
+        SettleRefresh(h);
+        h.Conversation(id)!.QuotaWait.Should().NotBeNull();
+
+        clock.Value = Reset + QuotaWaitRules.Grace + TimeSpan.FromSeconds(1);
+        s1.BackgroundIsOwnTurnOnly = true;
+        Maintain(h);
+        s1.Sent.Count.Should().Be(1, "代理自己開的一輪還沒完：下次再看");
+
+        s1.BackgroundIsOwnTurnOnly = false;
+        Maintain(h);
+        s1.Disposed.Should().BeFalse("同一個程序：背景工作不受影響");
+        s1.Sent.All.Should().HaveCount(2).And.Subject.Last().Input.Text.Should().Contain("額度已重置");
+        h.IsRunning(id).Should().BeTrue();
+    }
+
+    [Fact]
+    public void 換過去的帳戶也用完了_原帳戶恢復_換回去而且接著做()
+    {
+        // 換回原帳戶（只換、不送接續訊息）比等待先到的話，等待看到帳戶換了就取消，工作停在那裡
+        using var h = new HubHarness();
+        var now = Now;
+        h.Hub.AccountSwitchClock = () => now;
+        var (id, s1) = h.StartConversation(h.Main, h.Claude, "把建置修好");
+        HitLimit(h, s1, Now.AddHours(1));
+        h.Conversation(id)!.AccountId.Should().Be(h.Claude2.Id, "先換到副帳戶");
+        var s2 = h.Sessions[^1];
+        h.Raise(s2, new AgentSessionStartedEvent("sess-2", null, null));
+        SettleRefresh(h);
+        SeedUsage(h, h.Claude2.Id, new UsageWindow(UsageRules.SessionKey, "5 小時", 100, Now.AddHours(5), Locked: true));
+        HitLimit(h, s2, Now.AddHours(5));
+        SettleRefresh(h);
+        h.Conversation(id)!.QuotaWait.Should().NotBeNull("兩個都用完：等");
+        h.Conversation(id)!.QuotaHome.Should().NotBeNull();
+
+        now = Now.AddHours(1) + AccountSwitchRules.ReturnGrace + TimeSpan.FromMinutes(1);
+        SeedUsage(h, h.Claude.Id, new UsageWindow(UsageRules.SessionKey, "5 小時", 5, now.AddHours(5)));
+        var sent = h.Sessions.Sum(s => s.Sent.Count);
+        Maintain(h);
+
+        h.Conversation(id)!.AccountId.Should().Be(h.Claude.Id);
+        h.Conversation(id)!.QuotaWait.Should().BeNull();
+        h.IsRunning(id).Should().BeTrue("換過去就接著做");
+        h.Sessions.Sum(s => s.Sent.Count).Should().Be(sent + 1);
+    }
+
+    [Fact]
     public void 使用者自己送出_不再等()
     {
         using var h = NewHarness(out _);

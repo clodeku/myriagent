@@ -1618,6 +1618,8 @@ export class ConvView {
     this.sending.splice(i, 1);
     clearTimeout(entry.timer);
     entry.node.remove();
+    // 「結果不明，請看對話內容確認」說的就是它：確認送到（或移除、重新送出）之後收掉
+    if (entry.state === 'unknown' && this.composer && !this.sending.some((s) => s.state === 'unknown')) this.composer.showSettle(null);
     if (!this.sending.length) this.afterChange(false);
   }
 
@@ -2716,10 +2718,11 @@ export class ConvView {
     const over = box.hidden || !box.clientWidth ? 0 : this.titleRun.offsetWidth - box.clientWidth;
     const on = over > 1;
     box.classList.toggle('marquee', on);
-    if (!on) return;
-    box.style.setProperty('--mq-dist', -Math.ceil(over) + 'px');
-    box.style.setProperty('--mq-dur', Math.max(5, over / 21).toFixed(1) + 's');
-    this.fitPrompt();
+    if (on) {
+      box.style.setProperty('--mq-dist', -Math.ceil(over) + 'px');
+      box.style.setProperty('--mq-dur', Math.max(5, over / 21).toFixed(1) + 's');
+    }
+    this.fitPrompt(); // 標題放得下時「最近的指令」那一行照樣要量
   }
 
   // ───── 重新命名、帳戶、資料夾、更多 ─────
