@@ -11,6 +11,9 @@ export const LOGIN_MAX_MS = 16 * 60_000;
 /** 遠端「立即檢查」最多等多久（同 dashboard.js 本機的 CLI_CHECK_TIMEOUT） */
 export const CLI_CHECK_TIMEOUT_MS = 3 * 60_000;
 
+/** 登入過、現在不能用了的說明開頭（同 loginrules.js 的 LOGIN_ENDED） */
+const LOGIN_ENDED = /^登入已(到期|失效)/;
+
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (typeof v === 'string' && v ? v : null);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -376,7 +379,8 @@ function baseCellActions(v, c, provider, accountId, deviceId, name, allowed) {
 
   switch (v.kind) {
     case 'ready':
-      if (v.expiring !== 'expired') return logouts('登出這台');
+      // 剩 3 天內就能提前重新登入（2026-12-23；以前要等到期）：重新登入才會重新起算
+      if (v.expiring !== 'expired' && v.expiring !== 'soon') return logouts('登出這台');
       switch (provider) {
         case 'Claude': return [login('relogin', '在那台重新登入'), logout('登出這台')];
         default: return logouts('登出這台');
@@ -520,10 +524,13 @@ export function cliCheckResult(deviceName, cliOfDevice, order) {
   return { text: `${name} 檢查完成` + (parts.length ? '：' + parts.join('；') : ''), level };
 }
 
-/** 追蹤用的格子種類：ready 但登入已到期另記 'expired'（那不是可以用的登入） */
+/**
+ * 追蹤用的格子種類：ready 但登入已到期另記 'expired'（那不是可以用的登入）、快到期另記 'soon'（提前重新登入：完成後到期往後延、變成 'ready'；
+ * 沒有完成的照舊是 'soon'，不能當成登入成功）
+ */
 function watchKind(cell) {
   if (!isObj(cell)) return 'none';
-  if (cell.kind === 'ready') return cell.expiring === 'expired' ? 'expired' : 'ready';
+  if (cell.kind === 'ready') return cell.expiring === 'expired' || cell.expiring === 'soon' ? cell.expiring : 'ready';
   return str(cell.kind) || 'none';
 }
 
@@ -549,9 +556,10 @@ export function loginPending(ctx, view, nowMs, kind, commandId) {
 }
 
 function endedText(pending, cell, name) {
-  const why = isObj(cell) ? str(cell.statusText) : null;
-  // 「尚未登入…」是那台的預設說明（AccountRules.DescribeStatus），說不出原因：改寫常見原因；D15 的身分不符說明、錯誤訊息照原樣
-  if (why && !why.startsWith('尚未登入')) return `${name} 的登入沒有完成：${why}`;
+  // 提前或到期後重新登入沒有完成時，那一格還是原本的「已登入」：說不出原因
+  const why = isObj(cell) && cell.kind !== 'ready' ? str(cell.statusText) : null;
+  // 「尚未登入…」「登入已到期…」是那台的預設說明（AccountRules.DescribeUnavailable），說不出原因：改寫常見原因；D15 的身分不符說明、錯誤訊息照原樣
+  if (why && !why.startsWith('尚未登入') && !LOGIN_ENDED.test(why)) return `${name} 的登入沒有完成：${why}`;
   switch (pending.provider) {
     case 'Codex': return `${name} 的登入沒有完成（常見原因：ChatGPT 的安全性設定沒有開啟裝置碼登入、驗證碼過期或被取消）`;
     case 'Grok': return `${name} 的登入沒有完成（常見原因：驗證碼過期（10 分鐘）或被取消）`;

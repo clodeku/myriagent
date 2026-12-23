@@ -485,6 +485,10 @@ app 更新排空完成、要換版之前，宿主向每個視窗要輸入框裡�
 ```jsonc
 { "type": "sendRejected", "conversationId": "c1", "text": "原本的訊息", "reason": "工作資料夾不存在：D:\\gone，請重新選擇" }
 ```
+帳戶不能用時的原因寫清楚是哪一種（2026-12-23 使用者要求：登入到期不說明，會以為程式壞掉）：「「Claude」登入已到期（12/23 20:10），請重新登入（Claude 的登入每次約 30 天，到期就要重新登入）」；
+遠端的在 `commandResult` 的 `message`。網頁另外在輸入框上方常駐一列（`composer.renderLogin`、`loginrules.loginBand`）：對話用的帳戶未登入、登入到期、失效時說明原因與「重新登入」——
+這台的送 `accountLogin`；瀏覽器版送 `accountLoginDevice`、接著切到儀表板的帳戶卡（登入網址、貼授權碼），剩 1 天內就先提醒；桌面上其他電腦的對話沒有按鈕（登入網址只有那台與瀏覽器版拿得到）。
+
 `reason`（2026-10-23，選用）：沒有送出的原因，和同時送的錯誤 `toast` 同一段文字；只給本機的視窗——遠端（瀏覽器版、其他電腦經伺服器轉來的）的 `sendRejected` 形狀不變、沒有這個欄位，`text` 是空的也不送。本機只附檔、沒打字的被拒時 `text` 是空字串（網頁以它對上只附檔的那則，輸入框不還原）。
 
 **送出中**（2026-10-23，只在網頁，不是新的訊息）：按下送出到宿主回傳這則使用者訊息的 `item` 之間，宿主要檢查工作資料夾、存檔、插進這一輪，遠端還要繞伺服器與那台電腦一圈；網頁先在所有項目之後畫一則虛線框、寫「送出中…」的（`Web/sendrules.js`、`ConvView.addSending`）。收掉（換成正式的或交給佇列）的時機：
@@ -492,7 +496,7 @@ app 更新排空完成、要換版之前，宿主向每個視窗要輸入框裡�
 - `composer.queue` 裡有它（文字照宿主的寫法：有附件時加「（附 N 個檔案）」）而且不是 `composer.steering` 那則：排進佇列了，由佇列顯示。
 
 真的沒有送出時**留在對話欄**、標出原因（`sendrules.failureOf`），下方有「重新送出」「放回輸入框」「移除」，標題列閃一下：
-- **沒有送出**（紅）：`sendRejected`（原因是 `reason`，沒有時只寫「沒有送出」），或〔遠端〕這則 `send` 的 `commandResult` 是 `rejected`（原因照 `code`）；
+- **沒有送出**（紅）：`sendRejected`（原因是 `reason`，沒有時只寫「沒有送出」），或〔遠端〕這則 `send` 的 `commandResult` 是 `rejected`（原因用 `message`〔2026-12-23 起；以前只照 `code` 寫「那台電腦沒有接受」〕，沒有說明的照 `code`）；
 - **不確定有沒有送出**（琥珀）：〔遠端〕`commandResult` 是 `unknown`，或本機 90 秒都沒對上（另跳錯誤提示）；之後使用者訊息照樣到了就換成正式的；
 - 兩個通知先後都到時，確定的蓋過不確定的、有原因的蓋過沒有原因的（`failureUpdates`）；字照舊依上面的規則還回輸入框，之後再送同樣的文字（按「重新送出」或從輸入框送）就收掉舊的標示；
 - 〔遠端〕`commandResult` 是 `done`：寫「已送到那台電腦，等待同步…」，使用者訊息經同步拉回來時換掉，5 分鐘都沒到就安靜收掉（已經確定送出）。
@@ -903,7 +907,7 @@ app 更新排空完成、要換版之前，宿主向每個視窗要輸入框裡�
 | `copyItem` | `conversationId`、`itemId` | 代理回覆的「複製」：宿主把這則（Assistant）的 Markdown 原文寫入剪貼簿（網頁只有轉好的 HTML） |
 | `popout` | `conversationId` | 在新視窗開這個對話。草稿不能彈出（宿主忽略；網頁對草稿停用這個按鈕與選單項目） |
 | `accountAdd` | `provider`（"Claude"／"Codex"／"Antigravity"／"Grok"）、`label`、`color`；〔同步〕`logicalAccountId`（選用） | 新增獨立帳戶（建立隔離的設定資料夾）並立即開始登入。不能新增隔離帳戶的（`ProviderView.isolatedAccounts` 為 false：Antigravity）改為加入本機預設帳戶，檢查登入狀態、沒登入才開始登入；已經有這種帳戶時忽略（宿主送 toast 說明）。〔同步〕帶 `logicalAccountId`（不是 JSON null）＝「在這台登入」目錄裡有、這台還沒有的帳戶（`AccountView.remoteOnly`），`provider`、`label`、`color` 一律不看：宿主依序檢查格式（`la_`＋26 字）、這台已配對、目錄裡有、種類是 Claude 或 Codex、這台還沒有本機帳戶連結到它、也還沒有別的本機帳戶宣告它，通過才以目錄的名稱（照目錄的規則清理，上限 60 字）與顏色建一個隔離帳戶、存下宣告並開始登入（Claude 帶目錄的預期信箱 `--email`；信箱不是單純的 ASCII 信箱就不帶），之後由 `link.upsert` 連結到它（登入的身分不符時標成身分不符，不自動連結到別的）。不合格時只對送指令的視窗送 `toast`（error）說明原因，**不會落回一般新增** |
-| `accountLogin` | `accountId`；〔帳戶目錄〕`method`（選用） | 登入或重新登入。〔同步〕Claude 帳戶已對應（目錄的連結）或宣告了目錄的邏輯帳戶時，登入帶目錄的預期信箱 `--email`（不合格的信箱不帶）。〔帳戶目錄〕`method:"deviceCode"`＝Codex 的裝置碼登入（只在桌面、本機發起；`AccountView.deviceCodeLogin` 為 true 時才提供）：宿主以 app-server 取得驗證碼（網址主機一定是 `auth.openai.com`，不合格就取消），顯示在 `accountLogin` 訊息的 `message` 與 `deviceCode`，不開瀏覽器；取消或逾時（最長 15 分鐘）就撤回；不支援、失敗都不退回一般登入。帳戶不是 Codex，或是已登入（狀態不是 notLoggedIn）的系統預設 Codex 帳戶時，直接以 `accountLogin`（`done:true`、`success:false`）說明原因。`method` 沒帶或是 null＝原本的登入；其他值整個指令忽略（宿主記一筆）。使用前要先在 ChatGPT 的安全性設定開啟裝置碼登入。〔遠端〕瀏覽器發起（WP4.8 起，層級 2；網頁一律送 `accountLoginDevice`，兩者在電腦上是同一份處理）：Codex 一定要帶 `method:"deviceCode"`、Claude 不能帶（否則 `invalid`）；Codex 只登 app 受管的隔離資料夾（系統預設、或資料夾不是 app 受管的帳戶回 `policy`，不起 app-server）；已有可用的登入（`ready` 而且 Claude 的登入沒有到期、API Key、檢查中）、這個帳戶正在登入、這台正在登入別的帳戶、CLI 正在更新或沒安裝時回 `conflict`，都在起任何程序之前判斷、什麼都不改；25 秒內 Codex 沒拿到驗證碼、Claude 沒給出登入網址（或開啟登入視窗）就取消這次登入、回 `conflict`（被拒時這個指令新建的帳戶一併移除）。`done`＝Codex 已拿到驗證碼、Claude 已給出登入網址（不是登入完成）。Claude 的登入（2026-10-26 起，`ClaudeLoginRules`）先試 app 內登入：不送訊息的程序以 `claude_authenticate` 取得網址，本機登入開瀏覽器到本機回呼的網址、不開主控台；遠端登入把手動的網址以 `accountLogin` 的 `loginUrl` 給發起的連線，使用者在手機登入後把授權碼以 `accountLoginCode` 貼回來。CLI 太舊、程序起不來時退回主控台的 `claude auth login`（`done`＝登入視窗已開啟，帶目錄的預期信箱 `--email`）。登入完成後那台以信箱比對帳戶目錄的身分（Codex 以 `codex:{信箱}`、Claude 以 CLI 設定檔的信箱；org 不拿來判斷），不同就在同一個資料夾自動登出，那一格的 `statusText` 寫明「上次遠端登入的帳號和目錄不同，已在這台自動登出」（之後在那台查到已登入時清掉，例如在終端機重新登入；登出沒成功時另外寫明、保留到下一次登入或登出，伺服器也會看到身分不符），那台另跳一則系統匣通知。Antigravity、Grok 回 `policy` |
+| `accountLogin` | `accountId`；〔帳戶目錄〕`method`（選用） | 登入或重新登入。〔同步〕Claude 帳戶已對應（目錄的連結）或宣告了目錄的邏輯帳戶時，登入帶目錄的預期信箱 `--email`（不合格的信箱不帶）。〔帳戶目錄〕`method:"deviceCode"`＝Codex 的裝置碼登入（只在桌面、本機發起；`AccountView.deviceCodeLogin` 為 true 時才提供）：宿主以 app-server 取得驗證碼（網址主機一定是 `auth.openai.com`，不合格就取消），顯示在 `accountLogin` 訊息的 `message` 與 `deviceCode`，不開瀏覽器；取消或逾時（最長 15 分鐘）就撤回；不支援、失敗都不退回一般登入。帳戶不是 Codex，或是已登入（狀態不是 notLoggedIn）的系統預設 Codex 帳戶時，直接以 `accountLogin`（`done:true`、`success:false`）說明原因。`method` 沒帶或是 null＝原本的登入；其他值整個指令忽略（宿主記一筆）。使用前要先在 ChatGPT 的安全性設定開啟裝置碼登入。〔遠端〕瀏覽器發起（WP4.8 起，層級 2；網頁一律送 `accountLoginDevice`，兩者在電腦上是同一份處理）：Codex 一定要帶 `method:"deviceCode"`、Claude 不能帶（否則 `invalid`）；Codex 只登 app 受管的隔離資料夾（系統預設、或資料夾不是 app 受管的帳戶回 `policy`，不起 app-server）；已有可用的登入（`ready` 而且 Claude 的登入離到期還超過 7 天〔2026-12-23 起；以前要等到期才放行，快到期的不能提前重新登入〕、API Key、檢查中）、這個帳戶正在登入、這台正在登入別的帳戶、CLI 正在更新或沒安裝時回 `conflict`，都在起任何程序之前判斷、什麼都不改；25 秒內 Codex 沒拿到驗證碼、Claude 沒給出登入網址（或開啟登入視窗）就取消這次登入、回 `conflict`（被拒時這個指令新建的帳戶一併移除）。`done`＝Codex 已拿到驗證碼、Claude 已給出登入網址（不是登入完成）。Claude 的登入（2026-10-26 起，`ClaudeLoginRules`）先試 app 內登入：不送訊息的程序以 `claude_authenticate` 取得網址，本機登入開瀏覽器到本機回呼的網址、不開主控台；遠端登入把手動的網址以 `accountLogin` 的 `loginUrl` 給發起的連線，使用者在手機登入後把授權碼以 `accountLoginCode` 貼回來。CLI 太舊、程序起不來時退回主控台的 `claude auth login`（`done`＝登入視窗已開啟，帶目錄的預期信箱 `--email`）。登入完成後那台以信箱比對帳戶目錄的身分（Codex 以 `codex:{信箱}`、Claude 以 CLI 設定檔的信箱；org 不拿來判斷），不同就在同一個資料夾自動登出，那一格的 `statusText` 寫明「上次遠端登入的帳號和目錄不同，已在這台自動登出」（之後在那台查到已登入時清掉，例如在終端機重新登入；登出沒成功時另外寫明、保留到下一次登入或登出，伺服器也會看到身分不符），那台另跳一則系統匣通知。Antigravity、Grok 回 `policy` |
 | `accountLoginCancel` | `accountId` | 取消進行中的登入（`loginBusy` 時）：關掉登入視窗、取消 app 內登入；還在排隊等其他帳戶的直接取消。宿主之後送 `accountLogin`（`done:true`） |
 | `accountLogout` | `accountId` | 登出。〔遠端〕瀏覽器（WP4.8 起，層級 2）：帶 `deviceId`＝那一台；不帶＝在所有電腦登出（durable：伺服器轉給每台有這個帳戶的電腦，離線的在 7 天內上線才執行，`busy`、`expired` 由伺服器重送——同一條連線先每 5 秒重送 3 次，之後每 60 秒的重掃再送一次，直到完成或 7 天到期；網頁只收到一則 `done` 與伺服器的提示，各台的結果另以提示告訴發起的連線）。電腦回報真的結果：不進同步的種類（Antigravity、Grok）`policy`；那台的 CLI 正在更新、這個帳戶正在那台登入 `busy`（什麼都沒執行）；沒安裝 CLI `conflict`；本來就未登入直接 `done`（不跑 CLI）；其他在這個帳戶的設定資料夾跑 CLI 的登出、最多等 20 秒：結束碼 0 是 `done`，其他與逾時是 `unknown`（可能已經登出）。有執行中的對話照樣登出（網頁的確認框寫明執行中的對話數）；用電腦預設資料夾（`~/.claude`、`~/.codex`）的帳戶，那台的終端機與 VS Code 擴充也會一起登出 |
 | `accountUpdate` | `accountId`、`label`、`color`、`safeMode`、`shareCustomizations`（任一可省略） | `shareCustomizations`：隔離帳戶要不要共用系統預設帳戶的全域指示、自動記憶、MCP、skills／agents／commands（登入各自分開；設計 `docs/plans/2026-10-22-shared-customizations.md`）。只對 `ProviderView.sharedCustomizations` 為 true 的 CLI 的隔離帳戶有作用，系統預設帳戶忽略；改了之後下次送出時程序重開才生效，關掉時宿主在背景拿掉指向來源的連結、移回共用前的原件 |
@@ -1001,7 +1005,9 @@ Codex 子代理用既有 `toolKind:"agent"` 工具卡顯示（id 前綴 `codex-c
   "email": "me@example.com" | null,
   "plan": "Claude Max" | "Pro" | null,
   "status": "ready",                    // "checking" | "ready" | "notLoggedIn" | "apiKey" | "notInstalled" | "error"
-  "statusText": "已登入",               // 給人看的狀態說明
+  "statusText": "已登入",               // 給人看的狀態說明。Claude 登入過、現在不能用了（status 是 notLoggedIn）寫明原因（2026-12-23）：「登入已到期（12/23 20:10），請重新登入」、
+                                        //   「登入已失效，請重新登入」（還沒到期就不能用了）；從沒登入過、自己登出的是「尚未登入…」。網頁以開頭的「登入已到期」「登入已失效」認
+                                        //   （LOGIN_ENDED：loginrules.js、remoterules.js、accountrules.js 各一份），devices 的 statusText 同
   "safeMode": false,                    // 精簡模式：不載入外掛、hooks、MCP、CLAUDE.md（ProviderView.safeMode 為 false 的 CLI 一律 false，網頁不顯示這個選項）
   "shareCustomizations": true,          // 隔離帳戶共用系統預設帳戶的設定（預設 true）；系統預設帳戶、ProviderView.sharedCustomizations 為 false 的 CLI 一律 false。帳戶選單的「共用預設帳戶的設定」只在 sharedCustomizations 為 true 的 CLI 的隔離帳戶顯示（只有桌面）
   "resetCreditBusy": false,             // 正在使用 Codex 的免費重置（accountResetCredit）；瀏覽器版沒有這個欄位
@@ -1009,7 +1015,8 @@ Codex 子代理用既有 `toolKind:"agent"` 工具卡顯示（id 前綴 `codex-c
   "deviceCodeLogin": false,             // 〔帳戶目錄〕帳戶選單可以多一項「用裝置碼登入（可用手機核准）」（送 accountLogin {method:"deviceCode"}）：Codex 的隔離帳戶，或狀態是 notLoggedIn 的系統預設 Codex 帳戶，而且不在登入中；其他種類一律 false。只有桌面
   "loginExpiresAt": 1794000000000 | null, // 登入的到期（毫秒）：Claude 憑證檔的 refreshTokenExpiresAt，只在 status 是 ready 時給；其他種類一律 null。
                                         //   CLI 換發存取權杖不會延後它，重新登入（accountLogin）才重新起算。網頁（loginrules.js）在帳戶頁的卡片寫出到期日，
-                                        //   剩 3 天內側欄帳戶卡多一個琥珀色標示（已到期紅色），點一下送 accountLogin。只有桌面（瀏覽器版沒有這個欄位，看 devices 的 loginExpiresAt）
+                                        //   剩 3 天內側欄帳戶卡多一個琥珀色標示（已到期紅色），點一下送 accountLogin。瀏覽器版沒有這個欄位：看 devices 的 loginExpiresAt、
+                                        //   statusText（2026-12-23，loginrules.deviceLogins：在線、身分相符的各電腦，最急的在前），同樣有標示，帳戶卡每台一行、可以直接在那台重新登入（accountLoginDevice）
   "usage": Usage | null,
   "sessions": { "open": 3, "running": 1, "waiting": 0, "background": 1, "programs": 1, "subagents": 2 },  // 這台的對話數（桌面的同步把它當這台的數字上傳，link.upsert）；waiting＝有卡片等使用者回應的對話數（判定同 ConversationSummary.waiting）；
                                         //   subagents（2026-10-28）＝執行中的子代理「個數」（不是對話數）：執行中的 agent 種類工具卡（Claude 的 Agent、Codex 的子代理、

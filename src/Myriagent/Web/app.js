@@ -46,6 +46,7 @@ import { refreshListLinks } from './conversation.js';
 import { initSidebar, renderAccounts, renderHistory, renderTokens, markActive, tickMinute as tickSidebar, applyConversationSearch, conversationsChanged, refreshContentSearch, setAccountsFoldable, sidebarShown } from './sidebar.js';
 import { initDrawer } from './drawer.js';
 import * as dash from './dashboard.js';
+import { REMOTE_ACCOUNTS_CHANGED } from './remoteaccounts.js';
 import * as sched from './schedules.js';
 import { badgeCount as scheduleBadgeCount } from './schedulerules.js';
 import { openSettings, refreshSettings, refreshAppSettings } from './settings.js';
@@ -243,6 +244,14 @@ const drawer = initDrawer({
 on('sidebar-picked', () => { if (phoneDrawer() && !state.sidebarCollapsed) toggleSidebar(true); });
 
 on('want-view', (v) => setView(v));
+// 輸入框上方、側欄的登入提示（loginrules.loginBand、deviceLogins）：登入網址與驗證碼在儀表板的帳戶卡，切過去、捲到那一張
+on('show-account', (id) => {
+  if (phoneDrawer() && !state.sidebarCollapsed) toggleSidebar(true);
+  setView('dashboard');
+  dash.revealAccount(id);
+});
+// 〔遠端〕遠端登入開始、結束：輸入框上方的提示列跟著變
+on(REMOTE_ACCOUNTS_CHANGED, () => { for (const cv of ws.allConvs()) cv.composer.renderLogin(); renderAccounts(); });
 on('active-changed', () => { markActive(); updateTitle(); });
 // 分享給協作人的標記（第十一批）：清單或分享變了，側欄列與分頁重畫
 on('collaborators-changed', () => { renderHistory(); ws.refreshTabs(); });

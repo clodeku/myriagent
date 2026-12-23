@@ -189,7 +189,7 @@ internal sealed partial class AgentHub
         }
         if (accounts.GetState(account.Id).Status is AccountStatus.NotLoggedIn or AccountStatus.NotInstalled)
         {
-            problem = $"「{account.Label}」{AccountRules.DescribeStatus(account.Provider, accounts.GetState(account.Id).Status)}";
+            problem = accounts.DescribeBlocked(account);
             return null;
         }
         var c = CreateDraft(view, account);

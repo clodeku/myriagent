@@ -2547,6 +2547,108 @@ async function runSendRejected() {
   await HP.closePage(app);
 }
 
+/** 輸入框上方的登入提示（composer.renderLogin）、側欄與帳戶卡的到期標示、對話欄裡沒有送出的那則的原因 */
+const loginHints = (app, id, acct) => app.page.evaluate(([cid, aid]) => {
+  const shown = (el) => !!el && !el.hidden && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+  const root = document.querySelector('.conv[data-conv="' + cid + '"]');
+  const band = root && root.querySelector('[data-field="loginBand"]');
+  const btn = band && band.querySelector('[data-field="loginBandAction"]');
+  const r = shown(band) ? band.getBoundingClientRect() : null;
+  const text = band && band.querySelector('.steer-sum');
+  const card = document.querySelector('#dashboard article.acard[data-key="' + aid + '"]');
+  const badge = document.querySelector('#sidebar .macct[data-key="' + aid + '"] .macct-login');
+  return {
+    band: r ? { text: text.textContent, title: band.title, expired: band.classList.contains('expired'), button: shown(btn) ? btn.textContent : null,
+      fits: text.scrollWidth <= text.clientWidth + 1 && r.right <= innerWidth + 0.5 && r.left >= -0.5, btnH: shown(btn) ? Math.round(btn.getBoundingClientRect().height) : 0 } : null,
+    fail: [...(root ? root.querySelectorAll('.sending-fail-text') : [])].map((n) => n.textContent),
+    badge: badge && !badge.hidden ? { text: badge.textContent, title: badge.title } : null,
+    notes: card ? [...card.querySelectorAll('.note.login-exp')].map((n) => ({ text: n.querySelector(':scope > span:not(.ic)').textContent, err: n.classList.contains('err'), btn: (n.querySelector('button') || {}).textContent || null })) : [],
+    dashboard: !document.getElementById('dashboard').hidden && !document.getElementById('dashboard').hasAttribute('data-parked'),
+    hScroll: document.documentElement.scrollWidth > innerWidth,
+  };
+}, [id, acct]);
+
+/** la_c1 在 OFFICE-PC 的那一格改掉的帳戶清單 */
+const accountsWithLogin = (cell, extra) => LF.liveAccounts(NOW).map((a) => (a.id !== 'la_c1' ? a
+  : Object.assign({}, a, extra, { devices: a.devices.map((c) => (c.deviceId === LF.DEVICE.control ? Object.assign({}, c, cell) : c)) })));
+
+// 登入到期（2026-12-23；以前手機上只寫「那台電腦沒有接受」，看不出原因）：輸入框上方說明原因、直接在那台重新登入；
+// 照送被拒時，對話欄裡那則寫那台回的原因
+async function runLoginEnded() {
+  const id = LF.CONV.idle;
+  const ENDED = { status: 'notLoggedIn', statusText: '登入已到期（12/23 20:10），請重新登入' };
+  const app = await openWithLayout('login-ended', layoutOf([[[id], id]]), { initOpts: { accounts: accountsWithLogin(ENDED) }, open: { vp: { w: 390, h: 844 }, hasTouch: true } });
+  const { page, hub } = app;
+  await waitLoaded(app, [id]);
+  // 手機版側欄是抽屜、一開始開著：先收起來
+  await page.touchscreen.tap(380, 400);
+  await sleep(450);
+  const first = await until(async () => { const s = await loginHints(app, id, 'la_c1'); return s.band ? s : null; }, 3000) || await loginHints(app, id, 'la_c1');
+  check('hubLoginEndedBand', !!first.band && first.band.text === 'OFFICE-PC 的「工作用 Max」登入已到期（12/23 20:10），請重新登入' && first.band.expired && first.band.button === '重新登入'
+    && first.band.title.includes('約 30 天') && first.band.fits && !first.hScroll, first);
+
+  const WHY = '「工作用 Max」登入已到期（12/23 20:10），請重新登入（Claude 的登入每次約 30 天，到期就要重新登入）';
+  hub.onCmd('send', (cmd, arg) => ({ push: [Object.assign(serverResult(arg.commandId, 'rejected', 'conflict'), { message: WHY }), { type: 'sendRejected', conversationId: cmd.conversationId, text: cmd.text }] }));
+  await page.fill(taSel(id), '到期之後送的');
+  await page.tap('.conv[data-conv="' + id + '"] .cbtn.send');
+  const failed = await until(async () => { const s = await loginHints(app, id, 'la_c1'); return s.fail.length ? s : null; }, 3000) || await loginHints(app, id, 'la_c1');
+  await shot(app, 'hub-login-ended');
+  check('hubSendRejectedSaysWhy', failed.fail.length === 1 && failed.fail[0] === '沒有送出：' + WHY && !failed.hScroll, failed);
+
+  // 「重新登入」：確認後送給那台，接著到儀表板的帳戶卡（登入網址與貼授權碼的地方）
+  await page.tap('.conv[data-conv="' + id + '"] [data-field="loginBandAction"]');
+  const dlg = '.dlg-back:not(.leaving) .dlg';
+  await page.waitForSelector(dlg, { timeout: 3000 });
+  await page.tap(dlg + ' .dlg-foot .btn:last-child');
+  const sent = await until(() => hub.cmds('accountLoginDevice')[0] || null, 3000);
+  const dash = await until(async () => { const s = await loginHints(app, id, 'la_c1'); return s.dashboard ? s : null; }, 3000);
+  hub.push({ type: 'accounts', accounts: accountsWithLogin(ENDED, { loginBusy: true }) });
+  hub.push({ type: 'accountLogin', accountId: 'la_c1', message: '在 OFFICE-PC 等你登入', done: false, success: null, loginUrl: 'https://claude.com/cai/oauth/authorize?code=true&state=x' });
+  const card = await until(() => page.evaluate(() => {
+    const c = document.querySelector('#dashboard article.acard[data-key="la_c1"] .login-claude');
+    if (!c || c.closest('[hidden]')) return null;
+    const r = c.getBoundingClientRect();
+    return r.height > 0 ? { url: !!c.querySelector('.login-url'), input: !!c.querySelector('.login-code-input') } : null;
+  }), 3000);
+  await shot(app, 'hub-login-ended-card');
+  check('hubLoginBandRelogin', !!sent && JSON.stringify(sent.cmd) === JSON.stringify({ cmd: 'accountLoginDevice', logicalAccountId: 'la_c1', deviceId: LF.DEVICE.control }) && !!dash && !!card && card.url && card.input,
+    { sent: sent && sent.cmd, dash: !!dash, card });
+
+  // 登入好了：提示收掉
+  hub.push({ type: 'accounts', accounts: accountsWithLogin({ status: 'ready', statusText: '已登入', loginExpiresAt: NOW + 30 * LF.DAY }) });
+  const gone = await until(async () => { const s = await loginHints(app, id, 'la_c1'); return !s.band && !s.notes.length ? s : null; }, 3000);
+  check('hubLoginBandGone', !!gone && !gone.badge, gone || await loginHints(app, id, 'la_c1'));
+  await HP.closePage(app);
+}
+
+// 快到期（剩 1 天內）先提醒：輸入框上方、側欄與帳戶卡；提前重新登入不必等它斷掉
+async function runLoginSoon() {
+  const id = LF.CONV.idle;
+  const app = await openWithLayout('login-soon', layoutOf([[[id], id]]), { initOpts: { accounts: accountsWithLogin({ loginExpiresAt: NOW + 5 * LF.HOUR + 30 * LF.MIN }) } });
+  const { page, hub } = app;
+  await waitLoaded(app, [id]);
+  const s = await until(async () => { const x = await loginHints(app, id, 'la_c1'); return x.band ? x : null; }, 3000) || await loginHints(app, id, 'la_c1');
+  // 側欄的標示：先確認、送給那台，接著到儀表板的帳戶卡
+  await page.click('#sidebar .macct[data-key="la_c1"] .macct-login');
+  const dlg = '.dlg-back:not(.leaving) .dlg';
+  await page.waitForSelector(dlg, { timeout: 3000 });
+  await page.click(dlg + ' .dlg-foot .btn:first-child');
+  await sleep(300);
+  const canceled = hub.cmds('accountLoginDevice').length === 0 && !(await loginHints(app, id, 'la_c1')).dashboard;
+  await page.click('#sidebar .macct[data-key="la_c1"] .macct-login');
+  await page.waitForSelector(dlg, { timeout: 3000 });
+  await page.evaluate(() => import('/app/store.js').then((m) => m.emit('want-view', 'dashboard')));
+  const d = await until(async () => { const x = await loginHints(app, id, 'la_c1'); return x.dashboard && x.notes.length ? x : null; }, 3000) || await loginHints(app, id, 'la_c1');
+  await shot(app, 'hub-login-soon-dashboard');
+  check('hubLoginSoonShown', !!s.band && !s.band.expired && /^OFFICE-PC 的「工作用 Max」的登入 5 小時後到期（.+），先重新登入就不會中斷$/.test(s.band.text) && s.band.button === '重新登入'
+    && !!s.badge && s.badge.text === '5h' && s.badge.title.startsWith('OFFICE-PC：登入將在 5 小時後到期') && s.badge.title.includes('點一下在 OFFICE-PC 重新登入')
+    && d.notes.length === 1 && d.notes[0].text.startsWith('OFFICE-PC：登入將在 5 小時後到期') && !d.notes[0].err && d.notes[0].btn === '重新登入', { band: s, dash: d });
+  await page.click(dlg + ' .dlg-foot .btn:last-child');
+  const sent = await until(() => hub.cmds('accountLoginDevice')[0] || null, 3000);
+  check('hubLoginSoonRelogin', canceled && !!sent && sent.cmd.logicalAccountId === 'la_c1' && sent.cmd.deviceId === LF.DEVICE.control, { canceled, sent: sent && sent.cmd });
+  await HP.closePage(app);
+}
+
 // 沒有送出、退回輸入框的字又是草稿了：頁面重新載入（輸入框是空的）後伺服器整份的草稿帶著它，要填回來——以前當成「剛送出的那句」清掉，字就不見了
 async function runSendReturnedDraft() {
   const id = LF.CONV.idle;
@@ -7297,6 +7399,8 @@ const SCENARIOS = [
   { checks: ['hubPhoneAcctsFolded', 'hubPhoneSwipeLeftCloses', 'hubPhoneSwipeLeftMonitor', 'hubPhoneSwipeIgnored', 'hubPhoneDragFollowsFinger', 'hubPhoneSwipeRightOpens', 'hubPhoneTapChatCloses', 'hubPhonePickCloses', 'hubPhoneDrawerNoHScroll', 'hubPhoneSearchBottomLeft', 'hubPhoneWideUnchanged', 'hubPhoneBrandRunMatches'], run: runPhoneDrawer },
   { checks: ['hubSendTrackedDone', 'hubRttReadout'], run: runSendDone },
   { checks: ['hubSendRejectedRestores'], run: runSendRejected },
+  { checks: ['hubLoginEndedBand', 'hubSendRejectedSaysWhy', 'hubLoginBandRelogin', 'hubLoginBandGone'], run: runLoginEnded },
+  { checks: ['hubLoginSoonShown', 'hubLoginSoonRelogin'], run: runLoginSoon },
   { checks: ['hubSendReturnedDraftKept'], run: runSendReturnedDraft },
   { checks: ['hubSendUnknownSettleGoes'], run: runSendUnknownSettle },
   { checks: ['hubSendRateLimitedGiveUpRestores'], run: runSendRateLimited },

@@ -62,6 +62,15 @@ const CODE_TEXT = {
 };
 
 /**
+ * 被拒的那則要寫的原因：結果帶的說明（那台電腦或伺服器寫的，例如「「Claude」登入已到期（12/23 20:10），請重新登入」）比代碼的文字清楚就用它；
+ * 沒有說明、只說「訊息沒有送出」的回空字串（照代碼寫）。只看 rejected：unknown 的說明是「結果不明」
+ */
+export function rejectReason(state, message) {
+  const t = state === 'rejected' && typeof message === 'string' ? message.trim() : '';
+  return t === '訊息沒有送出' ? '' : t;
+}
+
+/**
  * 送不出去的那則怎麼標：kind 是 'failed'（確定沒有送出）或 'unknown'（不確定有沒有送出），label 是泡泡下方的說明，
  * specific 是有沒有具體原因（之後才到、沒有原因的通知不蓋掉有原因的）
  * @param {{ reason?: string, state?: 'rejected'|'unknown'|'timeout', code?: string }} o

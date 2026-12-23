@@ -19,7 +19,8 @@ import { tokenCounter } from './tokenfx.js';
 import { setDecodedText } from './textfx.js';
 import { tokensOf, tokenSplit, showTokens, tokensTitle, fmtShort, fmtTokens, MATRIX_GLYPHS } from './tokenrules.js';
 import { searchTerms, searchKey, filterConversations, hitsFrom, markParts, MAX_QUERY } from './searchrules.js';
-import { loginExpiry, loginExpiryText } from './loginrules.js';
+import { loginExpiry, loginExpiryText, deviceLogins } from './loginrules.js';
+import { startDeviceLogin, loginTracked } from './remoteaccounts.js';
 import { sidebarWindows, isFableWindow } from './accountrules.js';
 import { openImportDialog } from './importconv.js';
 import { isFlashing } from './attnflash.js';
@@ -266,7 +267,10 @@ function createMiniCard(a) {
   login.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const acc = accountOf(card.dataset.key);
-    if (acc && !acc.loginBusy) post({ cmd: 'accountLogin', accountId: acc.id });
+    if (!acc) return;
+    // 瀏覽器版：最急的那台（登入網址顯示在帳戶卡）
+    if (isHub) { reloginFirst(acc); return; }
+    if (!acc.loginBusy) post({ cmd: 'accountLogin', accountId: acc.id });
   });
   const sub = h('span', { class: 'macct-sub' }, h('span', { class: 'macct-dot' }), subText, tok, stale, devs);
   const top = h('span', { class: 'macct-top' }, name, run, agents, bg, wait, prog, login, newBtn);
@@ -337,7 +341,7 @@ function updateMiniCard(card, a) {
   setTitle(card, remoteOnly
     ? remoteOnlyTitle(a)
     : a.label + '（' + a.provider + (a.plan ? '・' + a.plan : '') + '）\n' + (a.email ? a.email + '\n' : '') + (a.statusText || '')
-      + (lx ? '\n' + loginExpiryText(lx, fmtDateTime(lx.at)) : '') + '\n點一下只顯示這個帳戶的對話');
+      + (lx && !lx.text ? '\n' + loginExpiryText(lx, fmtDateTime(lx.at)) : '') + '\n點一下只顯示這個帳戶的對話');
   card.classList.toggle('filtered', !remoteOnly && state.filterAccount === a.id);
   updateTokens(card, a);
   // 〔同步〕裝置小點：內容沒變不重畫
@@ -382,15 +386,23 @@ function remoteOnlyTitle(a) {
     + '\n點一下可以在這台登入';
 }
 
+/** 瀏覽器版：在最急的那台重新登入這個帳戶，接著到帳戶卡看登入網址 */
+async function reloginFirst(a) {
+  const first = deviceLogins(a, state.remote && state.remote.devices, Date.now())[0];
+  if (first && await startDeviceLogin(a, first.deviceId)) emit('show-account', a.id);
+}
+
 /**
- * 登入到期的標示（只有桌面；瀏覽器版的帳戶沒有 loginExpiresAt）：剩 3 天內或已到期才顯示，登入進行中先收起來。
+ * 登入到期的標示（桌面看這台的；瀏覽器版看各電腦的〔deviceLogins，2026-12-23〕，顯示最急的那台、提示列出每一台）：剩 3 天內、已到期或失效才顯示，
+ * 登入進行中先收起來。
  * 名稱那一行已經有執行中或等待你的標示時只顯示圖示（剩餘時間在提示裡），名稱才不會被擠到只剩一個字。
  * 回傳 loginExpiry 的結果（還久的也回，卡片的提示要寫到期日）
  */
 function updateLogin(card, a, now) {
   const e = card._els;
-  const x = isHub ? null : loginExpiry(a, now);
-  const show = !!x && x.level !== 'ok' && !a.loginBusy;
+  const list = isHub ? deviceLogins(a, state.remote && state.remote.devices, now) : null;
+  const x = list ? (list.length ? list[0].x : null) : loginExpiry(a, now);
+  const show = !!x && x.level !== 'ok' && !(list ? loginTracked(a) : a.loginBusy);
   const s = sessionTotals(a);
   const compact = show && !!(s.running || s.waiting || s.background || s.programs || s.subagents);
   const sig = show ? x.level + '|' + x.short + (compact ? '|c' : '') : '';
@@ -403,7 +415,8 @@ function updateLogin(card, a, now) {
   }
   setHidden(e.login, !show);
   if (show) {
-    const tip = loginExpiryText(x, fmtDateTime(x.at)) + '\n點一下重新登入';
+    const say = (y) => loginExpiryText(y, y.at ? fmtDateTime(y.at) : null);
+    const tip = (list ? list.map((d) => d.deviceName + '：' + say(d.x)).join('\n') + '\n點一下在 ' + list[0].deviceName + ' 重新登入' : say(x) + '\n點一下重新登入');
     if (e.login.title !== tip) { e.login.title = tip; e.login.setAttribute('aria-label', tip); }
   }
   return x;

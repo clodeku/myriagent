@@ -1834,6 +1834,80 @@ test('loginrules：說明文字', () => {
   assert.equal(L.loginExpiryText(null, '11/12'), '');
 });
 
+test('loginrules：未登入而宿主說是到期、失效的也算到期（說明照宿主寫的），從沒登入過的不算', () => {
+  const ended = (statusText) => L.loginExpiry({ id: 'a1', status: 'notLoggedIn', statusText, loginExpiresAt: null }, NOW);
+  const x = ended('登入已到期（12/23 20:10），請重新登入');
+  assert.deepEqual([x.level, x.short, x.at, x.left], ['expired', '到期', null, 0]);
+  assert.equal(L.loginExpiryText(x, '不用這個日期'), '登入已到期（12/23 20:10），請重新登入');
+  const lost = ended('登入已失效，請重新登入');
+  assert.deepEqual([lost.level, lost.short], ['expired', '失效']);
+  for (const t of ['尚未登入', '尚未登入 Claude 帳戶', '', null, undefined, 5, '上次登入已到期']) assert.equal(ended(t), null, String(t));
+  assert.equal(L.loginExpiry({ status: 'notLoggedIn', statusText: '登入已失效，請重新登入', remoteOnly: true }, NOW), null);
+  assert.equal(L.loginExpiry({ status: 'error', statusText: '登入已失效，請重新登入' }, NOW), null);
+});
+
+test('loginrules：deviceLogins 列出各電腦快到期、到期的，最急的在前', () => {
+  const DAY = 86_400_000;
+  const cell = (deviceId, extra) => Object.assign({ deviceId, deviceName: deviceId + '-名', status: 'ready', statusText: '已登入', loginExpiresAt: null, identityOk: true }, extra);
+  const devices = [{ id: 'd1', name: '辦公室', online: true }, { id: 'd2', name: '', online: true }, { id: 'd3', name: '離線的', online: false },
+    { id: 'd4', name: '撤銷的', online: true, revoked: true }, { id: 'd5', name: '別的帳號', online: true }, { id: 'd6', name: '還久', online: true }];
+  const account = { id: 'la1', devices: [
+    cell('d1', { loginExpiresAt: NOW + 2 * DAY }),
+    cell('d2', { status: 'notLoggedIn', statusText: '登入已到期（12/23 20:10），請重新登入' }),
+    cell('d3', { loginExpiresAt: NOW - DAY }), cell('d4', { loginExpiresAt: NOW - DAY }),
+    cell('d5', { loginExpiresAt: NOW - DAY, identityOk: false }), cell('d6', { loginExpiresAt: NOW + 20 * DAY }), cell('d7', { loginExpiresAt: NOW - DAY }), null,
+  ] };
+  assert.deepEqual(L.deviceLogins(account, devices, NOW).map((d) => [d.deviceId, d.deviceName, d.x.level]), [['d2', 'd2-名', 'expired'], ['d1', '辦公室', 'soon']]);
+  for (const bad of [null, undefined, {}, { devices: 'x' }]) assert.deepEqual(L.deviceLogins(bad, devices, NOW), []);
+  assert.deepEqual(L.deviceLogins(account, null, NOW), []);
+});
+
+test('loginrules：loginBand 輸入框上方的提示——原因、在哪台、按鈕', () => {
+  const DAY = 86_400_000;
+  const band = (cell, o) => L.loginBand(Object.assign({ label: '工作用', cell: Object.assign({ status: 'ready', statusText: '已登入', loginExpiresAt: null, identityOk: true }, cell),
+    deviceName: null, where: 'here', busy: false, now: NOW, dateText: '12/23 20:10' }, o));
+  // 不必提示：可以用、還久、檢查中、API Key、身分不符、沒有資料
+  for (const [cell, o] of [[{}, {}], [{ loginExpiresAt: NOW + 20 * DAY }, {}], [{ status: 'checking' }, {}], [{ status: 'apiKey' }, {}], [{ status: 'notLoggedIn', identityOk: false }, {}]]) assert.equal(band(cell, o), null, JSON.stringify(cell));
+  assert.equal(L.loginBand(null), null);
+  assert.equal(L.loginBand({ cell: null }), null);
+
+  const ended = { status: 'notLoggedIn', statusText: '登入已到期（12/23 20:10），請重新登入' };
+  const here = band(ended);
+  assert.deepEqual([here.level, here.text, here.button, here.busy], ['expired', '「工作用」登入已到期（12/23 20:10），請重新登入', '重新登入', false]);
+  assert.match(here.title, /約 30 天/);
+  assert.match(here.title, /不是程式壞掉/);
+  // 瀏覽器版寫在哪台；登入進行中換成看步驟
+  const hub = band(ended, { where: 'hub', deviceName: 'OFFICE-PC' });
+  assert.equal(hub.text, 'OFFICE-PC 的「工作用」登入已到期（12/23 20:10），請重新登入');
+  assert.equal(band(ended, { where: 'hub', deviceName: 'OFFICE-PC', busy: true }).button, '看登入步驟');
+  assert.deepEqual([band(ended, { busy: true }).button, band(ended, { busy: true }).busy], ['登入中…', true]);
+  // 桌面上其他電腦的對話：沒有按鈕，寫到哪裡登入
+  const peer = band(ended, { where: 'peer', deviceName: 'OFFICE-PC' });
+  assert.equal(peer.button, null);
+  assert.match(peer.text, /到那台電腦，或用手機的網頁版登入/);
+  // 已到期、CLI 還沒發現（狀態仍是已登入）
+  assert.equal(band({ loginExpiresAt: NOW - 1 }).text, '「工作用」登入已到期（12/23 20:10），請重新登入');
+  // 從沒登入過：不說到期、按鈕是「登入」
+  const never = band({ status: 'notLoggedIn', statusText: '尚未登入 Claude 帳戶' });
+  assert.deepEqual([never.text, never.button], ['「工作用」還沒有登入，登入之後才能送出', '登入']);
+  assert.doesNotMatch(never.title, /到期/);
+  // 快到期：只有瀏覽器版、剩 1 天內
+  const soon = band({ loginExpiresAt: NOW + 5 * 3_600_000 }, { where: 'hub', deviceName: 'OFFICE-PC' });
+  assert.deepEqual([soon.level, soon.text, soon.button], ['soon', 'OFFICE-PC 的「工作用」的登入 5 小時後到期（12/23 20:10），先重新登入就不會中斷', '重新登入']);
+  assert.equal(band({ loginExpiresAt: NOW + L.LOGIN_BAND_SOON_MS + 1 }, { where: 'hub' }), null);
+  assert.equal(band({ loginExpiresAt: NOW + 5 * 3_600_000 }), null, '桌面有側欄的標示，不另外佔輸入框上方');
+  assert.equal(band({ loginExpiresAt: NOW + 5 * 3_600_000 }, { where: 'peer' }), null);
+});
+
+test('登入到期的說明開頭：三個規則檔各一份，要一樣（都沒有 import）', () => {
+  const found = ['loginrules.js', 'remoterules.js', 'accountrules.js'].map((f) => {
+    const m = /const LOGIN_ENDED = (.+);/.exec(readFileSync(path.join(webDir, f), 'utf8'));
+    return m && m[1];
+  });
+  assert.ok(found[0]);
+  assert.deepEqual(found, [found[0], found[0], found[0]]);
+});
+
 // ───── 對話框的視覺效果（fxrules.js）─────
 test('fxrules：一批新增的項目不超過上限才做進場動畫', () => {
   assert.equal(FX.ENTRANCE_MAX, 6);

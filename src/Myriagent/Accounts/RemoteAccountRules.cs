@@ -10,13 +10,13 @@ namespace Myriagent.Accounts;
 /// IsSystemDefault=false（新建的一律是 app 的隔離資料夾）
 /// </summary>
 /// <param name="ManagedFolder">設定資料夾是 app 管理的隔離資料夾（AccountManager.GetDeletableAccountRoot 不是 null）</param>
-/// <param name="LoginExpired">Claude 的登入已到期（AccountRuntimeState.LoginExpiresAt 已過；Codex 一律 false）</param>
+/// <param name="LoginRenewable">Claude 的登入快到期或已到期（<see cref="RemoteAccountRules.IsLoginRenewable"/>；Codex 一律 false）：已登入也可以重新登入</param>
 /// <param name="AccountLoginBusy">這個帳戶正在登入</param>
 /// <param name="AnyLoginActive">這台正在登入任何帳戶（AccountManager.HasActiveLogin；全機同時只有一個登入）</param>
 /// <param name="CliPaused">這個種類的 CLI 正在更新（登入用的程序會擋住換檔）</param>
 /// <param name="CliInstalled">找得到 CLI（AccountManager.ResolveLauncher 不是 null）</param>
 internal sealed record RemoteLoginFacts(AgentProvider Provider, bool Exists, bool IsSystemDefault, bool ManagedFolder, AccountStatus Status,
-    bool LoginExpired, bool AccountLoginBusy, bool AnyLoginActive, bool CliPaused, bool CliInstalled);
+    bool LoginRenewable, bool AccountLoginBusy, bool AnyLoginActive, bool CliPaused, bool CliInstalled);
 
 /// <summary>Code 是 null＝放行；否則是 RemoteResultCodes 的值，Message 是給人看的臺灣繁體中文（≤1000 字，直接成為瀏覽器的 toast）</summary>
 internal sealed record RemoteDecision(string? Code, string? Message)
@@ -94,9 +94,19 @@ internal static class RemoteAccountRules
     public static readonly TimeSpan IdentityHoldRetry = TimeSpan.FromSeconds(5);
 
     /// <summary>
+    /// 離登入到期多久以內可以從網頁提前重新登入（2026-12-23：以前要等到期才放行，手機上只能等它斷了再登入）。網頁在剩 3 天內給按鈕
+    /// （loginrules.LOGIN_SOON_MS），這裡放寬一些：兩邊時鐘不準、之後網頁想早一點提醒時，不必等每台電腦換版
+    /// </summary>
+    public static readonly TimeSpan RenewWindow = TimeSpan.FromDays(7);
+
+    /// <summary>登入快到期（剩 <see cref="RenewWindow"/> 以內）或已到期：已登入也可以重新登入；沒有到期時間（Claude 以外）是 false</summary>
+    public static bool IsLoginRenewable(long? loginExpiresAt, DateTimeOffset now)
+        => loginExpiresAt is { } expires && expires <= (now + RenewWindow).ToUnixTimeMilliseconds();
+
+    /// <summary>
     /// 遠端登入的前置條件（D6；取第一個符合的，都在起任何程序之前檢查、什麼都不改）：
     /// 1 不能從遠端操作帳戶的種類 policy；2 Claude、Antigravity 帶裝置碼 invalid；3 Codex、Grok 沒帶裝置碼 invalid；4 Codex、Grok 是系統預設或不是受管資料夾 policy；
-    /// 5 已有可用的登入（Ready 而且沒到期、ApiKey、Checking）conflict；6 這個帳戶正在登入 conflict；7 這台正在登入別的帳戶 conflict；
+    /// 5 已有可用的登入（Ready 而且離到期還久、ApiKey、Checking）conflict；6 這個帳戶正在登入 conflict；7 這台正在登入別的帳戶 conflict；
     /// 8 CLI 正在更新 conflict；9 沒有安裝 CLI conflict
     /// </summary>
     public static RemoteDecision CheckLogin(RemoteLoginFacts facts, LoginMethod method)
@@ -124,8 +134,8 @@ internal static class RemoteAccountRules
             return new(RemoteResultCodes.Policy, SystemDefaultFolderMessage(product));
         if (rule.ManagedFolderOnly && !facts.ManagedFolder)
             return new(RemoteResultCodes.Policy, UnmanagedFolderMessage(product));
-        // 5. 已有可用的登入就不重登（Claude 的登入已到期時放行）
-        if (facts.Status == AccountStatus.Ready && !facts.LoginExpired)
+        // 5. 已有可用的登入就不重登（Claude 的登入快到期、已到期時放行：到期由登入那一刻起算，只有重新登入才會重新起算）
+        if (facts.Status == AccountStatus.Ready && !facts.LoginRenewable)
             return new(RemoteResultCodes.Conflict, "那台的這個帳戶已經登入；要換帳號請先登出那台");
         if (facts.Status == AccountStatus.ApiKey)
             return new(RemoteResultCodes.Conflict, "那台的這個帳戶以 API Key 登入，從網頁不能改成訂閱登入；請到那台處理");

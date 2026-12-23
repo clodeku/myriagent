@@ -635,6 +635,7 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 
 - Claude：取憑證檔 `.credentials.json` 的 `claudeAiOauth.refreshTokenExpiresAt`（整數毫秒），> 0 而且不超過 9999-12-31（`AccountIdentityRules.MaxUnixMs`）才送，否則 null。不讀、不送任何權杖字串；不用「約 28 天」推估。換發權杖時這個值不會延後（2026-10-23 實測，protocol-notes 的 E-13 第三次）：是從登入起算的固定期限，重新登入才重新起算（設計 14.7）。
 - Codex：一律 null。
+- 狀態不是 `ready` 時不送到期（權杖清掉了、這個值還在）；到期或失效寫在 `statusText`（「登入已到期（12/23 20:10），請重新登入」，2026-12-23；時間是那台的時區）。
 - 伺服器照原樣存進 `account_links.login_expires_at`、放在 `account.upsert` 的 `links[].loginExpiresAt`（不檢查範圍）。
 
 ### 13.4 不放進 payload 的東西

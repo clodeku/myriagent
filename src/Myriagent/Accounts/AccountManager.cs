@@ -323,6 +323,20 @@ internal sealed class AccountManager : IDisposable
         timer.Change(TickInterval, TickInterval);
     }
 
+    /// <summary>這個帳戶現在不能用的說明（未登入、沒安裝 CLI），附在帳戶名稱後面；登入到期、失效寫明原因（<see cref="AccountRules.DescribeUnavailable"/>）</summary>
+    public string DescribeUnavailable(AgentAccount account)
+    {
+        var state = GetState(account.Id);
+        return AccountRules.DescribeUnavailable(account.Provider, state.Status, state.LoginExpiresAt, DateTimeOffset.Now);
+    }
+
+    /// <summary>這個帳戶現在送不出去的原因（含帳戶名稱；<see cref="AccountRules.DescribeBlocked"/>）</summary>
+    public string DescribeBlocked(AgentAccount account)
+    {
+        var state = GetState(account.Id);
+        return AccountRules.DescribeBlocked(account.Label, account.Provider, state.Status, state.LoginExpiresAt, DateTimeOffset.Now);
+    }
+
     /// <summary>測試用：直接放入帳戶與狀態（不存檔、不查狀態、不監看、不登入）</summary>
     internal void Seed(IEnumerable<AgentAccount> seeded, AccountStatus status)
     {
@@ -1536,7 +1550,8 @@ internal sealed class AccountManager : IDisposable
                 // CLI 換發被拒後把權杖清成空字串：不必跑 CLI 就知道登入已失效
                 SetLastIdentity(account, null);
                 state.OrgIdHint = null;
-                SetStatus(account, AccountStatus.NotLoggedIn, "登入已失效，請重新登入");
+                SetStatus(account, AccountStatus.NotLoggedIn, state.LoginExpiresAt is null ? "登入已失效，請重新登入"
+                    : AccountRules.DescribeUnavailable(account.Provider, AccountStatus.NotLoggedIn, state.LoginExpiresAt, DateTimeOffset.Now));
                 return;
             case ClaudeStatusDecision.Conservative:
             {
@@ -2088,7 +2103,8 @@ internal sealed class AccountManager : IDisposable
         if (state.RemoteLoginNote is not null && state.RemoteLoginNoteLoggedOut && status is AccountStatus.Ready or AccountStatus.ApiKey)
             ClearRemoteLoginNote(state);
         // 遠端登入身分不符的說明（D15）取代預設說明：經 link.upsert 到網頁矩陣的那一格
-        state.StatusText = text ?? RemoteAccountRules.StatusTextWithNote(state.RemoteLoginNote, AccountRules.DescribeStatus(account.Provider, status));
+        state.StatusText = text ?? RemoteAccountRules.StatusTextWithNote(state.RemoteLoginNote,
+            AccountRules.DescribeUnavailable(account.Provider, status, state.LoginExpiresAt, DateTimeOffset.Now));
         state.CheckedAt = DateTime.Now;
         if (status is AccountStatus.NotLoggedIn)
             usage.Remove(account.Id);
@@ -2356,14 +2372,14 @@ internal sealed class AccountManager : IDisposable
     // ───────────────────────────── 遠端登入（WP4.8） ─────────────────────────────
 
     /// <summary>
-    /// 遠端登入前置條件的事實（D6；UI 執行緒）：受管資料夾＝<see cref="GetDeletableAccountRoot"/> 不是 null；登入已到期看
-    /// AccountRuntimeState.LoginExpiresAt（Claude；Codex 一律 null＝沒到期）
+    /// 遠端登入前置條件的事實（D6；UI 執行緒）：受管資料夾＝<see cref="GetDeletableAccountRoot"/> 不是 null；登入快到期、已到期看
+    /// AccountRuntimeState.LoginExpiresAt（Claude；Codex 一律 null＝不能提前重登）
     /// </summary>
     internal RemoteLoginFacts GetRemoteLoginFacts(AgentAccount account, DateTimeOffset now)
     {
         var state = GetState(account.Id);
         return new RemoteLoginFacts(account.Provider, Exists: true, account.IsSystemDefault, ManagedFolder: GetDeletableAccountRoot(account) != null, state.Status,
-            LoginExpired: state.LoginExpiresAt is { } expires && expires <= now.ToUnixTimeMilliseconds(), AccountLoginBusy: state.LoginBusy,
+            LoginRenewable: RemoteAccountRules.IsLoginRenewable(state.LoginExpiresAt, now), AccountLoginBusy: state.LoginBusy,
             AnyLoginActive: HasActiveLogin, CliPaused: CliPaused(account.Provider), CliInstalled: ResolveLauncher(account.Provider) != null);
     }
 
@@ -2380,7 +2396,7 @@ internal sealed class AccountManager : IDisposable
 
     /// <summary>要新建帳戶時的事實（D6 表下：不存在、受管、未登入、不是系統預設；新建的一律是 app 的隔離資料夾）</summary>
     internal RemoteLoginFacts GetNewAccountFacts(AgentProvider provider) => new(provider, Exists: false, IsSystemDefault: false, ManagedFolder: true,
-        AccountStatus.NotLoggedIn, LoginExpired: false, AccountLoginBusy: false, AnyLoginActive: HasActiveLogin, CliPaused: CliPaused(provider),
+        AccountStatus.NotLoggedIn, LoginRenewable: false, AccountLoginBusy: false, AnyLoginActive: HasActiveLogin, CliPaused: CliPaused(provider),
         CliInstalled: ResolveLauncher(provider) != null);
 
     /// <summary>

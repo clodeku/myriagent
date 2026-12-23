@@ -9,7 +9,7 @@ public class RemoteAccountRulesTests
 {
     /// <summary>全部放行的 Codex（隔離、受管、未登入、CLI 已安裝）；每列以它為基準只改一兩個事實</summary>
     private static RemoteLoginFacts Codex() => new(AgentProvider.Codex, Exists: true, IsSystemDefault: false, ManagedFolder: true,
-        AccountStatus.NotLoggedIn, LoginExpired: false, AccountLoginBusy: false, AnyLoginActive: false, CliPaused: false, CliInstalled: true);
+        AccountStatus.NotLoggedIn, LoginRenewable: false, AccountLoginBusy: false, AnyLoginActive: false, CliPaused: false, CliInstalled: true);
 
     /// <summary>全部放行的 Claude（系統預設也可以：在那台開主控台）</summary>
     private static RemoteLoginFacts Claude() => Codex() with { Provider = AgentProvider.Claude };
@@ -40,7 +40,7 @@ public class RemoteAccountRulesTests
         ["5_ApiKey"] = (Claude() with { Status = AccountStatus.ApiKey }, LoginMethod.Default, RemoteResultCodes.Conflict, "API Key"),
         ["5_Checking"] = (Codex() with { Status = AccountStatus.Checking }, LoginMethod.DeviceCode, RemoteResultCodes.Conflict, "檢查"),
         ["5在6之前_Ready登入中"] = (Codex() with { Status = AccountStatus.Ready, AccountLoginBusy = true }, LoginMethod.DeviceCode, RemoteResultCodes.Conflict, "已經登入"),
-        ["5_Claude登入已到期_放行"] = (Claude() with { Status = AccountStatus.Ready, LoginExpired = true }, LoginMethod.Default, null, null),
+        ["5_Claude登入快到期或已到期_放行"] = (Claude() with { Status = AccountStatus.Ready, LoginRenewable = true }, LoginMethod.Default, null, null),
         ["5_Error_放行"] = (Codex() with { Status = AccountStatus.Error }, LoginMethod.DeviceCode, null, null),
         ["6_這個帳戶正在登入"] = (Codex() with { AccountLoginBusy = true }, LoginMethod.DeviceCode, RemoteResultCodes.Conflict, "正在那台登入"),
         ["6在7之前"] = (Codex() with { AccountLoginBusy = true, AnyLoginActive = true }, LoginMethod.DeviceCode, RemoteResultCodes.Conflict, "正在那台登入"),
@@ -112,11 +112,26 @@ public class RemoteAccountRulesTests
         RemoteAccountRules.CheckLogin(Codex() with { Status = AccountStatus.ApiKey }, LoginMethod.DeviceCode).Code.Should().Be(RemoteResultCodes.Conflict, "Codex 的 ApiKey 也一樣");
         RemoteAccountRules.CheckLogin(Claude() with { Status = AccountStatus.Checking }, LoginMethod.Default).Code.Should().Be(RemoteResultCodes.Conflict, "Checking");
 
-        RemoteAccountRules.CheckLogin(Claude() with { Status = AccountStatus.Ready, LoginExpired = true }, LoginMethod.Default).Allowed.Should().BeTrue("Claude 登入已到期：網頁的「在那台重新登入」");
+        RemoteAccountRules.CheckLogin(Claude() with { Status = AccountStatus.Ready, LoginRenewable = true }, LoginMethod.Default).Allowed.Should().BeTrue("Claude 登入快到期、已到期：網頁的「在那台重新登入」");
         RemoteAccountRules.CheckLogin(Claude() with { Status = AccountStatus.NotLoggedIn }, LoginMethod.Default).Allowed.Should().BeTrue();
         RemoteAccountRules.CheckLogin(Claude() with { Status = AccountStatus.Error }, LoginMethod.Default).Allowed.Should().BeTrue();
         RemoteAccountRules.CheckLogin(Codex() with { Status = AccountStatus.NotLoggedIn }, LoginMethod.DeviceCode).Allowed.Should().BeTrue();
         RemoteAccountRules.CheckLogin(Codex() with { Status = AccountStatus.Error }, LoginMethod.DeviceCode).Allowed.Should().BeTrue();
+    }
+
+    [Fact]
+    public void IsLoginRenewable_到期前七天內與到期之後_沒有到期時間不算()
+    {
+        var now = new DateTimeOffset(2026, 12, 23, 20, 0, 0, TimeSpan.FromHours(8));
+        bool Renewable(TimeSpan left) => RemoteAccountRules.IsLoginRenewable((now + left).ToUnixTimeMilliseconds(), now);
+
+        Renewable(TimeSpan.FromDays(7)).Should().BeTrue("剛好七天");
+        Renewable(TimeSpan.FromDays(7) + TimeSpan.FromMilliseconds(1)).Should().BeFalse("還久：不必重新登入");
+        Renewable(TimeSpan.FromDays(3)).Should().BeTrue("網頁剩三天內就給按鈕，那台要收");
+        Renewable(TimeSpan.Zero).Should().BeTrue();
+        Renewable(TimeSpan.FromDays(-10)).Should().BeTrue("已到期");
+        RemoteAccountRules.IsLoginRenewable(null, now).Should().BeFalse("Claude 以外沒有到期時間");
+        RemoteAccountRules.RenewWindow.Should().BeGreaterThan(TimeSpan.FromDays(3), "要比網頁的 LOGIN_SOON_MS 寬，不然按鈕按了被拒");
     }
 
     [Fact]

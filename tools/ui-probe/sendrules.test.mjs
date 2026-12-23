@@ -108,6 +108,16 @@ test('rejectedSent：同樣文字的最新一則；只附檔的只對沒有文�
   assert.equal(S.rejectedSent([], 'a'), -1);
 });
 
+test('rejectReason：被拒的結果帶的說明就是原因；沒有說明、只說沒有送出的照代碼寫', () => {
+  const why = '「Claude」登入已到期（12/23 20:10），請重新登入';
+  assert.equal(S.rejectReason('rejected', ' ' + why + ' '), why);
+  assert.deepEqual(S.failureOf({ state: 'rejected', code: 'conflict', reason: S.rejectReason('rejected', why) }), { kind: 'failed', label: '沒有送出：' + why, specific: true });
+  for (const m of [null, undefined, '', '  ', 5, '訊息沒有送出']) assert.equal(S.rejectReason('rejected', m), '', String(m));
+  assert.equal(S.rejectReason('unknown', '結果不明'), '');
+  assert.equal(S.rejectReason('done', 'x'), '');
+  assert.equal(S.failureOf({ state: 'rejected', code: 'policy', reason: '' }).label, '沒有送出：那台電腦的設定不允許');
+});
+
 test('failureOf：宿主的原因、遠端被拒的原因、結果不明、本機一直沒有回應', () => {
   assert.deepEqual(S.failureOf({ reason: ' 工作資料夾不存在：D:\\gone，請重新選擇 ' }),
     { kind: 'failed', label: '沒有送出：工作資料夾不存在：D:\\gone，請重新選擇', specific: true });

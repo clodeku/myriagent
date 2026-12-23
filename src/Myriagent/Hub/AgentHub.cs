@@ -1355,7 +1355,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         var status = accounts.GetState(account.Id).Status;
         if (status is AccountStatus.NotLoggedIn or AccountStatus.NotInstalled)
         {
-            RejectSend(view, c, fromQueue == null && restorable ? text : null, $"「{account.Label}」{AccountRules.DescribeStatus(account.Provider, status)}");
+            RejectSend(view, c, fromQueue == null && restorable ? text : null, accounts.DescribeBlocked(account));
             return;
         }
 
@@ -2545,7 +2545,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             var targetStatus = accounts.GetState(account.Id).Status;
             if (targetStatus is AccountStatus.NotLoggedIn or AccountStatus.NotInstalled)
             {
-                Toast($"「{account.Label}」{AccountRules.DescribeStatus(account.Provider, targetStatus)}", isError: true, view);
+                Toast($"「{account.Label}」{accounts.DescribeUnavailable(account)}", isError: true, view);
                 return;
             }
             SwitchAccountWhileRunning(view, c, account, rememberAccount, atTurnEnd);

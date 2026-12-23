@@ -15,7 +15,7 @@ import {
 import { renderMatrix, renderDeviceCli, renderDevices, deviceStrip, deviceStripSig, confirmDeleteAccount, syncServer, loginHere } from './remote.js';
 import { matrixVisible, reorderIds, loginCodeView, claudeLoginUrlView, loginCodeInput, countLocalAccounts, remoteOnlyElsewhere, sessionTotals, sessionTitle, subagentsTitle, subagentsTooltip } from './remoterules.js';
 // 〔遠端〕瀏覽器版發起的帳戶操作（WP4.8）：登入追蹤、驗證碼上方的「在〈電腦〉」、帳戶選單的「在所有電腦登出…」
-import { tickRemoteLogins, originLabelOf, loginDeviceOf, logoutAllMenuItem, REMOTE_ACCOUNTS_CHANGED } from './remoteaccounts.js';
+import { tickRemoteLogins, originLabelOf, loginDeviceOf, logoutAllMenuItem, startDeviceLogin, loginTracked, REMOTE_ACCOUNTS_CHANGED } from './remoteaccounts.js';
 // 健康度（只有桌面）：帳戶卡的一行與明細、電腦層級的指示檔
 import { setHealthWorkspace, requestHealth, createHealthStrip, updateHealthStrip, refreshHealthDialog, createInstructionsSection, renderInstructionsSection } from './health.js';
 import { requestMcp, createMcpStrip, updateMcpStrip, refreshMcpDialog } from './mcp.js';
@@ -23,7 +23,8 @@ import { compactPath } from './healthrules.js';
 import { createDoctorStrip, updateDoctorStrip } from './codexdoctor.js';
 // 每週額度每 5% 的 token（只有桌面）
 import { requestUsageSegments, createUsageSegmentsSection, renderUsageSegmentsSection } from './usageseg.js';
-import { loginExpiry, loginExpiryText } from './loginrules.js';
+import { loginExpiry, loginExpiryText, deviceLogins } from './loginrules.js';
+import { calmMotion } from './theme.js';
 import { tokenCounter } from './tokenfx.js';
 import { tempFx } from './fxburst.js';
 import { ringPace, ringDelta, sevEscalated, quotaLocked, resetCountdown, countdownCells, accountPulse, pulsePhase, burnForecast, resetCreditsInfo, resetCreditAction, creditPips, creditExpiryCells, creditUsed, CREDIT_EXPIRY_CELLS } from './fxrules.js';
@@ -464,7 +465,7 @@ function updateCard(card, a, first) {
     else if (remoteOnly) t = remoteOnlyElsewhere(a)
       ? '這台未登入。這個帳戶在其他電腦登入過，按「在這台登入」就能在這台使用。'
       : '這台未登入。這個帳戶還在帳戶目錄裡，目前沒有電腦登入；按「在這台登入」就能在這台使用，要從目錄拿掉請到網頁版的帳戶選單「從目錄刪除」。';
-    else if (a.status === 'notLoggedIn') t = '尚未登入。登入後就能看到這個帳戶的用量。';
+    else if (a.status === 'notLoggedIn') t = (loginExpiry(a, Date.now()) ? a.statusText : '尚未登入') + '。登入後就能看到這個帳戶的用量。';
     else if (a.status === 'apiKey') t = '這個帳戶以 API Key 登入，按用量計費，沒有訂閱額度可以顯示。';
     else if (a.status === 'notInstalled') t = '這台電腦還沒有安裝 ' + providerInfo(a.provider).name + ' CLI，可以在下方 CLI 區安裝。';
     else if (a.status === 'checking') t = '正在檢查登入狀態與用量…';
@@ -520,7 +521,8 @@ function updateCard(card, a, first) {
   if (u && u.note) e.notes.append(h('div', { class: 'note dim' }, icon('info'), h('span', { text: u.note })));
   // 登入到期（Claude，loginrules.js）：平常是一行灰字，剩 3 天內琥珀色、已到期紅色，下面的「重新登入」改成主要按鈕
   const lx = isHub ? null : loginExpiry(a, Date.now());
-  if (lx) {
+  if (isHub) appendDeviceLogins(e, a);
+  if (lx && !lx.text) {
     const tone = lx.level === 'expired' ? ' err' : lx.level === 'soon' ? ' warn' : ' dim';
     e.notes.append(h('div', { class: 'note login-exp' + tone }, icon(lx.level === 'ok' ? 'login' : 'warning'), h('span', { text: loginExpiryText(lx, fmtDateTime(lx.at)) })));
   }
@@ -586,6 +588,39 @@ function updateCard(card, a, first) {
     e.newBtn.disabled = a.status === 'notInstalled';
   }
   card.classList.toggle('inactive', a.status !== 'ready' && a.status !== 'checking');
+}
+
+/**
+ * 〔遠端〕瀏覽器版：這個帳戶在哪幾台快到期、已到期（deviceLogins），一台一行、可以直接在那台重新登入。
+ * 說明列每次重畫，按鈕每台沿用同一個元素（按到一半帳戶清單更新也不會掉）
+ */
+function appendDeviceLogins(e, a) {
+  const list = deviceLogins(a, state.remote && state.remote.devices, Date.now());
+  if (!e.dlBtns) e.dlBtns = new Map();
+  const busy = loginTracked(a);
+  for (const d of list) {
+    let b = e.dlBtns.get(d.deviceId);
+    if (!b) {
+      b = h('button', { type: 'button', class: 'btn sm primary login-exp-btn', text: '重新登入' });
+      b.addEventListener('click', () => startDeviceLogin(b._acc, d.deviceId));
+      e.dlBtns.set(d.deviceId, b);
+    }
+    b._acc = a;
+    b.disabled = busy;
+    const text = d.deviceName + '：' + loginExpiryText(d.x, d.x.at ? fmtDateTime(d.x.at) : null);
+    e.notes.append(h('div', { class: 'note login-exp' + (d.x.level === 'expired' ? ' err' : ' warn') }, icon('warning'), h('span', { text }), b));
+  }
+}
+
+/** 從輸入框上方、側欄的登入提示過來（show-account）：把這張帳戶卡捲到看得到的地方（登入網址、驗證碼在卡上） */
+export function revealAccount(id) {
+  if (!els) return;
+  requestAnimationFrame(() => {
+    const card = Array.from(els.accGrid.children).find((c) => c.dataset.key === id);
+    if (!card) return;
+    const box = card.querySelector('.acard-login');
+    (box && !box.hidden ? box : card).scrollIntoView({ block: 'center', behavior: calmMotion() ? 'auto' : 'smooth' });
+  });
 }
 
 /** 「使用重置」：會真的用掉一次，先確認；結果由宿主的 toast 說明 */

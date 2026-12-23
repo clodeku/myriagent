@@ -83,7 +83,8 @@ test('cellActions_每種kind的按鈕與指令', () => {
   const rows = [
     // [名稱, view, provider, 期望的 key, 期望的 cmd]
     ['ready', viewOf('ready'), 'Codex', ['logout'], [{ cmd: 'accountLogout', accountId: 'la_x1', deviceId: 'd_A' }]],
-    ['ready即將到期', viewOf('ready', { loginExpiresAt: NOW + DAY }, 'Claude'), 'Claude', ['logout'], [{ cmd: 'accountLogout', accountId: 'la_x1', deviceId: 'd_A' }]],
+    ['ready即將到期', viewOf('ready', { loginExpiresAt: NOW + DAY }, 'Claude'), 'Claude', ['relogin', 'logout'],
+      [{ cmd: 'accountLoginDevice', logicalAccountId: 'la_x1', deviceId: 'd_A' }, { cmd: 'accountLogout', accountId: 'la_x1', deviceId: 'd_A' }]],
     ['notLoggedIn_Codex', viewOf('notLoggedIn'), 'Codex', ['login'],
       [{ cmd: 'accountLoginDevice', logicalAccountId: 'la_x1', deviceId: 'd_A', method: 'deviceCode' }]],
     ['notLoggedIn_Claude', viewOf('notLoggedIn', {}, 'Claude'), 'Claude', ['login'], [{ cmd: 'accountLoginDevice', logicalAccountId: 'la_x1', deviceId: 'd_A' }]],
@@ -152,6 +153,14 @@ test('cellActions_Claude登入已到期_有重新登入', () => {
   assert.deepEqual(actions.map((a) => [a.key, a.label]), [['relogin', '在那台重新登入'], ['logout', '登出這台']]);
   assert.deepEqual(actions[0].cmd, { cmd: 'accountLoginDevice', logicalAccountId: 'la_x1', deviceId: 'd_A' });
   assert.match(actions[0].confirm.message, /授權碼貼回帳戶卡/);
+});
+
+test('cellActions_Claude登入剩3天內_可以提前重新登入_還久的只有登出', () => {
+  const DAY = 1440 * MIN;
+  const soon = viewOf('ready', { loginExpiresAt: NOW + 2 * DAY }, 'Claude');
+  assert.equal(soon.expiring, 'soon');
+  assert.deepEqual(A.cellActions(soon, ctxOf('Claude')).map((a) => a.key), ['relogin', 'logout']);
+  assert.deepEqual(A.cellActions(viewOf('ready', { loginExpiresAt: NOW + 20 * DAY }, 'Claude'), ctxOf('Claude')).map((a) => a.key), ['logout']);
 });
 
 test('cellActions_這個分頁發起的登入_換成取消登入', () => {
@@ -400,6 +409,28 @@ test('loginWatch_started之後loginBusy變false_notLoggedIn是ended_提示用sta
   // 錯誤的說明照原樣
   const err = A.loginWatch(p, acct(), watchCell('error', { statusText: '讀不到憑證' }), NOW + 60_000);
   assert.equal(err.toast.text, 'OFFICE-PC 的登入沒有完成：讀不到憑證');
+});
+
+test('loginWatch_提前重新登入_到期往後延才算成功_沒完成的不當成成功', () => {
+  const DAY = 1440 * MIN;
+  const soonCell = () => watchCell('ready', { loginExpiresAt: NOW + 2 * DAY, statusText: '已登入' }, 'Claude');
+  const p = A.loginPending(ctxOf('Claude'), soonCell(), NOW, 'relogin');
+  assert.equal(p.fromKind, 'soon');
+  const busy = A.loginWatch(p, acct({ loginBusy: true }), soonCell(), NOW + 1_000);
+  assert.equal(busy.state, 'pending', '本來就是已登入，開始登入不算完成');
+  const ok = A.loginWatch(busy.pending, acct({ loginBusy: false }), watchCell('ready', { loginExpiresAt: NOW + 30 * DAY }, 'Claude'), NOW + 60_000);
+  assert.equal(ok.state, 'ready');
+  const quit = A.loginWatch(busy.pending, acct({ loginBusy: false }), soonCell(), NOW + 60_000);
+  assert.equal(quit.state, 'ended');
+  assert.match(quit.toast.text, /沒有完成/);
+  assert.doesNotMatch(quit.toast.text, /：已登入/, '那一格還是原本的「已登入」，說不出原因');
+});
+
+test('loginWatch_到期後重新登入沒有完成_寫常見原因不是照抄到期', () => {
+  const p = pendingOf(watchCell('notLoggedIn', { statusText: '登入已到期（12/23 20:10），請重新登入' }, 'Claude'), { started: true }, 'Claude');
+  const r = A.loginWatch(p, acct({ loginBusy: false }), watchCell('notLoggedIn', { statusText: '登入已到期（12/23 20:10），請重新登入' }, 'Claude'), NOW + 60_000);
+  assert.equal(r.state, 'ended');
+  assert.doesNotMatch(r.toast.text, /登入已到期/);
 });
 
 test('loginWatch_started之後格子ready_成功', () => {

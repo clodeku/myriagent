@@ -3267,6 +3267,34 @@ async function runLoginExpiry(vp) {
   await settle(page, 300);
   const c3 = await cards();
   check('loginExpiryGoneWhenLoggedOut', c3.a2.badge === null && !/登入到期|登入將在|登入已到期/.test(c3.a2.cardTitle), c3.a2);
+  // 到期後變成未登入（宿主的說明寫「登入已到期」）：側欄紅色「到期」、用這個帳戶的對話在輸入框上方說明原因、直接重新登入（2026-12-23）
+  const bandOf = (id) => page.evaluate((cid) => {
+    const el = document.querySelector('.conv[data-conv="' + cid + '"] [data-field="loginBand"]');
+    if (!el || el.hidden || !el.getClientRects().length) return null;
+    const b = el.querySelector('[data-field="loginBandAction"]');
+    return { text: el.querySelector('.steer-sum').textContent, expired: el.classList.contains('expired'), button: b.hidden ? null : b.textContent, disabled: b.disabled };
+  }, id);
+  const a1 = host.accounts.find((a) => a.id === 'a1');
+  const noBand = await bandOf('c1');
+  Object.assign(a1, { status: 'notLoggedIn', statusText: '登入已到期（12/23 20:10），請重新登入', loginExpiresAt: null });
+  host.pushAccounts();
+  await settle(page, 300);
+  const c4 = await cards();
+  const band = await bandOf('c1');
+  const bandContrast = await page.evaluate(contrastOf, '.conv[data-conv="c1"] [data-field="loginBand"] .steer-sum');
+  await page.screenshot({ path: path.join(OUT, 'login-expiry-band-dark.png') });
+  report.screenshots.push('login-expiry-band-dark.png');
+  const mark = host.received.length;
+  await page.click('.conv[data-conv="c1"] [data-field="loginBandAction"]');
+  const again = await until(() => host.received.slice(mark).find((m) => m.cmd === 'accountLogin'), 2000);
+  await settle(page, 300);
+  const busyBand = await bandOf('c1');
+  check('loginEndedBand', noBand === null && c4.a1.badge !== null && c4.a1.expired && !!band && band.expired && band.text.endsWith('登入已到期（12/23 20:10），請重新登入') && band.button === '重新登入'
+    && !!again && again.accountId === 'a1' && !!busyBand && busyBand.disabled && bandContrast >= 4.5, { noBand, a1: c4.a1, band, again, busyBand, bandContrast });
+  Object.assign(a1, { status: 'ready', statusText: '已登入', loginBusy: false, loginExpiresAt: NOW + 19 * DAYMS + 5 * HOURMS });
+  host.pushAccounts();
+  await settle(page, 300);
+  check('loginEndedBandGone', await bandOf('c1') === null);
   // 淺色主題：a1 剩 1 天（琥珀色）、a2 已到期（紅色）。兩張卡的名稱那一行都已經有執行中（a1 另有等待你）：只留圖示，名稱不被擠到只剩一個字
   const light = await openApp('login-expiry-light', { vp, layout: MAIN_LAYOUT, settings: { theme: 'light' }, colorScheme: 'light', hostSetup: (h) => {
     h.accounts.find((a) => a.id === 'a1').loginExpiresAt = NOW + DAYMS + HOURMS;

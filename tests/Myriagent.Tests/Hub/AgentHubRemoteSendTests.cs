@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Myriagent.Accounts;
 using Myriagent.Agents;
 using Myriagent.Cli;
 using Myriagent.Core;
@@ -271,6 +272,28 @@ public sealed class AgentHubRemoteSendTests
         output.All[0].Value<string>("conversationId").Should().Be(ConversationIds.ToWire(id));
         s.Sent.Count.Should().Be(1);
         h.Main.Messages("sendRejected").Should().BeEmpty("只回給發起的瀏覽器");
+    }
+
+    [Fact]
+    public async Task 遠端send_帳戶的登入到期_結果帶著原因()
+    {
+        // 手機上只寫「那台電腦沒有接受」看不出是登入到期：結果要帶原因（2026-12-23）
+        using var h = new HubHarness();
+        var (id, s) = IdleConversation(h);
+        h.Ui.Invoke(() =>
+        {
+            var state = h.Accounts.GetState(h.Claude.Id);
+            state.Status = AccountStatus.NotLoggedIn;
+            state.LoginExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeMilliseconds();
+        });
+        var output = new Recorder<JObject>();
+
+        var outcome = await RemoteSendAsync(h, id, "從手機送的", output);
+
+        RemoteEntrySamples.ShouldBeRejected(outcome, RemoteResultCodes.Conflict, RemoteGateSteps.Handler);
+        outcome.Message.Should().Contain("登入已到期").And.Contain("請重新登入");
+        output.All.Select(m => m.Value<string>("type")).Should().Equal("sendRejected", "toast");
+        s.Sent.Count.Should().Be(1);
     }
 
     [Fact]

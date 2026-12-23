@@ -173,6 +173,32 @@ function settleLogin(accountId, commandId, st) {
   changed();
 }
 
+/** 這個分頁正在替這個帳戶做遠端登入（登入網址、驗證碼在儀表板的帳戶卡） */
+export function loginTracked(account) {
+  const acc = remoteAccount(account);
+  return !!acc && pending.has(acc.id);
+}
+
+/**
+ * 從別的地方（輸入框上方的登入提示、側欄與帳戶卡的到期標示）在那台登入這個帳戶：同矩陣那一格的「登入」「重新登入」（確認、停用的原因、追蹤都一樣）。
+ * 回傳要不要接著帶使用者去看帳戶卡（登入網址、驗證碼顯示在那裡）；不能登入的以提示說明原因、回 false
+ */
+export async function startDeviceLogin(account, deviceId) {
+  const acc = remoteAccount(account);
+  const raw = acc && Array.isArray(account.devices) ? account.devices.find((c) => c && c.deviceId === deviceId) : null;
+  if (!raw) return false;
+  if (pending.has(acc.id)) return true;
+  const view = cellView(raw, deviceOf(deviceId), Date.now(), { provider: account.provider, remoteOnly: account.remoteOnly === true });
+  const col = { id: deviceId, name: raw.deviceName };
+  const a = cellActionsOf(account, view, col).find((x) => x.cmd && x.cmd.cmd === 'accountLoginDevice');
+  if (!a || a.disabled) {
+    toast((a && a.reason) || '現在不能從這裡登入，請到那台電腦登入', 'error');
+    return false;
+  }
+  await runCellAction(a, acc.id, view, cellCtx(acc, col));
+  return pending.has(acc.id);
+}
+
 /** 送出提示的主詞：CLI 指令是產品名稱（「Claude Code」），帳戶指令是帳戶名稱 */
 function subjectOf(cmd, accountId) {
   switch (cmd.cmd) {

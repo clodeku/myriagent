@@ -262,7 +262,7 @@ public sealed class RemoteLoginStartTests
 
         var codex = Facts(rig.H.Codex);
         codex.Should().Be(new RemoteLoginFacts(AgentProvider.Codex, Exists: true, IsSystemDefault: false, ManagedFolder: true, AccountStatus.NotLoggedIn,
-            LoginExpired: false, AccountLoginBusy: false, AnyLoginActive: false, CliPaused: false, CliInstalled: true));
+            LoginRenewable: false, AccountLoginBusy: false, AnyLoginActive: false, CliPaused: false, CliInstalled: true));
         RemoteAccountRules.CheckLogin(codex, LoginMethod.DeviceCode).Allowed.Should().BeTrue();
 
         Facts(outside).ManagedFolder.Should().BeFalse("不在 app 的 accounts 資料夾底下");
@@ -276,18 +276,20 @@ public sealed class RemoteLoginStartTests
         // 新建帳戶的事實
         var fresh = rig.H.OnUi(() => rig.H.Accounts.GetNewAccountFacts(AgentProvider.Codex));
         fresh.Should().Be(new RemoteLoginFacts(AgentProvider.Codex, Exists: false, IsSystemDefault: false, ManagedFolder: true, AccountStatus.NotLoggedIn,
-            LoginExpired: false, AccountLoginBusy: false, AnyLoginActive: false, CliPaused: false, CliInstalled: true));
+            LoginRenewable: false, AccountLoginBusy: false, AnyLoginActive: false, CliPaused: false, CliInstalled: true));
 
-        // Claude 的登入到期看 LoginExpiresAt；CLI 更新中、沒安裝照實回報
+        // Claude 的登入快到期、已到期看 LoginExpiresAt（到期前 7 天內就能提前重新登入）；CLI 更新中、沒安裝照實回報
         rig.H.Ui.Invoke(() =>
         {
             var state = rig.H.Accounts.GetState(rig.H.Claude2.Id);
             state.Status = AccountStatus.Ready;
             state.LoginExpiresAt = now.ToUnixTimeMilliseconds() - 1000;
         });
-        Facts(rig.H.Claude2).LoginExpired.Should().BeTrue();
+        Facts(rig.H.Claude2).LoginRenewable.Should().BeTrue();
         rig.H.Ui.Invoke(() => rig.H.Accounts.GetState(rig.H.Claude2.Id).LoginExpiresAt = now.AddHours(1).ToUnixTimeMilliseconds());
-        Facts(rig.H.Claude2).LoginExpired.Should().BeFalse();
+        Facts(rig.H.Claude2).LoginRenewable.Should().BeTrue("快到期：不必等斷掉才重新登入");
+        rig.H.Ui.Invoke(() => rig.H.Accounts.GetState(rig.H.Claude2.Id).LoginExpiresAt = now.AddDays(20).ToUnixTimeMilliseconds());
+        Facts(rig.H.Claude2).LoginRenewable.Should().BeFalse();
         rig.H.Ui.Invoke(() => rig.H.Cli.Update(AgentProvider.Codex, s => s with { UpdatePhase = CliUpdatePhase.Installing }));
         Facts(rig.H.Codex).CliPaused.Should().BeTrue();
         rig.H.OnUi(() => rig.H.Accounts.GetNewAccountFacts(AgentProvider.Codex)).CliPaused.Should().BeTrue();

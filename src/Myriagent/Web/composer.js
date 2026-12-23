@@ -1,8 +1,8 @@
 // 輸入區：自動長高、附件、排隊訊息、權限模式（Shift+Tab）、模型、推理強度、@ 檔案、/ 指令、貼上、↑↓ 帶入最近送出的訊息
 // 〔遠端〕瀏覽器版的附加（迴紋針、貼上、拖放）走上傳（E4，hubapi.uploadFile）→ addUploaded；附件晶片由網頁自己記（伺服器的 Composer 沒有附件，D32）
-import { h, iconButton, debounce, highlight, reconcile, extOf, fmtBytes, fmtReset, replayClass, setHidden, setAcc } from './util.js';
+import { h, iconButton, debounce, highlight, reconcile, extOf, fmtBytes, fmtReset, fmtDateTime, replayClass, setHidden, setAcc } from './util.js';
 import { icon, FILE_ICON } from './icons.js';
-import { post, postWithFiles, state, accountOf, EFFORT_LABEL, EFFORT_DESC, permissionTone, nextRequestId, isHub, isCollaborator, newId, peerId } from './store.js';
+import { post, postWithFiles, state, accountOf, emit, EFFORT_LABEL, EFFORT_DESC, permissionTone, nextRequestId, isHub, isCollaborator, newId, peerId } from './store.js';
 import { modelText, modelButtonText, effortText } from './settingsrules.js';
 import { openMenu, openDialog, confirmDialog, toast, spinner, hasLayer } from './ui.js';
 import { codexShown } from './codexrules.js';
@@ -11,7 +11,7 @@ import { attachmentTile, planRow } from './items.js';
 import { uploadFile } from './hubapi.js';
 import {
   permissionChoices, sendRestorePlan, settleText, replicaWebUrl, isConversationId, isDraftId, chipsAfter, uploadsSentWith, uploadBatch, uploadName, uploadResult,
-  uploadsKey, storedUploads, UPLOAD_LIMIT_TEXT, controllable, sentPromptTexts,
+  uploadsKey, storedUploads, UPLOAD_LIMIT_TEXT, controllable, sentPromptTexts, headerAccountId, findAccount,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
 import { accountSuggestions, accountMention, mentionPlain } from './accountmentions.js';
@@ -22,9 +22,11 @@ import { createDraftSync, noteSent } from './draftsync.js';
 import { keyFxDue, KEY_FX_MS, fxGapDue, FOCUS_FX_GAP_MS, INJECT_FX_GAP_MS, sendArmed, parseTurnTokens, gaugeFx, meterCells, infoWindows, rttLabel, tokenRate, pruneRateSamples, rateLabel, compactDrop, fmtTokK, byteRate, uploadReadout, smoothRate, delegateMeta } from './fxrules.js';
 import { sessionTotals } from './remoterules.js';
 import { MATRIX_GLYPHS, fmtShort, fmtTokens } from './tokenrules.js';
-import { showsSending, failureOf, CONTINUE_TEXT, continueTextOf, continueTitle, enterSends, enterMode, enterHandheld, enterSendTitle, menuRefocusesInput } from './sendrules.js';
+import { showsSending, failureOf, rejectReason, CONTINUE_TEXT, continueTextOf, continueTitle, enterSends, enterMode, enterHandheld, enterSendTitle, menuRefocusesInput } from './sendrules.js';
 import { isHandheld } from './voicemsgrules.js';
 import { calmMotion } from './theme.js';
+import { loginBand } from './loginrules.js';
+import { startDeviceLogin, loginTracked } from './remoteaccounts.js';
 import { tempFx } from './fxburst.js';
 import { createVoiceMessage } from './voicemsg.js';
 import { LEDS, LED_LABEL, LED_HOLD_MS, LED_HOLD_CALM_MS, ledPulse, ledTitle, CPU_WAVE_STEP, CPU_WAVE_HEIGHT, CPU_WAVE_CANVAS, CPU_STALE_MS, CPU_SLOW_DRAW_MS, cpuOf, pushCpu, cpuWaveScale, cpuWavePoints, cpuColor, cpuSlideFrom, cpuSlideMs, cpuText, cpuTitle, memOf, memText } from './activityrules.js';
@@ -411,9 +413,17 @@ export class Composer {
     });
     this.ctEl = h('div', { class: 'steered modelswitch', hidden: true, dataset: { field: 'claudeTerms' } },
       h('div', { class: 'steer-head' }, icon('warning', 'steer-ic'), this.ctText, this.ctBtn));
+    // 對話用的帳戶登入到期、失效或還沒登入（loginrules.loginBand，2026-12-23）：送出之前就說明原因、直接給「重新登入」
+    this.lgSig = '';
+    this.lgTarget = null;
+    this.lgText = h('span', { class: 'steer-sum' });
+    this.lgBtn = h('button', { type: 'button', class: 'btn sm steer-cancel', dataset: { field: 'loginBandAction' } });
+    this.lgBtn.addEventListener('click', () => this.loginFromBand());
+    this.lgEl = h('div', { class: 'steered modelswitch loginband', hidden: true, role: 'status', dataset: { field: 'loginBand' } },
+      h('div', { class: 'steer-head' }, icon('login', 'steer-ic'), this.lgText, this.lgBtn));
     // 輸入框草稿的同步（draftsync.js）：別處有不同的草稿、這裡又正在打時，在輸入框上方提示「換成它／保留這裡的」
     this.draftSync = createDraftSync(this);
-    this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.mlEl, this.ctEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
+    this.el = h('div', { class: 'dock' }, this.queueEl, this.steerEl, this.quotaEl, this.msEl, this.mlEl, this.ctEl, this.lgEl, this.todo, this.draftSync.el, this.settleEl, this.box, this.roEl, this.gateEl, this.info);
 
     this.ta.addEventListener('input', () => {
       this.draftSync.input();
@@ -493,6 +503,7 @@ export class Composer {
     this.renderModelSwitch(hd);
     this.renderModelLimit(hd);
     this.renderClaudeTerms(hd);
+    this.renderLogin();
     this.renderSteered(); // 「立即讀到」看標頭的 canBackground
     this.renderToolbar();
     this.renderInfo();
@@ -699,6 +710,59 @@ export class Composer {
     setText(this.ctBtn, v.button);
     this.ctEl.title = v.title;
     this.ctBtn.disabled = false;
+  }
+
+  /**
+   * 這個對話用的帳戶在哪裡登入：這台的對話看本機帳戶；瀏覽器版、其他電腦的對話與要在其他電腦開的新對話看那台的那一格（AccountDeviceView）。
+   * 協作人看不到帳戶、帳戶已移除、不知道是哪台的回 null
+   */
+  loginTarget(hd) {
+    if (!hd || isCollaborator()) return null;
+    const info = this.conv.liveInfo ? this.conv.liveInfo() : null;
+    const origin = info ? info.origin : 'local';
+    if (!isHub && origin !== 'replica' && !hd.deviceId) {
+      const account = accountOf(hd.accountId);
+      return account ? { account, cell: account, deviceId: null, deviceName: null, where: 'here', busy: !!account.loginBusy } : null;
+    }
+    const account = findAccount(state.accounts, headerAccountId(hd, origin));
+    const cell = account && hd.deviceId && Array.isArray(account.devices) ? account.devices.find((c) => c && c.deviceId === hd.deviceId) : null;
+    // 那台離線：現在不能登入，也不能送（輸入區已經說明離線）
+    if (!cell || (info && info.device && info.device.online === false)) return null;
+    const deviceName = (info && info.device && info.device.name) || cell.deviceName || null;
+    return { account, cell, deviceId: hd.deviceId, deviceName, where: isHub ? 'hub' : 'peer', busy: isHub && loginTracked(account) };
+  }
+
+  /** 輸入框上方「登入已到期…」與重新登入（標頭、帳戶清單、遠端登入的追蹤變了時重算；內容沒變不寫） */
+  renderLogin() {
+    const t = this.loginTarget(this.header);
+    const v = t ? loginBand({
+      label: t.account.label, cell: t.cell, deviceName: t.deviceName, where: t.where, busy: t.busy, now: Date.now(),
+      dateText: t.cell.loginExpiresAt ? fmtDateTime(t.cell.loginExpiresAt) : null,
+    }) : null;
+    this.lgTarget = v ? t : null;
+    const sig = v ? [v.level, v.text, v.button, v.busy].join('|') : '';
+    if (sig === this.lgSig) return;
+    this.lgSig = sig;
+    setHidden(this.lgEl, !v);
+    if (!v) return;
+    setText(this.lgText, v.text);
+    this.lgEl.title = v.title;
+    this.lgEl.classList.toggle('expired', v.level === 'expired');
+    setHidden(this.lgBtn, !v.button);
+    setText(this.lgBtn, v.button || '');
+    this.lgBtn.disabled = v.busy && t.where === 'here';
+  }
+
+  /** 提示列的「重新登入」：這台的照帳戶卡（開瀏覽器）；瀏覽器版在那台開始登入，接著到帳戶卡看登入網址、貼回授權碼 */
+  async loginFromBand() {
+    const t = this.lgTarget;
+    if (!t) return;
+    if (t.where === 'here') {
+      if (!t.account.loginBusy) post({ cmd: 'accountLogin', accountId: t.account.id });
+      return;
+    }
+    if (await startDeviceLogin(t.account, t.deviceId)) emit('show-account', t.account.id);
+    if (!this.destroyed) this.renderLogin();
   }
 
   /** 輸入區上方「已插入這一輪：…」、立即讀到（backgroundTasks）與取消（cancelSteer）：宿主說取消了才把文字放回輸入框（steerCancelled） */
@@ -1040,7 +1104,10 @@ export class Composer {
     this.cpuAnim = cv.animate([{ transform: 'translateX(' + from + 'px)' }, { transform: end }], { duration: cpuSlideMs(ms), easing: 'linear', fill: 'forwards' });
   }
 
-  refreshAccount() { this.renderInfo(); }
+  refreshAccount() {
+    this.renderInfo();
+    this.renderLogin();
+  }
 
   // ───── 工具列 ─────
   currentModel() {
@@ -1535,7 +1602,7 @@ export class Composer {
     if (sending && this.conv.addSending) this.conv.addSending(text, files, { tracked: typeof id === 'string' });
     this.showSettle(null);
     if (typeof id === 'string' && this.conv.ctx.track) {
-      this.conv.ctx.track(id, { onSettle: (state, code, origin, elapsed) => { this.onSendSettled(text, state, code, origin); this.uploadsAfterSend(ups, state); if (state === 'done') this.showRtt(elapsed); } });
+      this.conv.ctx.track(id, { onSettle: (state, code, origin, elapsed, message) => { this.onSendSettled(text, state, code, origin, message); this.uploadsAfterSend(ups, state); if (state === 'done') this.showRtt(elapsed); } });
     }
     return true;
   }
@@ -1587,11 +1654,11 @@ export class Composer {
   /**
    * 〔遠端〕送出的結果（D5）：伺服器的拒絕由伺服器另送的 sendRejected 還原字；傳輸層合成的 rate_limited、not_sent（伺服器沒處理這則）
    * 由這裡在輸入框是空的時候還原一次；unknown 可能已執行，不還原、在輸入區上方說明。對話欄裡那則：done 是已送到那台電腦，
-   * 其他標成沒有送出（rejected）或不確定（unknown），留著可以重新送出
+   * 其他標成沒有送出（rejected；message 是那台寫的原因）或不確定（unknown），留著可以重新送出
    */
-  onSendSettled(text, state, code, origin) {
+  onSendSettled(text, state, code, origin, message) {
     if (state === 'done') { if (this.conv.acceptSending) this.conv.acceptSending(text); }
-    else if (this.conv.failSending) this.conv.failSending(text, failureOf({ state, code }));
+    else if (this.conv.failSending) this.conv.failSending(text, failureOf({ state, code, reason: rejectReason(state, message) }));
     if (sendRestorePlan({ state, code, origin })) { this.restoreText(text); return; }
     if (state === 'unknown') this.showSettle(settleText(state));
   }

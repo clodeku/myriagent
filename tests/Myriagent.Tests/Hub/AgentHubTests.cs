@@ -229,6 +229,13 @@ public sealed class AgentHubTests
         h.Main.Last("sendRejected")!.Value<string>("text").Should().Be("還沒登入");
         h.Main.Last("toast")!.Value<string>("text").Should().Contain("尚未登入 Claude 帳戶");
         h.Sessions.Should().BeEmpty();
+
+        // 登入到期（憑證檔還留著到期時間）：說明原因，不是只寫「尚未登入」（2026-12-23）
+        h.Ui.Invoke(() => h.Accounts.GetState(h.Claude.Id).LoginExpiresAt = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeMilliseconds());
+        h.Send(h.Main, id, "登入到期之後");
+        h.Main.Last("sendRejected")!.Value<string>("reason").Should().Contain("登入已到期").And.Contain("請重新登入", "對話欄裡沒有送出的那則寫這個原因");
+        h.Main.Last("toast")!.Value<string>("text").Should().Contain("登入已到期").And.NotContain("尚未登入");
+        h.Sessions.Should().BeEmpty();
     }
 
     [Fact]

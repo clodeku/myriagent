@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using Myriagent.Agents;
 using Myriagent.Usage;
 using Newtonsoft.Json;
@@ -764,6 +765,34 @@ internal static class AccountRules
         },
         _ => "檢查失敗",
     };
+
+    /// <summary>
+    /// 帳戶不能用的說明，附在「帳戶名稱」後面（送不出去、不能換過去、帳戶卡的狀態）。未登入而憑證檔還留著登入的到期時間
+    /// （<paramref name="loginExpiresAt"/>，只有 Claude）＝登入過、後來不能用了：寫明是到期還是失效、什麼時候、要重新登入
+    /// （2026-12-23 使用者要求：只寫「尚未登入」會以為程式壞掉）；從沒登入過、自己登出的憑證檔沒有這個時間，其他同 <see cref="DescribeStatus"/>。
+    /// 網頁以開頭的「登入已到期」「登入已失效」認這種說明（Web/loginrules.js 的 LOGIN_ENDED）
+    /// </summary>
+    public static string DescribeUnavailable(AgentProvider provider, AccountStatus status, long? loginExpiresAt, DateTimeOffset now)
+    {
+        if (status != AccountStatus.NotLoggedIn || loginExpiresAt is not { } expires || expires is <= 0 or > AccountIdentityRules.MaxUnixMs)
+            return DescribeStatus(provider, status);
+        if (expires > now.ToUnixTimeMilliseconds())
+            return "登入已失效，請重新登入";
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(expires).ToOffset(now.Offset);
+        return $"登入已到期（{at.ToString("M/d HH:mm", CultureInfo.InvariantCulture)}），請重新登入";
+    }
+
+    /// <summary>
+    /// 送不出去的原因（對話欄、提示、定時訊息）：「帳戶名稱」＋<see cref="DescribeUnavailable"/>；是登入到期時另外說明這是正常的期限，不是程式壞掉
+    /// （期限由 Anthropic 決定、從登入那一刻起算，用不用都一樣；2026-12-23）
+    /// </summary>
+    public static string DescribeBlocked(string label, AgentProvider provider, AccountStatus status, long? loginExpiresAt, DateTimeOffset now)
+    {
+        var text = $"「{label}」{DescribeUnavailable(provider, status, loginExpiresAt, now)}";
+        return status == AccountStatus.NotLoggedIn && loginExpiresAt is { } expires && expires > 0 && expires <= now.ToUnixTimeMilliseconds()
+            ? text + $"（{ProviderName(provider)} 的登入每次約 30 天，到期就要重新登入）"
+            : text;
+    }
 
     /// <summary>新帳戶的預設名稱：「Claude 帳戶 2」；同類已有幾個就往後編</summary>
     public static string DefaultLabel(AgentProvider provider, IEnumerable<AgentAccount> existing)

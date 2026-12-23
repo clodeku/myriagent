@@ -5,6 +5,8 @@
 
 const MINUTE = 60000;
 const DAY = 24 * 60 * MINUTE;
+/** 登入過、現在不能用了的說明開頭（同 loginrules.js 的 LOGIN_ENDED） */
+const LOGIN_ENDED = /^登入已(到期|失效)/;
 /** Claude 登入到期前多久提示「登入即將到期」 */
 export const LOGIN_EXPIRING_MS = 3 * DAY;
 /** Claude 存取權杖到期前多久（含已過期）提示「權杖待更新」 */
@@ -208,6 +210,8 @@ export function cellView(cell, device, nowMs, opts) {
     v.text = str(c.statusText) || STATUS_TEXT.notLoggedIn;
     const at = self ? '到這台' : `到 ${where} `;
     v.hint = o.provider === 'Codex' || o.provider === 'Grok' ? `${at}登入，或用裝置碼從網頁登入` : `${at}完成登入`;
+    // 登入過、到期或失效了：和已到期的 ready 一樣是要處理的問題（從沒登入過的照舊是灰的）
+    if (LOGIN_ENDED.test(v.text)) v.tone = 'bad';
   } else if (status === 'ready') {
     v.kind = 'ready';
     const loginLeft = now !== null && num(c.loginExpiresAt) !== null ? c.loginExpiresAt - now : null;
@@ -239,7 +243,7 @@ export function cellView(cell, device, nowMs, opts) {
 
 /** 裝置小點的色調：身分不符、錯誤、登入已到期＝bad（離線也是：那是要處理的設定問題）＞離線＝off＞ready（即將到期、權杖待更新＝warn）＞其他＝muted */
 function dotTone(v) {
-  if (v.kind === 'identity' || v.kind === 'error' || v.expiring === 'expired') return 'bad';
+  if (v.kind === 'identity' || v.kind === 'error' || v.expiring === 'expired' || (v.kind === 'notLoggedIn' && v.tone === 'bad')) return 'bad';
   if (v.dim) return 'off';
   if (v.kind === 'ready') return v.expiring === 'soon' || v.tokenStale ? 'warn' : 'ok';
   return 'muted';

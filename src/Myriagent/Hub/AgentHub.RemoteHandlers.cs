@@ -450,7 +450,7 @@ internal sealed partial class AgentHub
         var status = accounts.GetState(account.Id).Status;
         if (status is AccountStatus.NotLoggedIn or AccountStatus.NotInstalled)
         {
-            context.Reject(RemoteResultCodes.Conflict, $"這台電腦的「{account.Label}」{AccountRules.DescribeStatus(account.Provider, status)}，不能換過去",
+            context.Reject(RemoteResultCodes.Conflict, $"這台電腦的「{account.Label}」{accounts.DescribeUnavailable(account)}，不能換過去",
                 RemoteGateSteps.Handler);
             return;
         }
@@ -599,7 +599,7 @@ internal sealed partial class AgentHub
             var status = accounts.GetState(account.Id).Status;
             if (!IsCliUpdateBlocking(account.Provider) && status is AccountStatus.NotLoggedIn or AccountStatus.NotInstalled)
             {
-                context.Reject(RemoteResultCodes.Conflict, $"「{account.Label}」{AccountRules.DescribeStatus(account.Provider, status)}", RemoteGateSteps.Handler);
+                context.Reject(RemoteResultCodes.Conflict, accounts.DescribeBlocked(account), RemoteGateSteps.Handler);
                 return;
             }
 

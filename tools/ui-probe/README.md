@@ -11,7 +11,7 @@ node probe.mjs --monitor --only 1440            # 只跑電腦狀態面板（約
 node probe.mjs --dash --only 1440               # 只跑儀表板帳戶卡的欄數（一排最多三張）與 HUD 動態（約 1 分鐘）
 node probe.mjs --git --only 1440                # 只跑對話標頭的 git 晶片（徽章、選單、窄窗格、深淺色對比；約 20 秒）
 node probe.mjs --search                         # 只跑側欄的對話搜尋（標題與內容、片段、重搜、深淺色對比；約 15 秒）
-node probe.mjs --login                          # 只跑登入到期（側欄帳戶卡的標示與點擊、只留圖示、卡片提示、儀表板的一行與「重新登入」、深淺色對比）
+node probe.mjs --login                          # 只跑登入到期（側欄帳戶卡的標示與點擊、只留圖示、卡片提示、儀表板的一行與「重新登入」、輸入框上方的提示列、深淺色對比）
 node probe.mjs --acct-name --only 1440          # 只跑側欄帳戶名稱的跑馬燈（放不下才捲、只動 transform、滑過卡片照常捲並重算距離、改短不捲；減少動態與關掉動態效果照舊「…」；截圖 acct-marquee-dark.png；約 15 秒）
 node probe.mjs --flash --only 1440              # 只跑側欄點對話時標題列的閃爍（三個窗格、點擊／Enter／右鍵開啟、連點重閃、減少動態與關掉動態效果改成靜態標示；約 30 秒）
 node probe.mjs --health --only 1440             # 只跑儀表板的健康度（帳戶卡的一行、明細、電腦層級的指示檔、用代理合併／精簡；約 15 秒）

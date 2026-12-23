@@ -611,6 +611,37 @@ public class AccountRulesTests
     public void DescribeStatus_狀態說明(string provider, string status, string expected)
         => AccountRules.DescribeStatus(Enum.Parse<AgentProvider>(provider), Enum.Parse<AccountStatus>(status)).Should().Be(expected);
 
+    /// <summary>2026-12-23 使用者要求：登入到期造成不能用時要說明原因，只寫「尚未登入」會以為程式壞掉</summary>
+    [Fact]
+    public void DescribeUnavailable_登入到期與失效寫明原因_其他同DescribeStatus()
+    {
+        var now = new DateTimeOffset(2026, 12, 23, 20, 10, 0, TimeSpan.FromHours(8));
+        string Text(AccountStatus status, long? expires, AgentProvider provider = AgentProvider.Claude) => AccountRules.DescribeUnavailable(provider, status, expires, now);
+
+        Text(AccountStatus.NotLoggedIn, now.AddMinutes(-70).ToUnixTimeMilliseconds()).Should().Be("登入已到期（12/23 19:00），請重新登入", "以這台的時區寫");
+        Text(AccountStatus.NotLoggedIn, now.ToUnixTimeMilliseconds()).Should().Be("登入已到期（12/23 20:10），請重新登入", "剛好到期");
+        Text(AccountStatus.NotLoggedIn, now.AddDays(5).ToUnixTimeMilliseconds()).Should().Be("登入已失效，請重新登入", "還沒到期就不能用了：被撤銷");
+        Text(AccountStatus.NotLoggedIn, null).Should().Be("尚未登入 Claude 帳戶", "從沒登入過、自己登出的憑證檔沒有到期時間");
+        Text(AccountStatus.NotLoggedIn, 0).Should().Be("尚未登入 Claude 帳戶");
+        Text(AccountStatus.NotLoggedIn, long.MaxValue).Should().Be("尚未登入 Claude 帳戶", "壞掉的值不丟例外");
+        Text(AccountStatus.NotLoggedIn, null, AgentProvider.Codex).Should().Be("尚未登入 ChatGPT 帳戶");
+        foreach (var status in Enum.GetValues<AccountStatus>().Where(s => s != AccountStatus.NotLoggedIn))
+            Text(status, now.AddDays(-1).ToUnixTimeMilliseconds()).Should().Be(AccountRules.DescribeStatus(AgentProvider.Claude, status), status.ToString());
+    }
+
+    [Fact]
+    public void DescribeBlocked_帶帳戶名稱_到期時另外說明是正常的期限()
+    {
+        var now = new DateTimeOffset(2026, 12, 23, 20, 10, 0, TimeSpan.FromHours(8));
+        string Text(AccountStatus status, long? expires) => AccountRules.DescribeBlocked("工作用", AgentProvider.Claude, status, expires, now);
+
+        Text(AccountStatus.NotLoggedIn, now.AddMinutes(-1).ToUnixTimeMilliseconds())
+            .Should().StartWith("「工作用」登入已到期（12/23 20:09），請重新登入").And.Contain("每次約 30 天");
+        Text(AccountStatus.NotLoggedIn, now.AddDays(1).ToUnixTimeMilliseconds()).Should().Be("「工作用」登入已失效，請重新登入");
+        Text(AccountStatus.NotLoggedIn, null).Should().Be("「工作用」尚未登入 Claude 帳戶");
+        Text(AccountStatus.NotInstalled, now.AddDays(-1).ToUnixTimeMilliseconds()).Should().Be("「工作用」這台電腦尚未安裝 Claude Code CLI");
+    }
+
     // ───── 預設名稱與顏色 ─────
 
     [Fact]
