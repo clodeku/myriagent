@@ -99,8 +99,9 @@
 /* ───── 每台電腦一張卡片：點狀網格的底、四角的 HUD 角框（同 fx.css 的作法） ───── */
 .mon-dev {
   --fx-bracket: var(--hud-line);
+  --mon-card: var(--bg-pane);
   position: relative; flex: none; min-width: 0; padding: 7px 9px 9px; border-radius: 6px; border: 1px solid var(--border);
-  background: radial-gradient(circle at 1px 1px, var(--hud-dot) 1px, transparent 1.6px) 0 0 / 10px 10px, var(--bg-pane);
+  background: radial-gradient(circle at 1px 1px, var(--hud-dot) 1px, transparent 1.6px) 0 0 / 10px 10px, var(--mon-card);
 }
 .mon-dev::after {
   content: ""; position: absolute; inset: 2px; z-index: 1; pointer-events: none;
@@ -122,7 +123,7 @@
 .mon-dev[data-kind="hub"] {
   --mon-ok: var(--tone-edit);
   --fx-bracket: color-mix(in srgb, var(--tone-edit) 55%, transparent);
-  background: radial-gradient(circle at 1px 1px, var(--hud-dot) 1px, transparent 1.6px) 0 0 / 10px 10px, color-mix(in srgb, var(--tone-edit) 5%, var(--bg-pane));
+  --mon-card: color-mix(in srgb, var(--tone-edit) 5%, var(--bg-pane));
 }
 .mon-dev[data-kind="hub"]:hover { --fx-bracket: color-mix(in srgb, var(--tone-edit) 85%, transparent); }
 .mon-kind { width: 10px; height: 10px; flex: none; color: var(--mon-ok); }
@@ -135,7 +136,10 @@
 /* 狀態燈（3×3 的方塊燈放大）：在線綠、資料過時琥珀、在線沒資料空心、讀取中青、離線灰 */
 .mon-led { position: relative; width: 5px; height: 5px; flex: none; border-radius: 1px; background: var(--text-3); }
 .mon-led::after { content: ""; position: absolute; inset: -2px; border-radius: 2px; border: 1px solid currentColor; opacity: 0; pointer-events: none; }
-.mon-dev[data-state="live"] .mon-led { color: var(--green); background: var(--green); box-shadow: 0 0 5px color-mix(in srgb, var(--green) var(--fx-glow), transparent); }
+/* 在線的燈身畫在 ::before、呼吸也在它身上：呼吸掛在 .mon-led 時是「一組透明度包著往外擴的方框（自己也在動）」，合成器每一張畫面都要先把
+   這一組畫到別處再貼回來——每張卡片一次。方框要的「擴散 × 呼吸」寫在 mon-led-ring 裡，看起來一樣（2026-12-23） */
+.mon-dev[data-state="live"] .mon-led { color: var(--green); background: none; }
+.mon-dev[data-state="live"] .mon-led::before { content: ""; position: absolute; inset: 0; border-radius: 1px; background: var(--green); box-shadow: 0 0 5px color-mix(in srgb, var(--green) var(--fx-glow), transparent); }
 .mon-dev[data-state="stale"] .mon-led { color: var(--amber); background: var(--amber); }
 .mon-dev[data-state="nodata"] .mon-led { background: transparent; box-shadow: inset 0 0 0 1px var(--green); }
 .mon-dev[data-state="waiting"] .mon-led { color: var(--mon-ok); background: var(--mon-ok); }
@@ -165,14 +169,14 @@
 .mon-g[data-sev="warn"] { --sev: var(--sev-warn); }
 .mon-g[data-sev="max"] { --sev: var(--sev-max); }
 .mon-g-ring { position: relative; width: 46px; height: 46px; flex: none; }
-.mon-g-spin, .mon-g-main, .mon-g-spin > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; }
-/* 外圈：40 格刻度與兩段彗星弧，轉包住 svg 的 span（monitor.js 每秒推進角度，1 秒線性過渡＝連續轉動）。
+.mon-g-spin, .mon-g-main, .mon-g-trk, :is(.mon-g-spin, .mon-g-trk, .mon-g-spin > .mon-was) > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; }
+/* 外圈：40 格刻度與兩段彗星弧，轉包住 svg 的 span（monitor.js 的 spin：一條不停的線性循環，依負載改倍速）。
    不直接轉 svg：svg 元素的 transform 轉場不能交給合成器，主執行緒每一幀都要處理 */
-.mon-g-spin { transition: transform 1s linear; will-change: transform; }
+.mon-g-spin { will-change: transform; }
 .mon-g-ticks { fill: none; stroke: var(--mon-tick); stroke-width: 3; stroke-dasharray: 1.3 3.96; }
-.mon-g-comet { fill: none; stroke: var(--sev); stroke-width: 1.5; stroke-dasharray: 13 37; stroke-linecap: round; opacity: .85; transition: stroke 300ms ease; }
-.mon-g-main { filter: drop-shadow(0 0 2px color-mix(in srgb, var(--sev) calc(var(--fx-glow) - 5%), transparent)); }
-.mon-g-track { fill: none; stroke: color-mix(in srgb, var(--sev) 17%, transparent); stroke-width: 4.7; transition: stroke 300ms ease; }
+.mon-g-comet { fill: none; stroke: var(--sev); stroke-width: 1.5; stroke-dasharray: 13 37; stroke-linecap: round; opacity: .85; }
+:is(.mon-g-main, .mon-g-trk) { filter: drop-shadow(0 0 2px color-mix(in srgb, var(--sev) calc(var(--fx-glow) - 5%), transparent)); }
+.mon-g-track { fill: none; stroke: color-mix(in srgb, var(--sev) 17%, transparent); stroke-width: 4.7; }
 /* 值的弧（2026-12-03 起；monitor.js 的 arcTo）：兩個半圓環各自在裁掉一半的框裡繞圓心轉——右半（.a）管 0～50%、左半（.b）管 50～100%。
    只轉 transform：兩筆取樣之間的補間（Web Animations）交給合成器，弧連續地長短，主執行緒不必每一格重畫。
    以前是 SVG 的 stroke-dashoffset——不能交給合成器，轉場期間主執行緒每幀重算、連同陰影濾鏡重畫，所以那時不做轉場、每秒直接跳。
@@ -183,9 +187,18 @@
 .mon-g-half { position: absolute; top: 0; width: 50%; height: 100%; overflow: hidden; }
 .mon-g-half.a { left: 50%; }
 .mon-g-half.b { left: 0; }
-.mon-g-half > i { position: absolute; top: 0; width: 100%; height: 100%; box-sizing: border-box; border: 3px solid var(--sev); transition: border-color 300ms ease; }
+.mon-g-half > i { position: absolute; top: 0; width: 100%; height: 100%; box-sizing: border-box; border: 3px solid var(--sev); }
 .mon-g-half.a > i { left: -100%; border-right-width: 0; border-radius: 19px 0 0 19px; transform-origin: 100% 50%; }
 .mon-g-half.b > i { left: 100%; border-left-width: 0; border-radius: 0 19px 19px 0; transform-origin: 0 50%; }
+/* 換嚴重度時疊在上面淡出的舊顏色（monitor.js 的 fadeWas）：弧的兩半、長條的填色疊在會動的那個元素裡面，位置與形狀和它一模一樣 */
+.mon-was { --sev: var(--mon-ok); }
+.mon-was[data-was="warn"] { --sev: var(--sev-warn); }
+.mon-was[data-was="max"] { --sev: var(--sev-max); }
+.mon-g-spin > .mon-was { position: absolute; inset: 0; }
+.mon-g-half > i > b { position: absolute; box-sizing: border-box; border: 3px solid var(--sev); border-radius: inherit; }
+.mon-g-half.a > i > b { inset: -3px 0 -3px -3px; border-right-width: 0; }
+.mon-g-half.b > i > b { inset: -3px -3px -3px 0; border-left-width: 0; }
+.mon-seg-fill > b { position: absolute; inset: 0; background: var(--sev); }
 .mon-g-inner { fill: none; stroke: var(--hud-line); stroke-width: 1; stroke-dasharray: 2 3; }
 .mon-g-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .mon-g-val { display: inline-flex; align-items: baseline; }
@@ -295,7 +308,7 @@
 .mon-disk-name, .mon-hw-name { font-family: var(--mono); font-size: 8px; font-weight: 600; color: var(--text-hi); }
 .mon-hw-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /*
- * 分格的遮罩放在不動的軌道上，填色只以 transform 從左邊縮放（monitor.js 的 scaleX(百分比)；分格來自軌道的遮罩所以不變形，
+ * 分格的縫畫在不動的軌道上（.mon-seg::after），填色只以 transform 從左邊縮放（monitor.js 的 scaleX(百分比)；縫在軌道上所以不變形，
  * 掃光跟著填色縮放、照舊只掃過填滿的部分）：GPU、溫度每秒一筆，
  * 以前轉場動的是 width，每秒有 600 ms 要主執行緒重排版面、連遮罩重畫，電腦狀態面板一直在動（2026-10-23 perf-probe：
  * 加上這兩列之後主執行緒 136 → 247 ms／秒，關掉動態效果也停不了）
@@ -303,12 +316,15 @@
 .mon-seg {
   position: relative; height: 6px; overflow: hidden;
   background: color-mix(in srgb, var(--sev) 17%, transparent);
-  mask: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 4px);
 }
+/* 分格的縫：以卡片的底色（--mon-card）畫在最上面。以前是軌道的遮罩：裡面的填色與掃光各是會動的合成圖層，遮罩要求合成器每一張畫面都先把
+   這一條畫到別處、套遮罩、再貼回來——面板上有十幾二十條，是整頁離屏繪製最大的一筆（2026-12-23）。
+   z-index：所有的縫排在所有的填色之後畫，才會合成一個圖層（穿插著畫的話每一條各佔一個） */
+.mon-seg::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; background: repeating-linear-gradient(90deg, transparent 0 3px, var(--mon-card) 3px 4px); }
 .mon-seg-fill {
   position: absolute; inset: 0; overflow: hidden; background: var(--sev);
   transform: scaleX(0); transform-origin: left center; will-change: transform;
-  transition: transform 600ms var(--ease-out), background-color 300ms ease;
+  transition: transform 600ms var(--ease-out);
 }
 .mon-seg-fill::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none;
@@ -327,9 +343,9 @@
 @media (prefers-reduced-motion: no-preference) {
   .mon-head::after { animation: mon-scan 4.8s var(--ease-io) infinite; }
   /* 在線燈：方框往外擴（像鎖定目標）＋呼吸；讀取中閃爍 */
-  .mon-dev[data-state="live"] .mon-led::after { animation: fx-lock-on 2.4s var(--ease-out) infinite; }
-  .mon-dev[data-state="live"] .mon-led { animation: fx-breathe 2.4s ease-in-out infinite; }
-  .mon-dev[data-state="waiting"] .mon-led { animation: fx-blink 1s steps(1) infinite; }
+  .mon-dev[data-state="live"] .mon-led::after { animation: mon-led-ring 2.4s linear infinite; }
+  .mon-dev[data-state="live"] .mon-led::before { animation: fx-breathe 2.4s ease-in-out infinite; }
+  .mon-on .mon-dev[data-state="waiting"] .mon-led { animation: fx-blink 1s steps(1) infinite; }
   /* 這台與主機的卡片：四角的燈亮著（以前輪流亮，動的是背景大小，每一幀都要主執行緒重畫） */
   .mon-dev:is([data-self="true"], [data-kind="hub"])[data-state="live"] { --fx-led: var(--mon-ok); }
   .mon-dev[data-state="live"] .mon-radar-sweep { animation: fx-rot 2.6s linear infinite; }
@@ -340,6 +356,8 @@
 }
 
 @keyframes mon-scan { from { transform: translateX(-110%); } to { transform: translateX(250%); } }
+/* 在線燈往外擴的方框：fx-lock-on（2.4 秒、ease-out）乘上燈的呼吸 fx-breathe（同樣 2.4 秒、ease-in-out）之後的值（最大誤差：大小 0.003、透明度 0.004） */
+@keyframes mon-led-ring { 0% { transform: scale(1) rotate(0deg); opacity: .9; } 2% { transform: scale(1.077) rotate(7.7deg); opacity: .821; } 4% { transform: scale(1.152) rotate(15.2deg); opacity: .742; } 6% { transform: scale(1.225) rotate(22.5deg); opacity: .663; } 9% { transform: scale(1.326) rotate(32.6deg); opacity: .549; } 12% { transform: scale(1.419) rotate(41.9deg); opacity: .444; } 16% { transform: scale(1.526) rotate(52.6deg); opacity: .322; } 20% { transform: scale(1.614) rotate(61.4deg); opacity: .225; } 25% { transform: scale(1.698) rotate(69.8deg); opacity: .136; } 30% { transform: scale(1.759) rotate(75.9deg); opacity: .08; } 36% { transform: scale(1.809) rotate(80.9deg); opacity: .041; } 43% { transform: scale(1.846) rotate(84.6deg); opacity: .02; } 51% { transform: scale(1.872) rotate(87.2deg); opacity: .01; } 62% { transform: scale(1.89) rotate(89deg); opacity: .004; } 75% { transform: scale(1.898) rotate(89.8deg); opacity: .002; } 100% { transform: scale(1.9) rotate(90deg); opacity: 0; } }
 @keyframes mon-ping { 0% { transform: scale(.15); opacity: .9; } 100% { transform: scale(1); opacity: 0; } }
 @keyframes mon-sheen { 0% { transform: translateX(-120%); opacity: 0; } 15% { opacity: 1; } 55%, 100% { transform: translateX(260%); opacity: 0; } }
 

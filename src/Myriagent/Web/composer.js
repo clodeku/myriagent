@@ -29,7 +29,8 @@ import { loginBand } from './loginrules.js';
 import { startDeviceLogin, loginTracked } from './remoteaccounts.js';
 import { tempFx } from './fxburst.js';
 import { createVoiceMessage } from './voicemsg.js';
-import { LEDS, LED_LABEL, LED_HOLD_MS, LED_HOLD_CALM_MS, ledPulse, ledTitle, CPU_WAVE_STEP, CPU_WAVE_HEIGHT, CPU_WAVE_CANVAS, CPU_STALE_MS, CPU_SLOW_DRAW_MS, cpuOf, pushCpu, cpuWaveScale, cpuWavePoints, cpuColor, cpuSlideFrom, cpuSlideMs, cpuText, cpuTitle, memOf, memText } from './activityrules.js';
+import { LEDS, LED_LABEL, LED_HOLD_MS, LED_HOLD_CALM_MS, ledPulse, ledTitle, CPU_WAVE_STEP, CPU_WAVE_WIN, CPU_WAVE_HEIGHT, CPU_WAVE_CANVAS, CPU_WAVE_SPEED, CPU_WAVE_PERIOD, CPU_WAVE_LOOP_MS, CPU_STALE_MS, CPU_SLOW_DRAW_MS, cpuOf, pushCpu, cpuWaveScale, cpuWaveEnter, cpuWaveLayout, cpuWavePoints, cpuWaveCopies, cpuColor, cpuText, cpuTitle, memOf, memText } from './activityrules.js';
+import { wakeAt, cancelWake } from './fxclock.js';
 import { styleLabel, styleMenu, showStyle, agentLocked, defaultAgentDesc, steeredLabel, canReadSteerNow, modelSwitchView, modelLimitView, claudeTermsView, agentChipShown, styleChipShown, claudeMenuEntries, cacheResumeWarning, quotaWaitView, cacheCountdown, quotaWaitCells } from './claudeoptrules.js';
 
 const MAX_PASTE = 30 * 1024 * 1024;
@@ -318,8 +319,8 @@ export class Composer {
     this.rateEl = h('span', { class: 'ci-rate', hidden: true, dataset: { field: 'tokenRate' } }, h('i', { 'aria-hidden': 'true' }), h('span', { class: 'ci-rate-n' }));
     this.rateSamples = [];
     // 這個對話的 CPU（token 數與輸出速度的後面，2026-10-26 使用者要求）：程序樹的處理器使用率畫成依負載變色的波形＋百分比。
-    // 只有桌面這台的本機對話、宿主量了程序樹時（執行中或有背景工作）才有；canvas 在每次 activity 時畫一格（drawCpu），兩格之間由合成器平移，
-    // 窗口（.ci-cpu-win）裁掉 canvas 左右多出來的各一格
+    // 只有桌面這台的本機對話、宿主量了程序樹時（執行中或有背景工作）才有；canvas 在每次 activity 時畫一次（drawCpu），一直往左走的那條帶子由合成器推進，
+    // 窗口（.ci-cpu-win）裁掉左右多出來的
     this.cpuCanvas = h('canvas', { class: 'ci-cpu-wave', 'aria-hidden': 'true' });
     this.cpuAnim = null;
     this.cpuNum = h('span', { class: 'ci-cpu-n' });
@@ -332,10 +333,21 @@ export class Composer {
       h('span', { class: 'ci-k', text: 'CPU' }), h('span', { class: 'ci-cpu-win' }, this.cpuCanvas), this.cpuNum, this.memEl);
     this.cpuEl.addEventListener('mouseenter', () => { this.cpuEl.title = cpuTitle(this.cpuHist, this.cpuMem); });
     this.cpuHist = [];
+    this.cpuXs = []; // 每一格在帶子上的位置（和 cpuHist 對齊）
     this.cpuScale = 0;
     this.cpuShown = false;
     this.cpuDrawAt = 0;
     this.cpuMissed = false; // 看不到的期間有沒畫的一格（wakeActivity 補畫）
+    // 波形有沒有版面（窗格很矮、很窄時整列以 display: none 收起來）：沒有版面的元素上的循環動畫合成器接不了，會讓主執行緒每秒 60 格，
+    // 所以有版面才讓帶子走。只在波形顯示的期間看（addCpu 開始、收起時停）
+    this.cpuLaid = false;
+    this.cpuBox = new ResizeObserver((entries) => {
+      const laid = entries[entries.length - 1].contentRect.width > 0;
+      if (laid === this.cpuLaid) return;
+      this.cpuLaid = laid;
+      if (!laid) this.sleepActivity();
+      else if (this.cpuShown) this.drawCpu(Date.now(), true, 0);
+    });
     // 語音訊息（voicemsg.js）：錄音交給對話所在的電腦，在那台轉成逐字稿、連錄音檔交給代理（代理先用文字複誦再照做）；
     // 手機與平板的瀏覽器版改用系統的語音辨識，說的話直接打進輸入框
     this.voice = createVoiceMessage(this);
@@ -485,6 +497,9 @@ export class Composer {
     live.delete(this);
     for (const c of this.uploads) inFlight.delete(c);
     this.sizeObs.disconnect();
+    // 關掉的是看得到的分頁：CPU 波形的帶子是不停的循環，不取消的話元素不在頁面上了照樣一直跑，主執行緒每一格都要推進它
+    this.sleepActivity();
+    this.cpuBox.disconnect();
     if (this.sizeRaf) cancelAnimationFrame(this.sizeRaf);
     this.closeSuggest();
   }
@@ -964,15 +979,15 @@ export class Composer {
     if (cpu !== null) this.addCpu(cpu, now, message.ms);
   }
 
-  /** 燈亮到 ledLast 那一次之後 hold 毫秒（減少動態時亮久一點） */
+  /** 燈亮到 ledLast 那一次之後 hold 毫秒（減少動態時亮久一點）；熄燈搭別的更新的那一格畫（fxclock.js），不自己多要一格 */
   lightLed(k, now) {
     const last = this.ledLast[k];
     const left = (calmMotion() ? LED_HOLD_CALM_MS : LED_HOLD_MS) - (now - last.at);
     const led = this.leds[k];
-    clearTimeout(led._off);
-    if (left <= 0) { led.classList.remove('on'); return; }
+    const off = led._off || (led._off = () => led.classList.remove('on'));
+    if (left <= 0) { cancelWake(off); off(); return; }
     led.classList.add('on');
-    led._off = setTimeout(() => led.classList.remove('on'), left);
+    wakeAt(off, performance.now() + left);
     led.title = ledTitle(k, last, now);
   }
 
@@ -987,6 +1002,14 @@ export class Composer {
     if (this.cpuShown && this.cpuMissed) this.drawCpu(now, true, 0, true);
   }
 
+  /** 對話看不到了（ConvView.hide、park）：波形的帶子停下來——沒有版面的元素上的循環動畫合成器接不了，會改由主執行緒每一格推進 */
+  sleepActivity() {
+    if (!this.cpuAnim) return;
+    this.cpuAnim.cancel();
+    this.cpuAnim = null;
+    this.cpuMissed = true;
+  }
+
   /** 記一格 CPU 並重畫；太久沒有新的一格（這一輪結束、背景工作也沒了）就收起來 */
   addCpu(value, now, ms) {
     this.cpuHist = pushCpu(this.cpuHist, value);
@@ -995,30 +1018,33 @@ export class Composer {
     this.cpuOff = setTimeout(() => {
       this.cpuShown = false;
       this.cpuHist = [];
+      this.cpuXs = [];
       this.cpuScale = 0;
       this.cpuMem = null;
-      if (this.cpuAnim) this.cpuAnim.cancel();
-      this.cpuAnim = null;
+      this.sleepActivity();
+      this.cpuBox.disconnect();
+      this.cpuLaid = false;
       this.renderInfo();
     }, CPU_STALE_MS);
     if (!this.cpuShown) {
       this.cpuShown = true;
       this.renderInfo();
+      this.cpuBox.observe(this.cpuCanvas.parentElement);
       this.drawCpu(now, true, ms);
     } else this.drawCpu(now, false, ms);
   }
 
   /**
    * 畫 CPU 波形（使用者選的「極光面積、依負載變色」，activityrules.js 的說明）：平滑曲線下的填色面積往底部漸隱、頂端一條亮線，
-   * 顏色沿著時間依每一格的負載；最左邊淡出。只在收到一格時畫（執行中每秒 4 次），兩格之間的平移交給合成器（canvas 的 transform 動畫，
-   * 從目前的位置接著移，cpuSlideFrom）；視窗沒有焦點或要求減少動態時不平移、最多每秒畫一次。右邊寫最新的百分比，顏色同那一格
+   * 顏色沿著時間依每一格的負載；最左邊淡出。只在收到一格時畫（執行中每秒 4 次）；往左走的是一條不停的循環（帶子，合成器在跑），
+   * 重畫不碰它。視窗沒有焦點或要求減少動態時帶子不走、最多每秒畫一次。右邊寫最新的百分比，顏色同那一格
    */
   drawCpu(now, force, ms, still = false) {
-    // 看不到的對話不畫（宿主剛換分頁時可能還送了一格）：canvas 沒有版面，平移的動畫合成器接不了、要主執行緒每一格推進；切回來時 wakeActivity 補畫
-    if (!this.conv.visible) { this.cpuMissed = true; return; }
+    // 看不到的對話不畫（宿主剛換分頁時可能還送了一格）；切回來時 wakeActivity 補畫
+    if (!this.conv.visible) { this.sleepActivity(); this.cpuMissed = true; return; }
     this.cpuMissed = false;
-    const slow = still || document.documentElement.dataset.window === 'inactive' || calmMotion();
-    if (!force && slow && now - this.cpuDrawAt < CPU_SLOW_DRAW_MS) return;
+    const slow = still || !this.cpuLaid || document.documentElement.dataset.window === 'inactive' || calmMotion();
+    if (!force && slow && !this.cpuAnim && now - this.cpuDrawAt < CPU_SLOW_DRAW_MS) return;
     this.cpuDrawAt = now;
     const light = document.documentElement.dataset.theme === 'light';
     const theme = light ? 'light' : 'dark';
@@ -1032,12 +1058,23 @@ export class Composer {
     setHidden(this.memEl, !mem);
     this.cpuEl.setAttribute('aria-label', 'CPU ' + text + (mem ? '，記憶體 ' + mem : ''));
 
-    // 平移做到哪裡：重畫讓每一格往左一格，新的一段從目前的位置加一格開始（沒在移、或移完了是 0）
+    // 帶子走到哪裡、每一格放在帶子上的哪裡：正在走就只決定新的一格的位置，剛開始走、不走時整排重新排
     const cv = this.cpuCanvas;
-    const anim = this.cpuAnim;
-    const from = anim ? cpuSlideFrom(anim.effect.getComputedTiming().progress) : 0;
-    if (anim) anim.cancel();
-    this.cpuAnim = null;
+    const n = this.cpuHist.length;
+    let offset = 0;
+    if (slow) {
+      if (this.cpuAnim) { this.cpuAnim.cancel(); this.cpuAnim = null; }
+      this.cpuXs = cpuWaveLayout(n, CPU_WAVE_WIN);
+    } else if (this.cpuAnim) {
+      offset = (this.cpuAnim.currentTime || 0) * CPU_WAVE_SPEED;
+      const xs = this.cpuXs.slice(-(n - 1 || 1));
+      xs.push(cpuWaveEnter(offset, ms, xs.length ? xs[xs.length - 1] : null));
+      this.cpuXs = xs.slice(-n);
+    } else {
+      this.cpuXs = cpuWaveLayout(n, CPU_WAVE_WIN);
+      if (n) this.cpuXs[n - 1] = cpuWaveEnter(0, ms);
+      this.cpuAnim = cv.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(' + -CPU_WAVE_PERIOD + 'px)' }], { duration: CPU_WAVE_LOOP_MS, iterations: Infinity });
+    }
 
     const width = CPU_WAVE_CANVAS;
     const height = CPU_WAVE_HEIGHT;
@@ -1050,33 +1087,49 @@ export class Composer {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    const pts = cpuWavePoints(this.cpuHist, this.cpuScale);
-    if (pts.length) {
-      // 頂端的線：每一格的高度連成平滑曲線（經過相鄰兩格的中點，二次曲線）
-      const line = pts.map((p) => [p.x, height - 0.5 - p.a * (height - 2.5)]);
-      const trace = () => {
-        ctx.moveTo(line[0][0], line[0][1]);
-        for (let i = 1; i < line.length - 1; i++) {
-          ctx.quadraticCurveTo(line[i][0], line[i][1], (line[i][0] + line[i + 1][0]) / 2, (line[i][1] + line[i + 1][1]) / 2);
-        }
-        ctx.lineTo(line[line.length - 1][0], line[line.length - 1][1]);
-      };
-      const heat = ctx.createLinearGradient(0, 0, width, 0);
-      for (const p of pts) heat.addColorStop(Math.min(1, Math.max(0, p.x / width)), cpuColor(p.v, theme));
+    const pts = cpuWavePoints(this.cpuHist, this.cpuXs, this.cpuScale, offset);
+    if (!pts.length) return;
+    const loops = Math.floor(offset / CPU_WAVE_PERIOD);
+    // 這一次畫的範圍（帶子上）：窗口左邊一格開始、剛好一圈長，所以接縫兩邊的兩份不會疊到
+    const from = offset - CPU_WAVE_STEP;
+    const end = from + CPU_WAVE_PERIOD;
+    // 頂端的線：每一格的高度連成平滑曲線（經過相鄰兩格的中點，二次曲線），最新的一格之後平平地延伸（晚到的時候才看得到一點）
+    const line = pts.map((p) => [p.x, height - 0.5 - p.a * (height - 2.5)]);
+    const tail = line[line.length - 1];
+    const trace = () => {
+      ctx.moveTo(line[0][0], line[0][1]);
+      for (let i = 1; i < line.length - 1; i++) {
+        ctx.quadraticCurveTo(line[i][0], line[i][1], (line[i][0] + line[i + 1][0]) / 2, (line[i][1] + line[i + 1][1]) / 2);
+      }
+      ctx.lineTo(tail[0], tail[1]);
+      if (end > tail[0]) ctx.lineTo(end, tail[1]);
+    };
+    const heat = ctx.createLinearGradient(from, 0, end, 0);
+    for (const p of pts) heat.addColorStop(Math.min(1, Math.max(0, (p.x - from) / CPU_WAVE_PERIOD)), cpuColor(p.v, theme));
+    const fade = ctx.createLinearGradient(0, 0, 0, height);
+    fade.addColorStop(0, light ? 'rgba(0,0,0,.7)' : 'rgba(0,0,0,.85)');
+    fade.addColorStop(1, 'rgba(0,0,0,.05)');
+    // 最左邊淡出（最舊的幾格）
+    const left = ctx.createLinearGradient(from, 0, from + 21.6, 0);
+    left.addColorStop(0, 'rgba(0,0,0,0)');
+    left.addColorStop(1, 'rgba(0,0,0,1)');
+    for (const copy of cpuWaveCopies(offset - loops * CPU_WAVE_PERIOD)) {
+      ctx.save();
+      ctx.translate((copy - loops) * CPU_WAVE_PERIOD, 0);
+      ctx.beginPath();
+      ctx.rect(from, 0, CPU_WAVE_PERIOD, height);
+      ctx.clip();
       ctx.beginPath();
       trace();
-      ctx.lineTo(line[line.length - 1][0], height);
+      ctx.lineTo(Math.max(end, tail[0]), height);
       ctx.lineTo(line[0][0], height);
       ctx.closePath();
       ctx.fillStyle = heat;
       ctx.fill();
       // 面積往底部漸隱
       ctx.globalCompositeOperation = 'destination-in';
-      const fade = ctx.createLinearGradient(0, 0, 0, height);
-      fade.addColorStop(0, light ? 'rgba(0,0,0,.7)' : 'rgba(0,0,0,.85)');
-      fade.addColorStop(1, 'rgba(0,0,0,.05)');
       ctx.fillStyle = fade;
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(from, 0, CPU_WAVE_PERIOD, height);
       ctx.globalCompositeOperation = 'source-over';
       ctx.strokeStyle = heat;
       ctx.lineWidth = 1.2;
@@ -1084,24 +1137,11 @@ export class Composer {
       ctx.beginPath();
       trace();
       ctx.stroke();
-      // 最左邊淡出（最舊的幾格）
       ctx.globalCompositeOperation = 'destination-in';
-      const left = ctx.createLinearGradient(0, 0, width, 0);
-      left.addColorStop(0, 'rgba(0,0,0,0)');
-      left.addColorStop(0.3, 'rgba(0,0,0,1)');
       ctx.fillStyle = left;
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillRect(from, 0, CPU_WAVE_PERIOD, height);
+      ctx.restore();
     }
-
-    // 平移：最新的一格畫在 canvas 右緣（窗口外），這一段把它推進窗口；沒有焦點、減少動態時直接停在推進來的位置
-    const end = 'translateX(' + -CPU_WAVE_STEP + 'px)';
-    if (slow) {
-      if (cv.style.transform !== end) cv.style.transform = end;
-      return;
-    }
-    if (cv.style.transform) cv.style.transform = '';
-    this.cpuAnim = cv.animate([{ transform: 'translateX(' + from + 'px)' }, { transform: end }], { duration: cpuSlideMs(ms), easing: 'linear', fill: 'forwards' });
   }
 
   refreshAccount() {
@@ -1199,6 +1239,9 @@ export class Composer {
     this.ctxEl._win = ctx.window;
     if (drop) this.showCompact(drop);
     this.ctxEl.dataset.sev = sev;
+    // 差不到 2%（這麼小的圓環不到 0.6 像素）直接到位：弧長的轉場要主執行緒每一格重畫，而執行中每一次 API 往返用量都會多一點點
+    this.ctxArc.classList.toggle('jump', gfx === null && Math.abs(p - (this.ctxArc._p ?? 0)) < 2);
+    this.ctxArc._p = p;
     this.ctxArc.style.strokeDasharray = p.toFixed(1) + ' 100';
     this.ctxArc.style.opacity = p > 0 ? '' : '0';
     const mark = contextMark(ctx);

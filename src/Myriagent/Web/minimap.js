@@ -1,6 +1,8 @@
 // 對話小地圖（2026-10-24）：捲動軸左邊一條細軌，標出你的訊息、錯誤、等你回應的卡片、改了檔案的工具在對話裡的位置（fxrules.minimapKind），
 // 目前看得到的範圍以一個框標出，點標記跳到那一則、點軌道跳到那個比例。
 // - 框的位置用 CSS 的捲動時間軸（.scroller 的 scroll-timeline，fx.css），捲動時不跑任何 JS、交給合成器；JS 只在量測時寫框的高度與行程。
+//   停在最底的期間（setEnd；平常幾乎都是）框固定在軌道的底、不掛那個動畫：串流每次貼底都是一次捲動，掛著的話瀏覽器每次多畫一格什麼都沒變的
+//   畫面，而且半透明的軌道裡有會動的圖層時，合成器每一張畫面都要先把它畫到別處再貼回來（2026-12-23）。
 // - 量測（讀每個標記項目的位置）最多每 THROTTLE_MS 一次：內容長高時在 ResizeObserver 的回呼裡量（瀏覽器剛排完版，讀幾何不必再排一次），
 //   其他變動（卡片回答了、項目被刪）排一個計時器。看不到的對話不量，顯示出來時補量。
 // - 畫面外的項目有 content-visibility，高度是估計值，標記的位置是近似的，捲到附近時會在下一次量測校正。
@@ -31,6 +33,14 @@ export class Minimap {
     this.timer = 0;
     this.frame = 0;
     this.sig = '';
+    this.end = false;
+  }
+
+  /** 對話停在最底（ConvView：貼底、捲動事件算出離底不到 NEAR_BOTTOM）：框固定在底，離開最底才接回捲動時間軸 */
+  setEnd(v) {
+    if (this.end === v) return;
+    this.end = v;
+    this.el.classList.toggle('at-end', v);
   }
 
   destroy() {

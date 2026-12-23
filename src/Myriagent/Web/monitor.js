@@ -12,6 +12,7 @@ import { showTip, hideTip } from './ui.js';
 import { calmMotion, onMotionChange, onWindowActiveChange } from './theme.js';
 import * as R from './monitorrules.js';
 import * as flow from './monitorflow.js';
+import { wakeAt } from './fxclock.js';
 import { openCardMenu } from './devicefiles.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -67,7 +68,7 @@ const canTween = () => shown && !calmMotion() && document.visibilityState === 'v
 let seenObs = null;
 function watchSeen(el) {
   if (typeof IntersectionObserver !== 'function') return;
-  if (!seenObs) seenObs = new IntersectionObserver((entries) => { for (const e of entries) e.target._monSeen = e.isIntersecting; }, { root: listEl });
+  if (!seenObs) seenObs = new IntersectionObserver((entries) => { for (const e of entries) { e.target._monSeen = e.isIntersecting; if (e.target._monCard) spin(e.target._monCard); } }, { root: listEl });
   seenObs.observe(el);
 }
 const cancelAnim = (a) => { if (a) { try { a.cancel(); } catch { /* 忽略 */ } } };
@@ -93,7 +94,7 @@ export function initMonitor(anchor, onClose) {
   root.hidden = true;
   anchor.after(root);
   flow.initFlow({ list: listEl, canTween, shown: () => shown });
-  onMotionChange(() => { for (const c of cards.values()) resetSpin(c); flow.refresh(); });
+  onMotionChange(() => { for (const c of cards.values()) spin(c); flow.refresh(); });
   onWindowActiveChange(() => flow.refresh());
   render(Date.now());
   return root;
@@ -104,7 +105,11 @@ export function setShown(v) {
   const next = !!v;
   if (next === shown) return;
   shown = next;
+  // 「讀取中」的燈只在看得到時閃（monitor.css 的 .mon-on）：以整頁的檢視開啟 app 時，這個面板停放著、一直等不到資料，
+  // 沒有畫過的循環動畫由主執行緒每一格推進
+  if (root) root.classList.toggle('mon-on', shown);
   if (!shown) hideTip();
+  for (const c of cards.values()) spin(c); // 藏起來的面板不轉（沒有版面的循環動畫會退回主執行緒）
   syncMonitor();
   if (shown) render(Date.now());
   flow.refresh();
@@ -175,6 +180,7 @@ function render(now, changedKeys = null) {
   for (const [key, c] of cards) {
     if (keep.has(key)) continue;
     if (seenObs) seenObs.unobserve(c.el);
+    stopSpin(c.cpu); stopSpin(c.mem);
     c.el.remove();
     cards.delete(key);
   }
@@ -196,7 +202,7 @@ function render(now, changedKeys = null) {
 
 /** hubCard：MyriagentHub 主機的卡片（伺服器圖示、另一個強調色；第三格是連線數、沒有延遲走勢） */
 function createCard(hubCard) {
-  const c = { angleCpu: 0, angleMem: 0, hub: hubCard };
+  const c = { hub: hubCard };
   c.led = h('span', { class: 'mon-led', 'aria-hidden': 'true' });
   c.name = h('span', { class: 'mon-name' });
   c.badge = h('span', { class: 'mon-badge', text: '這台' });
@@ -219,6 +225,7 @@ function createCard(hubCard) {
     h('div', { class: 'mon-dev-head' }, c.led, hubCard ? icon('server', 'mon-kind') : null, c.name, c.badge, c.meta), c.sub, c.msg, c.body);
   // 電腦狀態面板的檔案傳輸（devicefiles.js）：其他電腦的卡片按右鍵（觸控長按）開「瀏覽與下載檔案」「上傳檔案到這台」
   // Hub 主機的卡片也有選單（伺服器那台可以遠端桌面時；2026-12-03）：沒有項目時照瀏覽器原本的選單
+  c.el._monCard = c;
   c.el.addEventListener('contextmenu', (e) => { if (c.row) openCardMenu(e, c.row); });
   return c;
 }
@@ -260,7 +267,7 @@ function updateCard(c, row, now, redrawCharts) {
   if (!hasBody) {
     // 沒有資料的卡片：下次有資料時整個重畫（走勢圖可能是很久以前的）
     c.charted = false;
-    resetSpin(c);
+    spin(c);
     return;
   }
 
@@ -320,17 +327,65 @@ function gauge(label, kind) {
   // 只轉 transform，兩筆取樣之間的補間交給合成器（arcTo）；以前是 SVG 的 stroke-dashoffset，轉場要主執行緒每一格重畫，所以每秒直接跳
   const ha = h('i'), hb = h('i');
   const arc = h('span', { class: 'mon-g-arc', 'aria-hidden': 'true' }, h('span', { class: 'mon-g-half a' }, ha), h('span', { class: 'mon-g-half b' }, hb));
+  const track = trackRing();
   const main = svgEl('svg', { viewBox: '0 0 72 72', class: 'mon-g-main', 'aria-hidden': 'true', focusable: 'false' },
-    svgEl('circle', { cx: 36, cy: 36, r: 27.4, class: 'mon-g-track' }),
     svgEl('circle', { cx: 36, cy: 36, r: 21, class: 'mon-g-inner' }));
   const num = h('span', { class: 'mon-g-num' });
   const center = h('div', { class: 'mon-g-center', 'aria-hidden': 'true' }, h('span', { class: 'mon-g-val' }, num, h('span', { class: 'mon-g-unit', text: '%' })));
   const sev = h('span', { class: 'mon-g-sev' });
   const detail = h('div', { class: 'mon-g-detail' });
   const el = h('div', { class: 'mon-g', role: 'img', dataset: { kind } },
-    h('div', { class: 'mon-g-ring' }, spinEl, main, center, arc),
+    // 不動的（軌、內圈、數字）排在前面，會轉的外圈與弧在後面：疊在會動的圖層上面的東西會各自變成一個合成圖層，排在前面就和卡片畫在同一層
+    h('div', { class: 'mon-g-ring' }, track, main, center, spinEl, arc),
     h('div', { class: 'mon-g-label' }, h('span', { text: label }), sev), detail);
-  return { el, spinEl, arc, ha, hb, num, sev, detail, label, tw: null, anims: null };
+  return { el, spinEl, track, arc, ha, hb, num, sev, detail, label, tw: null, anims: null, spin: null, spinRate: 0 };
+}
+
+/** 弧底下那一圈淡的軌 */
+const trackRing = () => h('span', { class: 'mon-g-trk', 'aria-hidden': 'true' },
+  svgEl('svg', { viewBox: '0 0 72 72', focusable: 'false' }, svgEl('circle', { cx: 36, cy: 36, r: 27.4, class: 'mon-g-track' })));
+
+/** 外圈刻度環上那兩段彗星 */
+const cometRing = () => svgEl('svg', { viewBox: '0 0 72 72', focusable: 'false' }, svgEl('circle', { cx: 36, cy: 36, r: 33.5, class: 'mon-g-comet', pathLength: 100 }));
+
+// ───── 嚴重度換色的淡入淡出（量表、長條） ─────
+
+/** 換色的長度（以前是 stroke、border-color、background-color 的 300 ms 轉場） */
+const SEV_FADE_MS = 300;
+/** 淡完、還沒拿掉的舊顏色 */
+const faded = new Set();
+const dropFaded = () => { for (const el of faded) if (performance.now() >= el._gone) { faded.delete(el); el.remove(); } return faded.size ? performance.now() + 60 : undefined; };
+
+/**
+ * 換嚴重度：新的顏色直接套上，舊的顏色疊在上面 300 ms 淡出，看起來和顏色慢慢變過去一樣，只動 opacity（合成器在跑）。
+ * 以前是三種顏色屬性的 transition，合成器都接不了，每換一次主執行緒就連續畫 18 格；五台電腦的 CPU、溫度、顯示卡常在門檻上下，
+ * 面板開著時平均每秒多十格（2026-12-23）。was 是換之前的嚴重度（.mon-was 的 data-was），疊在會轉、會縮放的元素裡面，跟著一起動（after：改成插在那個元素後面）
+ */
+function fadeWas(parent, was, el, after = null) {
+  el.classList.add('mon-was');
+  el.dataset.was = was;
+  if (after) after.after(el); else parent.append(el);
+  el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: SEV_FADE_MS, easing: 'ease', fill: 'forwards' });
+  el._gone = performance.now() + SEV_FADE_MS + 40;
+  faded.add(el);
+  wakeAt(dropFaded, el._gone);
+}
+
+/** 量表換嚴重度：弧的兩半（看得到的那一半才疊）、彗星、軌（半透明的：新的同時淡入，疊起來的濃度不變） */
+function fadeGauge(g, was, v) {
+  const shownTo = Math.max(v, g.tw ? R.tweenNow(g.tw, performance.now()) ?? 0 : 0);
+  if (shownTo > 0) fadeWas(g.ha, was, h('b'));
+  if (shownTo > 50) fadeWas(g.hb, was, h('b'));
+  fadeWas(g.spinEl, was, h('span', {}, cometRing()));
+  fadeWas(null, was, trackRing(), g.track); // 在弧與數字的下面
+  g.track.animate([{ opacity: 0 }, { opacity: 1 }], { duration: SEV_FADE_MS, easing: 'ease' });
+}
+
+/** 資料列（溫度、顯示卡、磁碟）換嚴重度：長條的填色淡出舊的顏色。捲出面板的卡片直接換：看不到的淡出合成器接不了，主執行緒會連續畫 300 ms */
+function setRowSev(r, sev) {
+  const was = r.el.dataset.sev;
+  setData(r.el, 'sev', sev);
+  if (was && was !== sev && canTween() && r.fill.isConnected && r.card._monSeen !== false) fadeWas(r.fill, was, h('b'));
 }
 
 /**
@@ -356,8 +411,11 @@ function arcTo(g, v, dur) {
 }
 
 function setGauge(g, p, lv, detail, aria, gap) {
-  setData(g.el, 'sev', lv.sev);
   const v = p === null ? 0 : Math.round(Math.min(100, Math.max(0, p)) * 10) / 10;
+  const was = g.el.dataset.sev;
+  setData(g.el, 'sev', lv.sev);
+  // 捲出面板的（gap 是 0）不疊
+  if (was && was !== lv.sev && p !== null && gap > 0 && canTween()) fadeGauge(g, was, v);
   setHidden(g.arc, p === null);
   if (p === null) { g.tw = null; arcTo(g, 0, 0); g.tw = null; } else arcTo(g, v, gap);
   setText(g.num, R.fmtPct(p));
@@ -422,7 +480,7 @@ function setConnections(d, s) {
 function hwRow(c, key) {
   let r = c.hwRows.get(key);
   if (!r) {
-    r = { name: h('span', { class: 'mon-hw-name' }), fill: h('span', { class: 'mon-seg-fill' }), val: h('span', { class: 'mon-disk-pct' }), extra: h('span', { class: 'mon-disk-size' }) };
+    r = { card: c.el, name: h('span', { class: 'mon-hw-name' }), fill: h('span', { class: 'mon-seg-fill' }), val: h('span', { class: 'mon-disk-pct' }), extra: h('span', { class: 'mon-disk-size' }) };
     r.el = h('div', { class: 'mon-hwrow', role: 'img', dataset: { kind: key === 'temp' ? 'temp' : 'gpu' } }, r.name, h('span', { class: 'mon-seg' }, r.fill), r.val, r.extra);
     c.hwRows.set(key, r);
   }
@@ -431,7 +489,7 @@ function hwRow(c, key) {
 
 function setHwRow(r, o) {
   setText(r.name, o.name);
-  setData(r.el, 'sev', o.lv.sev);
+  setRowSev(r, o.lv.sev);
   setSegFill(r.fill, o.pct ?? 0);
   setText(r.val, o.val);
   setText(r.extra, o.extra);
@@ -479,13 +537,13 @@ function updateDisks(c, disks) {
     seen.add(d.name);
     let r = c.diskRows.get(d.name);
     if (!r) {
-      r = { fill: h('span', { class: 'mon-seg-fill' }), pct: h('span', { class: 'mon-disk-pct' }), size: h('span', { class: 'mon-disk-size' }) };
+      r = { card: c.el, fill: h('span', { class: 'mon-seg-fill' }), pct: h('span', { class: 'mon-disk-pct' }), size: h('span', { class: 'mon-disk-size' }) };
       r.el = h('div', { class: 'mon-disk', role: 'img' }, h('span', { class: 'mon-disk-name', text: d.name }), h('span', { class: 'mon-seg' }, r.fill), r.pct, r.size);
       c.diskRows.set(d.name, r);
     }
     const p = R.pct(d.used, d.total) ?? 0;
     const lv = R.diskLevel(p);
-    setData(r.el, 'sev', lv.sev);
+    setRowSev(r, lv.sev);
     setSegFill(r.fill, p);
     setText(r.pct, R.fmtPct(p) + '%');
     const sizeText = R.fmtPair(d.used, d.total);
@@ -648,15 +706,44 @@ function hoverAt(ch) {
   return R.hoverPoint(ch.points, (ch.hover.x - rect.left) / rect.width);
 }
 
-// ───── 外圈刻度環的轉動（每秒一次，transition 1 秒線性；CPU 越高轉越快） ─────
+// ───── 外圈刻度環的轉動（一直轉的合成動畫，CPU、記憶體越高轉越快） ─────
+
+/** 停在目前的角度、不轉（資料過時、捲出面板） */
+function pauseSpin(g) { if (g.spin && g.spin.playState === 'running') g.spin.pause(); }
+
+/** 整個拿掉：沒有版面（離線的卡片、藏起來的面板）、要求減少動態。下次從停下的角度接著轉 */
+function stopSpin(g) {
+  if (!g.spin) return;
+  const t = g.spin.currentTime;
+  if (typeof t === 'number') g.spinAt = t % R.SPIN_LOOP_MS;
+  g.spin.cancel();
+  g.spin = null;
+}
+
+/**
+ * 轉到 degPerSec 的速度：一條不停的線性循環，只改倍速（updatePlaybackRate：角度連續）。以前是每秒把角度往前寫一次、1 秒線性轉場接起來，
+ * 每一段開始與走完 Chrome 都要多出主執行緒畫面，六張卡片十二個環每秒都來一次（2026-12-23）
+ */
+function runSpin(g, degPerSec) {
+  const rate = R.spinPlayback(degPerSec);
+  if (!rate) { pauseSpin(g); return; }
+  if (!g.spin) {
+    g.spin = g.spinEl.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: R.SPIN_LOOP_MS, iterations: Infinity });
+    g.spin.playbackRate = rate;
+    if (g.spinAt) g.spin.currentTime = g.spinAt;
+    g.spinRate = rate;
+    return;
+  }
+  if (R.rateWorthChanging(g.spinRate, rate)) { g.spin.updatePlaybackRate(rate); g.spinRate = rate; }
+  if (g.spin.playState === 'paused') g.spin.play();
+}
 
 function spin(c) {
   const row = c.row;
-  if (calmMotion() || !row || row.state !== 'live' || !row.stats) return;
-  c.angleCpu += R.spinRate(row.stats.cpu);
-  c.angleMem += R.spinRate(R.pct(row.stats.memUsed, row.stats.memTotal)) * 0.5;
-  setStyle(c.cpu.spinEl, 'transform', 'rotate(' + Math.round(c.angleCpu * 10) / 10 + 'deg)');
-  setStyle(c.mem.spinEl, 'transform', 'rotate(' + Math.round(c.angleMem * 10) / 10 + 'deg)');
+  if (calmMotion() || !shown || !row || !row.stats || (row.state !== 'live' && row.state !== 'stale')) { stopSpin(c.cpu); stopSpin(c.mem); return; }
+  if (row.state !== 'live' || c.el._monSeen === false) { pauseSpin(c.cpu); pauseSpin(c.mem); return; }
+  runSpin(c.cpu, R.spinRate(row.stats.cpu));
+  runSpin(c.mem, R.spinRate(R.pct(row.stats.memUsed, row.stats.memTotal)) * 0.5);
 }
 
 // ───── 動畫的轉速跟著負載（monitorrules 的 loadRate／tempRate／netRate／easeRate；2026-10-25 使用者要求） ─────
@@ -675,8 +762,9 @@ function setAnimRates(pairs) {
   }
   for (const [anims, rate] of batch) {
     for (const a of anims) {
+      if (!(a instanceof CSSAnimation)) continue; // 長條的長度轉場、換色的淡出照自己的長度走
       const cur = a._monRate ?? a.playbackRate;
-      if (Math.abs(cur - rate) < 0.005) continue;
+      if (!R.rateWorthChanging(cur, rate)) continue;
       a._monRate = rate;
       if (typeof a.updatePlaybackRate === 'function') a.updatePlaybackRate(rate);
       else a.playbackRate = rate;
@@ -686,7 +774,7 @@ function setAnimRates(pairs) {
 
 /**
  * 每秒：各個持續動畫的倍速往負載對應的目標走一段再套上——延遲（或連線）的雷達跟著網路總流量、網路走勢圖端點的擴散跟著各自的上傳下載量、
- * 顯示卡長條的掃光跟著使用率、溫度長條跟著溫度。量表外圈的轉動（spin）本來就依 CPU、記憶體逐秒累加角度
+ * 顯示卡長條的掃光跟著使用率、溫度長條跟著溫度。量表外圈的轉動另外由 spin 改倍速
  */
 function tempo(c, out) {
   const row = c.row;
@@ -714,11 +802,4 @@ function headTempo(out) {
   }
   headRate = R.easeRate(headRate, R.loadRate(max));
   out.push([headEl, headRate]);
-}
-
-/** 停在目前的角度（資料過時、離線、要求減少動態或關掉動態效果時不轉） */
-function resetSpin(c) {
-  if (!calmMotion()) return;
-  c.cpu.spinEl.style.removeProperty('transform');
-  c.mem.spinEl.style.removeProperty('transform');
 }

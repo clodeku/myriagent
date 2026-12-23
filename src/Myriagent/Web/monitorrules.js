@@ -193,6 +193,19 @@ export function spinRate(cpu) {
   return 6 + Math.min(100, Math.max(0, v)) * 1.14;
 }
 
+/** 刻度環轉一圈的動畫長度（毫秒，倍速 1＝每秒 6 度＝閒置的速度）；負載以倍速表示（spinPlayback） */
+export const SPIN_LOOP_MS = 60000;
+
+/** 每秒幾度 → 刻度環動畫的倍速 */
+export const spinPlayback = (degPerSec) => (Number.isFinite(degPerSec) && degPerSec > 0 ? Math.round(degPerSec / 6 * 1000) / 1000 : 0);
+
+/**
+ * 轉速要不要改（刻度環、雷達、掃光）：差不到一成多看不出來，就不改——合成動畫每改一次倍速，Chrome 都要多出兩格主執行緒畫面
+ * （2026-12-23；以前差 0.005 就改，負載每秒都在動，等於每秒都改）
+ */
+export const RATE_STEP = 0.12;
+export const rateWorthChanging = (cur, next) => !(cur > 0) || Math.abs(next - cur) >= cur * RATE_STEP;
+
 // ───── deviceStats（web-protocol 第一節）─────
 
 /**

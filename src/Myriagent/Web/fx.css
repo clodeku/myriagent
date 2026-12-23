@@ -797,7 +797,7 @@
 :root[data-window="inactive"] .brand-glow,
 :root[data-window="inactive"] .dash-summary::after,
 :root[data-window="inactive"] .mon-head::after,
-:root[data-window="inactive"] .mon-dev[data-state="live"] .mon-led,
+:root[data-window="inactive"] .mon-dev[data-state="live"] .mon-led::before,
 :root[data-window="inactive"] .mon-dev[data-state="live"] .mon-led::after,
 :root[data-window="inactive"] .mon-radar-sweep,
 :root[data-window="inactive"] .mon-radar-ping,
@@ -893,10 +893,10 @@
   }
 
   /* 工具做完、思考結束時內容掃過一遍（items.js 的 playStepPeek、chat.css 的 .t-peek）：小框往下打開、裡面一格一行往上捲到最後、停一下再收回去。
-     打開與收起動這個小框的高度（各 0.1～0.2 秒、整串訊息跟著貼底），捲動只動 transform；同時只有一個（conversation.js 的 playPeek） */
+     打開與收起動這個小框的高度（各 0.1～0.2 秒、整串訊息跟著貼底），捲動只動 transform、打開之後才開始（items.js）；同時只有一個（conversation.js 的 playPeek） */
   .t-peek { animation: fx-peek-open var(--tp-open) var(--ease-out) both; }
   .t-peek.fold { animation: fx-peek-fold var(--tp-fold) var(--ease-out) forwards; }
-  .t-peek.sweep .t-peek-run { animation: fx-peek-sweep var(--tp-sweep) steps(var(--tp-steps), jump-end) var(--tp-open) both; }
+  .t-peek.sweep .t-peek-run { animation: fx-peek-sweep var(--tp-sweep) steps(var(--tp-steps), jump-end) both; }
 
   /* 複製程式碼：括號與四顆燈變綠（上面的靜態規則）並閃兩下 */
   .code.fx-copied::after { animation: fx-blink2 700ms steps(1); }
@@ -1053,7 +1053,8 @@
 
 /* ───── 第五批（靜態）：對話小地圖、往返讀數、拖放讀數、額度鎖定與重置倒數、搜尋命中、健康度分格、Mermaid 藍圖、探照光、開關燈與游標 ───── */
 /* 對話小地圖（minimap.js）：捲動軸左邊的細軌；標記依種類上色（你的訊息帳戶色、錯誤紅、等你回應琥珀、改了檔案綠）。
-   「目前看得到的範圍」框跟著捲動走：.scroller 的捲動時間軸（scroll-timeline）驅動 transform，捲動時不跑 JS；框的高度與行程由 minimap.js 量測時寫入 */
+   「目前看得到的範圍」框跟著捲動走：.scroller 的捲動時間軸（scroll-timeline）驅動 transform，捲動時不跑 JS；框的高度與行程由 minimap.js 量測時寫入。
+   停在最底時（.at-end，minimap.setEnd）不掛動畫、固定在底——位置一樣，少掉每次貼底多畫的一格與每張畫面的離屏繪製 */
 .scroller { scroll-timeline: --conv-scroll block; }
 .conv-col { timeline-scope: --conv-scroll; }
 .mmap { position: absolute; z-index: 4; width: 8px; cursor: pointer; opacity: .7; transition: opacity 160ms ease; }
@@ -1069,8 +1070,10 @@
 .mmap-view {
   position: absolute; left: 0; right: 0; top: 0; height: var(--mmap-vh, 20px); pointer-events: none; border-radius: 2px;
   border: 1px solid color-mix(in srgb, var(--acc) 55%, transparent); background: color-mix(in srgb, var(--acc) 8%, transparent);
+  transform: translateY(var(--mmap-travel, 0px)); /* 停在最底的位置；也是時間軸剛接上那一格的位置 */
   animation: mmap-view linear both; animation-timeline: --conv-scroll;
 }
+.mmap.at-end > .mmap-view { animation: none; }
 /* 減少動態與關掉動態效果的全域規則把動畫縮成一瞬間：這個框是位置指示、不是裝飾，照樣跟著捲動 */
 :root .conv-col > .mmap > .mmap-view { animation-duration: auto !important; animation-iteration-count: 1 !important; }
 @supports not (animation-timeline: scroll()) { .mmap-view { display: none; } }
@@ -1248,12 +1251,12 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 .ci-rate > i::before { content: "▲"; }
 .ci-rate.idle { color: var(--mx-dim); text-shadow: none; }
 /* token 數後面的 CPU（composer.js 的 .ci-cpu，activityrules.js 的 cpu*，2026-10-26 使用者要求、選了「極光面積、依負載變色」）：
-   這個對話的程序樹的處理器使用率。canvas 在每次宿主取樣時畫一次，兩格之間由合成器平移（canvas 的 transform 動畫，主執行緒不參與每個影格）；
-   窗口 66px（22 格 × 3px）裁掉 canvas 左右多出來的各一格（canvas 72px、從左邊外 3px 開始）。百分比的顏色由 JS 依負載設定 */
+   這個對話的程序樹的處理器使用率。canvas 在每次宿主取樣時畫一次，往左走的是一條不停的帶子（canvas 的 transform 線性循環，合成器在跑、主執行緒不參與）；
+   窗口 66px（22 格 × 3px）露出帶子的一段（canvas 是兩圈、共 192px）。百分比的顏色由 JS 依負載設定 */
 .ci-cpu { display: inline-flex; align-items: center; gap: 4px; font: 10.5px var(--mono); color: var(--mx-soft); font-variant-numeric: tabular-nums; }
 .ci-cpu .ci-k { color: var(--mx-dim); }
 .ci-cpu-win { position: relative; display: block; flex: none; width: 66px; height: 16px; overflow: hidden; contain: strict; }
-.ci-cpu-wave { position: absolute; left: -3px; top: 0; width: 72px; height: 16px; will-change: transform; }
+.ci-cpu-wave { position: absolute; left: 0; top: 0; width: 192px; height: 16px; will-change: transform; }
 .ci-cpu-n { min-width: 4ch; text-align: right; }
 /* 記憶體（同一組程序的私人工作集加總）：寫在 CPU 百分比後面，和 token 數同一個綠 */
 .ci-mem { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }

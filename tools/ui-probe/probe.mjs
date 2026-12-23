@@ -3803,6 +3803,28 @@ async function runDashGrid() {
     await closeApp(app);
     check('sidebarTempoSmooth', !!r && r.tempo === '2' && durs.length >= 3 && worst <= 0, { tempo: r && r.tempo, durs, worst });
   }
+  // 切到整頁的檢視、側欄停放著時執行量變了：直接換成新的速度，不讀側欄的動畫——讀了會逼瀏覽器把停放的整塊算一次樣式，剛換成執行中的
+  // 循環動畫就在看不到的時候開始，合成器不接、由主執行緒每一格推進（2026-12-23：儀表板開著時整頁一直每秒近六十格）
+  {
+    const app = await openApp('side-tempo-parked', { vp: { w: 1920, h: 1080 }, hostSetup: pulseSetup, layout: onePane('c1') });
+    await settle(app.page, 1500);
+    await app.page.click('#viewSwitch [data-view="dashboard"]');
+    await sleep(600);
+    await app.page.evaluate(() => {
+      window.__parkedReads = 0;
+      const orig = Element.prototype.getAnimations;
+      Element.prototype.getAnimations = function (...a) { if (this.closest('[data-parked]')) window.__parkedReads++; return orig.apply(this, a); };
+    });
+    for (const a of app.host.accounts) if (a.id === 'a1') a.sessions = Object.assign({}, a.sessions, { running: 3 });
+    app.host.pushAccounts();
+    await sleep(1200);
+    const r = await app.page.evaluate(() => {
+      const side = document.querySelector('.sidebar .macct[data-key="a1"]'), dash = document.querySelector('#dashboard .acard[data-key="a1"]');
+      return { parked: !!side.closest('[data-parked]'), reads: window.__parkedReads, side: side.style.getPropertyValue('--fx-tempo'), dash: dash.style.getPropertyValue('--fx-tempo') };
+    });
+    await closeApp(app);
+    check('sidebarTempoParked', r.parked && r.reads === 0 && r.side === '2' && r.dash === '2', r);
+  }
   // 〔同步〕這台全部閒置、只有其他電腦在跑 a2 的對話（otherSessions，2026-10-24）：a2 的大卡照樣是執行中（.sess.run 帶動卡片的動畫）、
   // 開著也加上其他電腦的，摘要的執行中同樣算進去；滑過寫「都在其他電腦」
   {

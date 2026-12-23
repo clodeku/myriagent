@@ -30,7 +30,7 @@
  * 效能：header／item／removeItem／composer 以 requestAnimationFrame 合併同一影格的更新；倒數與經過時間用單一 1 秒計時器、只更新可見元素。
  */
 import { h, debounce, replayClass, setHidden, setParked } from './util.js';
-import { ride } from './fxclock.js';
+import { ride, wakeAt } from './fxclock.js';
 import { icon, brandMark } from './icons.js';
 import { post, onHostMessage, state, setAccounts, setConversations, setProviders, providerKeys, on, emit, hasBridge, isHub, findInPage } from './store.js';
 import { retryNow } from './transport.js';
@@ -588,6 +588,22 @@ function flushConv(id) {
   }
 }
 
+// 燈號與 CPU 波形（activity，每秒 2～4 則）、電腦狀態（deviceStats，每秒一兩則）：不在訊息的工作裡馬上套用，跟別的更新一起畫在同一格
+// （fxclock.js 的搭便車：串流中最多等 20 ms 搭宿主的下一格，沒有別的更新時就是下一個影格）——以前每則各自多要一格主執行緒畫面（2026-12-23）。
+// 頁面看不到時影格不走：直接套用
+const liveQueue = [];
+function applyLive() {
+  for (const m of liveQueue.splice(0)) {
+    if (m.type === 'activity') { for (const cv of ws.allConvs()) if (cv.composer) cv.composer.applyActivity(m); }
+    else mon.applyStats(m);
+  }
+}
+function queueLive(m) {
+  liveQueue.push(m);
+  if (document.hidden) applyLive();
+  else wakeAt(applyLive, performance.now());
+}
+
 // 拖曳分頁期間只留最新的一份、拖完再套用的整份清單：側欄、帳戶卡與分頁列重畫會跟拖放搶主執行緒（type → 訊息）
 const HELD_WHILE_DRAGGING = new Set(['conversations', 'accounts']);
 /** 〔遠端〕算「收到這個對話的訊息」的種類（conversation.js 的 noteHostMessage；olderItems 是要較早的一頁的回覆，不算） */
@@ -683,7 +699,7 @@ function handle(m) {
     case 'promptHistory': { const cv = ws.getConv(id); if (cv) cv.applyPromptHistory(m); break; } // 「最近的指令」的歷史指令（只有桌面）
     // 輸入框下方那一行的燈號（只有桌面）：資料流與硬碟是各對話的、網路是整台電腦的，每個開著的對話各自挑自己的
     // 燈號是給人看的即時資料：拖曳分頁期間略過（下一筆幾百毫秒後就到）
-    case 'activity': if (!ws.tabDragActive()) for (const cv of ws.allConvs()) if (cv.composer) cv.composer.applyActivity(m); break;
+    case 'activity': if (!ws.tabDragActive()) queueLive(m); break;
     case 'cli':
       state.cli = Object.assign({}, state.cli, m.cli || {});
       // 〔同步〕帶 devicesCli 這個鍵（含 null）就整份取代各電腦的 CLI；沒帶是只有這台的 CLI 變了
@@ -732,7 +748,7 @@ function handle(m) {
     case 'devices': state.remote = withDeviceLinks(applyDevices(state.remote, m.devices), state.remote); remoteChanged(); break;
     case 'sync': state.remote = applySync(state.remote, m.sync); remoteChanged(); break;
     case 'connection': onConnection(m); break;
-    case 'deviceStats': mon.applyStats(m); devfiles.onStats(m); break;
+    case 'deviceStats': queueLive(m); devfiles.onStats(m); break;
     // 電腦狀態面板的檔案傳輸（devicefiles.js）：deviceFetch 的 fileRef、桌面代傳的進度、下載進這台的進度、挑這台的資料夾
     case 'fileRef': if (!devfiles.onFileRef(m)) live.handle(m); break;
     case 'desk': remoteDesk.onDesk(m); break; // 遠端桌面（remotedesk.js）：影格、狀態、結束

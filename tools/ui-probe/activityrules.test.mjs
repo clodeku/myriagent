@@ -83,8 +83,11 @@ test('pushCpu：新的放最後、最多 CPU_WAVE_KEEP 格、不改原陣列', (
   assert.equal(h.length, A.CPU_WAVE_KEEP);
   assert.equal(h[h.length - 1], A.CPU_WAVE_KEEP + 4);
   assert.equal(A.CPU_WAVE_KEEP, A.CPU_WAVE_LEN + 3, '窗口左右各一格與平移中露出的一格');
-  assert.equal(A.CPU_WAVE_LEN * A.CPU_WAVE_STEP, 66, '窗口 66px');
-  assert.equal(A.CPU_WAVE_CANVAS, 72, 'canvas 比窗口寬兩格');
+  assert.equal(A.CPU_WAVE_WIN, 66, '窗口 66px');
+  assert.equal(A.CPU_WAVE_PERIOD, 96);
+  assert.equal(A.CPU_WAVE_CANVAS, 192, '兩圈');
+  assert.equal(A.CPU_WAVE_LOOP_MS, 8000, '每秒 12px（250 ms 一格 3px）');
+  assert.ok(A.CPU_WAVE_WIN + A.CPU_STALE_MS * A.CPU_WAVE_SPEED <= A.CPU_WAVE_PERIOD - A.CPU_WAVE_STEP - 6, '收起來之前走不到還沒畫的地方');
 });
 
 test('cpuWaveScale：取看得到的這幾格的最高值，尖峰離開後慢慢收、不低於下限', () => {
@@ -95,14 +98,43 @@ test('cpuWaveScale：取看得到的這幾格的最高值，尖峰離開後慢�
   assert.equal(A.cpuWaveScale(400, []), 100, '不超過 100');
 });
 
-test('cpuWavePoints：最新的在 canvas 右緣、越舊越往左一格，高度依刻度 0～1，畫不到的（x < 0）不回', () => {
-  const p = A.cpuWavePoints([10, 20, 40], 20, 3, 72);
-  assert.deepEqual(p, [{ x: 66, v: 10, a: 0.5 }, { x: 69, v: 20, a: 1 }, { x: 72, v: 40, a: 1 }]);
-  const full = A.cpuWavePoints(Array(40).fill(1), 5);
-  assert.equal(full[full.length - 1].x, A.CPU_WAVE_CANVAS);
-  assert.ok(full.every((q) => q.x >= 0));
-  assert.equal(full.length, A.CPU_WAVE_LEN + 3, '0、3、…、72 共 25 格');
-  assert.equal(A.cpuWavePoints([1], 0)[0].a, 0.2, '刻度不合理時用下限');
+test('cpuWaveEnter：新的一格放在窗口右緣外一個取樣間隔多一點，之後位置不變；間隔變短不排到上一格前面', () => {
+  assert.ok(Math.abs(A.cpuWaveEnter(0, 250) - 69.45) < 1e-9, '250 ms：3px 的一成五餘裕');
+  assert.ok(Math.abs(A.cpuWaveEnter(1000, 500) - 1072.9) < 1e-9, '500 ms（閒置時的取樣）：6px');
+  assert.equal(A.cpuWaveEnter(0, undefined), A.cpuWaveEnter(0, 250));
+  assert.equal(A.cpuWaveEnter(0, 0), A.cpuWaveEnter(0, 250));
+  assert.equal(A.cpuWaveEnter(0, 9000), A.cpuWaveEnter(0, 1000));
+  assert.equal(A.cpuWaveEnter(10, 120, 90), 90.5, '上一格還在更右邊');
+  // 取樣忽快忽慢 200 次：位置一直往右、下一格來之前最新的一格最多剛進窗口一點
+  let t = 0, prev = null, seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 200; i++) {
+    const ms = 200 + rnd() * 120;
+    t += ms;
+    const x = A.cpuWaveEnter(t * A.CPU_WAVE_SPEED, ms, prev);
+    if (prev !== null) assert.ok(x > prev);
+    assert.ok(x >= t * A.CPU_WAVE_SPEED + A.CPU_WAVE_WIN, '收到的當下還在窗口外');
+    assert.ok(x <= t * A.CPU_WAVE_SPEED + A.CPU_WAVE_PERIOD - A.CPU_WAVE_STEP, '在這一次畫的範圍內');
+    prev = x;
+  }
+});
+
+test('cpuWaveLayout 與 cpuWavePoints：整排重新排時一格 3px；高度依刻度 0～1；窗口左邊外的只留一個', () => {
+  assert.deepEqual(A.cpuWaveLayout(3, 66), [60, 63, 66]);
+  assert.deepEqual(A.cpuWaveLayout(0, 66), []);
+  assert.deepEqual(A.cpuWavePoints([10, 20, 40], [60, 63, 66], 20), [{ x: 60, v: 10, a: 0.5 }, { x: 63, v: 20, a: 1 }, { x: 66, v: 40, a: 1 }]);
+  const p = A.cpuWavePoints([1, 1, 1, 1], [90, 94, 98, 130], 5, 100);
+  assert.deepEqual(p.map((q) => q.x), [94, 98, 130], 'x ≤ 97 的只留最靠近的一個：線接得到左緣');
+  assert.equal(A.cpuWavePoints([1], [66], 0)[0].a, 0.2, '刻度不合理時用下限');
+  assert.deepEqual(A.cpuWavePoints(null, [], 5), []);
+});
+
+test('cpuWaveCopies：平常一份；快走完一圈時左邊一圈也畫、剛繞回來時右邊一圈也畫', () => {
+  assert.deepEqual(A.cpuWaveCopies(40), [0]);
+  assert.deepEqual(A.cpuWaveCopies(0), [0, 1]);
+  assert.deepEqual(A.cpuWaveCopies(95), [0, -1]);
+  // 下一次重畫（或收起來）之前會繞回來的都有左邊那一份
+  assert.ok(A.cpuWaveCopies(A.CPU_WAVE_PERIOD - A.CPU_STALE_MS * A.CPU_WAVE_SPEED).includes(-1));
 });
 
 test('cpuColor：依負載從青到紅、開根號的比例；深淺色主題各一組，淺色比較深', () => {
@@ -118,18 +150,6 @@ test('cpuColor：依負載從青到紅、開根號的比例；深淺色主題各
   const [r1, , b1] = rgb(A.cpuColor(2, 'dark'));
   const [r2, , b2] = rgb(A.cpuColor(60, 'dark'));
   assert.ok(b1 > r1 && r2 > b2, '低負載偏冷、高負載偏暖');
-});
-
-test('cpuSlideFrom 與 cpuSlideMs：重畫後從目前的位置加一格接著移；長度跟著取樣間隔、有上下限', () => {
-  assert.equal(A.cpuSlideFrom(1, 3), 0, '上一段移完了：從 0 開始');
-  assert.equal(A.cpuSlideFrom(null, 3), 0, '沒有在移');
-  assert.equal(A.cpuSlideFrom(0, 3), 3, '才剛開始移就來了新的一格：從右邊一格開始');
-  assert.ok(Math.abs(A.cpuSlideFrom(0.6, 3) - 1.2) < 1e-9, '移了六成：目前在 -1.8，重畫後同一個位置是 1.2');
-  assert.equal(A.cpuSlideFrom(5, 3), 0);
-  assert.equal(A.cpuSlideMs(250), 250);
-  assert.equal(A.cpuSlideMs(30), 120);
-  assert.equal(A.cpuSlideMs(9_000), 1000);
-  assert.equal(A.cpuSlideMs(undefined), 250);
 });
 
 test('cpuText 與 cpuTitle：10% 以下帶一位小數；說明寫出量的是什麼、顏色的意思與最近的平均、最高', () => {

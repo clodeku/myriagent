@@ -141,3 +141,28 @@ test('cancelWake 之後不再叫、也不再要影格', async () => {
   assert.equal(calls.length, had);
   assert.ok(w.frames.length <= frames + 1, '取消之後最多只剩已經要了的那一格');
 });
+
+test('回呼裡再登記別的回呼：不會多要一格什麼都不換的影格', async () => {
+  const { w, C } = await load();
+  const calls = [];
+  const off = () => { calls.push('off@' + Math.round(w.t)); };
+  // 燈號：收到一則就在影格裡點亮（登記 160 ms 之後熄掉），每 250 ms 一則
+  for (let i = 1; i <= 4; i++) C.wakeAt(() => { calls.push('on'); C.wakeAt(off, w.t + 160); }, i * 1000);
+  // 要了又取消的影格瀏覽器照樣要畫：叫回呼的途中一格都不能要了又取消
+  let cancelled = 0;
+  const cancel = globalThis.cancelAnimationFrame;
+  globalThis.cancelAnimationFrame = (id) => { cancelled++; cancel(id); };
+  w.run(5000);
+  assert.equal(calls.filter((c) => c === 'on').length, 4);
+  assert.equal(calls.length, 8);
+  assert.equal(cancelled, 0);
+});
+
+test('回呼裡重新登記自己：以新的時間為準，不會被拿掉', async () => {
+  const { w, C } = await load();
+  const calls = [];
+  const fn = (now) => { calls.push(now); if (calls.length < 3) C.wakeAt(fn, now + 100); };
+  C.wakeAt(fn, 100);
+  w.run(800);
+  assert.equal(calls.length, 3);
+});

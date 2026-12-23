@@ -1,5 +1,6 @@
 // 共用小工具：建立元素、格式化、節流、顏色
 import { icon } from './icons.js';
+import { wakeAt, cancelWake } from './fxclock.js';
 
 /**
  * 建立元素：h('div', { class, text, title, style: { '--acc': c }, dataset, onClick }, ...子節點)
@@ -257,7 +258,7 @@ export function setTempo(el, target) {
   // 目標沒變（每次重畫都會呼叫）：不重設、不打斷正在分步走的那一次
   if (el._tempoTarget === target) return;
   el._tempoTarget = target;
-  clearTimeout(el._tempoTimer);
+  if (el._tempoStep) { cancelWake(el._tempoStep); el._tempoStep = null; }
   const cur = el.style.getPropertyValue('--fx-tempo');
   const from = Number(cur) || 1;
   // 第一次（還沒設過）、沒變、還沒放進畫面：直接設
@@ -265,14 +266,22 @@ export function setTempo(el, target) {
     el.style.setProperty('--fx-tempo', String(target));
     return;
   }
+  // 每一步都在影格的開頭做（fxclock.wakeAt，和換字、燈號搭同一格）：getAnimations 要最新的樣式，在計時器的工作裡讀會讓整頁正在跑的
+  // 動畫多取樣一次
   let i = 0;
   const step = () => {
+    // 關掉了，或所在的那一塊停放著（setParked）：直接用最後的值。停放中讀動畫會逼瀏覽器把整塊的樣式算出來，剛換成執行中的列、卡片的
+    // 循環動畫就在看不到的時候開始——合成器不接沒有畫過的元素，改由主執行緒每一格推進，整頁一直每秒六十格，直到切回來
+    if (!el.isConnected || el.closest('[data-parked]')) { el.style.setProperty('--fx-tempo', String(target)); el._tempoStep = null; return undefined; }
     i++;
     const v = i >= TEMPO_STEPS ? target : Math.round((from + ((target - from) * i) / TEMPO_STEPS) * 1000) / 1000;
     setTempoKeepingPhase(el, v);
-    if (i < TEMPO_STEPS) el._tempoTimer = setTimeout(step, TEMPO_STEP_MS);
+    if (i < TEMPO_STEPS) return performance.now() + TEMPO_STEP_MS;
+    el._tempoStep = null;
+    return undefined;
   };
-  step();
+  el._tempoStep = step;
+  wakeAt(step, performance.now());
 }
 
 /**

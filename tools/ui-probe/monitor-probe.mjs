@@ -57,13 +57,16 @@ function sample(k, o) {
   return self.concat([
     { id: LAB, self: false, name: null, seq: Math.floor(k / 2), ageMs: 900, cpu: Math.round(w(30, 64, 2.2) * 10) / 10, cores: 32, cpuName: 'Intel Xeon w7-2495X',
       memUsed: Math.round(w(70, 99, 5) * GB), memTotal: 128 * GB, disks: [{ name: 'C:', used: 1.6 * 1024 * GB, total: 1.82 * 1024 * GB }],
-      netRx: Math.round(w(200_000, 9_800_000, 3)), netTx: Math.round(w(1_200_000, 5_500_000, 2)), rttMs: Math.round(w(70, 128, 3.3)), uptimeSec: 26 * 3600,
+      netRx: Math.round(w(200_000, 9_800_000, 3) * netCtl.lab), netTx: Math.round(w(1_200_000, 5_500_000, 2) * netCtl.lab), rttMs: Math.round(w(70, 128, 3.3)), uptimeSec: 26 * 3600,
       gpus: [{ name: 'NVIDIA RTX A6000', util: Math.round(w(72, 99, 1.9) * 10) / 10, memUsed: Math.round(w(40, 47, 4) * GB), memTotal: 48 * GB }], cpuTemp: 84, cpuTempSource: 'lhm' },
     { id: RENDER, self: false, name: null, seq: Math.floor(k / 2), ageMs: 1300, cpu: Math.round(w(91, 99.5, 1.7) * 10) / 10, cores: 24, cpuName: 'AMD Threadripper 7960X',
       memUsed: Math.round(w(60, 62.5, 4) * GB), memTotal: 64 * GB, disks: [{ name: 'C:', used: 470 * GB, total: 476 * GB }, { name: 'E:', used: 2 * 1024 * GB, total: 3.64 * 1024 * GB }],
       netRx: Math.round(w(0, 3_000, 1.5)), netTx: Math.round(w(0, 800, 2.5)), rttMs: Math.round(w(210, 380, 1.9)), uptimeSec: 12 * 60, cpuTemp: 93.4, cpuTempSource: 'acpi' },
   ]);
 }
+
+/** LAB 那台的網路流量乘上多少：monitorTempo 錄影途中把它降下來，雷達的轉速一定要跟著變 */
+const netCtl = { lab: 1 };
 
 /** MyriagentHub 主機（hub；已配對才有）：第 k 筆 */
 function hubSample(k, ageMs = 600) {
@@ -327,6 +330,8 @@ export async function runMonitor(ctx, vp) {
   await page.bringToFront();
   await page.evaluate(() => { if (document.documentElement.dataset.window === 'inactive') window.dispatchEvent(new Event('focus')); });
   await sleep(1200);
+  // 差不到一成多的轉速不改（monitorrules.RATE_STEP），測試資料平常的起伏不一定超過：錄到一半讓 LAB 的流量掉到幾十 KB／秒，一定有一次明顯的變速
+  const calmLab = setTimeout(() => { netCtl.lab = 0.004; }, 700);
   const tempo = await page.evaluate(() => new Promise((resolve) => {
     const card = (name) => Array.from(document.querySelectorAll('#monitor .mon-dev')).find((c) => c.querySelector('.mon-name').textContent === name);
     const rateOf = (el, pseudo) => { const a = el && el.getAnimations({ subtree: true }).find((x) => !pseudo || (x.effect && x.effect.pseudoElement === pseudo)); return a ? a.playbackRate : null; };
@@ -337,19 +342,22 @@ export async function runMonitor(ctx, vp) {
     const samples = [];
     const t0 = performance.now();
     const step = () => {
-      samples.push({ t: performance.now(), ct: anim.currentTime, rate: anim.playbackRate, dur: anim.effect.getTiming().duration });
+      // 時刻取動畫的時間軸（這一格的時間），不取 performance.now()：電腦忙的時候回呼比那一格晚執行，下一格準時，兩格的執行時刻差得比動畫少，會誤判成跳
+      samples.push({ t: document.timeline.currentTime, ct: anim.currentTime, rate: anim.playbackRate, dur: anim.effect.getTiming().duration });
       if (performance.now() - t0 < 3200) requestAnimationFrame(step);
       else resolve({
         samples,
         labGpu: rateOf(lab.querySelector('.mon-hwrow[data-kind="gpu"] .mon-seg-fill'), '::after'),
         selfGpu: rateOf(self.querySelectorAll('.mon-hwrow[data-kind="gpu"] .mon-seg-fill')[1], '::after'),
         labTemp: rateOf(lab.querySelector('.mon-hwrow[data-kind="temp"] .mon-seg-fill'), '::after'),
-        labRadar: anim.playbackRate,
+        labRadar: samples[0].rate, labRadarAfter: anim.playbackRate,
         head: rateOf(document.querySelector('#monitor .mon-head'), '::after'),
       });
     };
     requestAnimationFrame(step);
   }));
+  clearTimeout(calmLab);
+  netCtl.lab = 1;
   let tempoJump = null;
   if (tempo) {
     const s = tempo.samples;
@@ -362,7 +370,7 @@ export async function runMonitor(ctx, vp) {
     }
     delete tempo.samples;
   }
-  check('monitorTempo', !!tempo && tempo.labGpu > 2 && tempo.selfGpu < 1 && tempo.labTemp > 2 && tempo.labRadar > 1 && tempo.head > 1
+  check('monitorTempo', !!tempo && tempo.labGpu > 2 && tempo.selfGpu < 1 && tempo.labTemp > 2 && tempo.labRadar > 1 && tempo.labRadarAfter < tempo.labRadar && tempo.head > 1
     && !!tempoJump && !tempoJump.back && tempoJump.worst <= 0 && tempoJump.durs.length === 1 && tempoJump.rates.length >= 2, { tempo, tempoJump });
   // 平滑更新（2026-12-03 使用者要求：數據與圖表的更新要無縫流暢，不要一跳一跳）：逐個影格記錄 2.6 秒——
   // 量表的弧（兩個半圓環轉的角度合起來）連續地變、沒有哪一格一次跳完；走勢圖多一筆取樣重畫的那一格，上一筆的最新一點還在原地（差不到 1.5px；
@@ -578,6 +586,20 @@ export async function runMonitor(ctx, vp) {
   await shot(solo.page, 'monitor-standalone-1100');
   clearInterval(solo.host.statsTimer);
   await closeApp(solo);
+
+  // ── 以整頁的檢視開啟 app：面板停放著、一直等不到資料，「讀取中」的燈不閃（沒有畫過的循環動畫由主執行緒每一格推進）；切回對話才閃 ──
+  const boot = await openApp('monitor-boot-parked', { vp: { w: 1300, h: 800 }, layout: Object.assign({}, LAYOUT, { view: 'dashboard', monitor: 'open' }) });
+  await sleep(800);
+  const led = () => boot.page.evaluate(() => {
+    const m = document.getElementById('monitor'), e = m.querySelector('.mon-dev[data-state="waiting"] .mon-led');
+    return { parked: m.hasAttribute('data-parked'), anim: e ? getComputedStyle(e).animationName : null };
+  });
+  const ledParked = await led();
+  await boot.page.click('#viewSwitch [data-view="chat"]');
+  await sleep(400);
+  const ledShown = await led();
+  await closeApp(boot);
+  check('monitorWaitingLedParked', ledParked.parked && ledParked.anim === 'none' && !ledShown.parked && ledShown.anim === 'fx-blink', { ledParked, ledShown });
 
   // ── 窄視窗（700）：抽屜疊在右邊，預設收起 ──
   const narrow = await openApp('monitor-narrow', { vp: { w: 700, h: 760 }, layout: Object.assign({}, LAYOUT, { monitor: 'open' }), remote, hostSetup: pumpSetup({ paired: true }) });

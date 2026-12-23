@@ -78,8 +78,10 @@ internal class AgentWebView : IAgentView
             var options = new CoreWebView2EnvironmentOptions
             {
                 Language = "zh-TW",
-                // 介面只載入本機嵌入網頁：關掉 SmartScreen 與背景網路服務，少一些程序與記憶體
-                AdditionalBrowserArguments = "--disable-features=msSmartScreenProtection --disable-background-networking",
+                // 介面只載入本機嵌入網頁：關掉 SmartScreen 與背景網路服務，少一些程序與記憶體。
+                // NavigationPredictor（連結預測）隨機抽幾個頁面上的連結觀察、每 100 ms 檢查一次看不看得到，抽到的那次載入從此每秒多要十幾格
+                // 什麼都沒變的畫面（2026-12-23：重新載入 7 次抽到 1 次；app 的頁面一開就是好幾天）——app 的連結都由宿主開，用不到
+                AdditionalBrowserArguments = "--disable-features=msSmartScreenProtection,NavigationPredictor --disable-background-networking",
             };
             return await CoreWebView2Environment.CreateAsync(null, AppPaths.WebViewDataDirectory, options);
         }

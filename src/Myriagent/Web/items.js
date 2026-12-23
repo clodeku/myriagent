@@ -130,8 +130,10 @@ function caretTyping(n) {
     n._caretTimer = 0;
     if (!n.isConnected || !n.classList.contains('running')) { n.classList.remove('fx-typing'); return; }
     // 對話區停放著（切到儀表板等整頁的檢視，app.js）：getAnimations 會逼瀏覽器把停放的整個對話區暫時排一次版，
-    // 不調動畫的時間（切回來游標照常閃，只是不和最後一次更新對齊）
-    if (n.closest('[data-parked]')) { n.classList.remove('fx-typing'); return; }
+    // 不調動畫的時間（切回來游標照常閃，只是不和最後一次更新對齊）。
+    // 捲到離畫面很遠的那一則（.it-far，也是 content-visibility: hidden）同理，而且後果大得多：在不畫的那一塊裡建立、調時間的動畫合成器接不了，
+    // 改由主執行緒每一格推進——往上捲看舊訊息時只要有一個對話還在串流，整頁就一直每秒 60 格（2026-12-23）
+    if (n.closest('.it-far, [data-parked]')) { n.classList.remove('fx-typing'); return; }
     const idle = performance.now() - n._typedAt;
     if (idle < CARET_REST_MS) { n._caretTimer = setTimeout(rest, CARET_REST_MS - idle); return; }
     n.classList.remove('fx-typing');
@@ -140,7 +142,7 @@ function caretTyping(n) {
     // 影格的時間（ts）就是這一格動畫的時間，從它算起，亮暗的時刻和以前一樣。這中間又有新的字（fx-typing 加回去了）就不必
     n._caretFrame = requestAnimationFrame((ts) => {
       n._caretFrame = 0;
-      if (!n.isConnected || n.classList.contains('fx-typing')) return;
+      if (!n.isConnected || n.classList.contains('fx-typing') || n.closest('.it-far, [data-parked]')) return;
       const md = n._md;
       for (const a of md.getAnimations({ subtree: true })) {
         if (!(a instanceof CSSAnimation) || !a.effect || a.effect.pseudoElement !== '::after') continue;
@@ -716,10 +718,12 @@ export function playStepPeek(n, item) {
     if (lh > 0 && content > 0) rows = Math.max(1, Math.round(content / lh));
   }
   const t = toolPeekTiming(rows);
-  if (t.steps) peek.classList.add('sweep');
   peek.style.cssText = `--tp-rows:${t.rows};--tp-steps:${t.steps};--tp-open:${t.open}ms;--tp-sweep:${t.sweep}ms;--tp-fold:${t.fold}ms`;
   n.classList.add('peeking');
   n._peek = peek;
+  // 小框打開了才開始捲（以前是同時建立、以 animation-delay 等打開）：動畫建立的那一刻小框的高度還是 0，Chrome 判定它看不到、不交給合成器，
+  // 之後整段都由主執行緒每一格推進——每做完一個工具就連續畫四十幾格（2026-12-23）
+  if (t.steps) setTimeout(() => { if (n._peek === peek) peek.classList.add('sweep'); }, t.open);
   // 收起來：小框收回、箭頭轉回去；收完拿掉
   n._peekTimer = setTimeout(() => {
     n.classList.remove('peeking');

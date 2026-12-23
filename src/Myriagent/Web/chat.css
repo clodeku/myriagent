@@ -1011,6 +1011,7 @@
 .ctxm-ring { width: 20px; height: 20px; margin: -2px; flex: none; } /* viewBox 外擴 2 畫快取的外圈（第九批），負邊距抵掉、版面同 16px */
 .ctxm-track { fill: none; stroke: var(--ring-track); stroke-width: 3; }
 .ctxm-arc { fill: none; stroke: var(--gauge); stroke-width: 3; stroke-linecap: round; transition: stroke-dasharray 400ms var(--ease-out), opacity 200ms ease; }
+.ctxm-arc.jump { transition: opacity 200ms ease; }
 .ctxm-mark { fill: none; stroke: var(--text-hi); stroke-width: 3; stroke-dasharray: 1.5 100; opacity: .55; }
 /* 輸入框下方那一行一律單行：不換行，窄到放不下時從尾端裁掉（燈號的字在窄的對話欄先收起，見下方 @container col） */
 .cinfo { display: flex; align-items: center; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; min-height: 22px; padding: 5px 4px 0; font-size: 11.5px; color: var(--text-3); }

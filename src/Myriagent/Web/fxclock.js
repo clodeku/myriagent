@@ -31,13 +31,22 @@ let timer = 0;
 let timerAt = 0;
 let raf = 0;
 
-/** 叫 now＋slack 之前到點的回呼（slack＝0：只叫已經到點的） */
+/** 正在叫回呼：這期間的登記與取消先不排（叫完一次排好）。不擋的話，回呼裡登記別的回呼時正在叫的那一個還算「到點了」，
+ *  會馬上要一格、叫完又取消——取消掉的影格瀏覽器照樣要畫（什麼都沒變的一格；2026-12-23 燈號每則 activity 因此多一格） */
+let running = false;
+
+/** 叫 now＋slack 之前到點的回呼（slack＝0：只叫已經到點的）；回呼自己又登記自己的以新的為準 */
 function run(now, slack) {
-  for (const [fn, at] of Array.from(subs)) {
-    if (at - now > slack || subs.get(fn) !== at) continue;
-    const next = fn(now);
-    if (typeof next === 'number') subs.set(fn, next);
-    else subs.delete(fn);
+  running = true;
+  try {
+    for (const [fn, at] of Array.from(subs)) {
+      if (at - now > slack || subs.get(fn) !== at) continue;
+      subs.delete(fn);
+      const next = fn(now);
+      if (typeof next === 'number') subs.set(fn, next);
+    }
+  } finally {
+    running = false;
   }
 }
 
@@ -51,6 +60,7 @@ function frame(now) {
 }
 
 function arm() {
+  if (running) return;
   if (!subs.size) {
     if (timer) { clearTimeout(timer); timer = 0; }
     if (raf) { cancelAnimationFrame(raf); raf = 0; }

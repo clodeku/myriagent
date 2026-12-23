@@ -87,8 +87,10 @@ export function ledTitle(kind, last, now) {
 
 // ───── CPU 波形（composer.js 的 .ci-cpu，2026-10-26 使用者選的「極光面積、依負載變色」）─────
 // 宿主每次取樣（執行中每 250ms）畫一次 canvas：底部漸隱的填色面積＋頂端亮線，顏色沿著時間依每一格的負載（青 → 綠 → 黃 → 橘 → 紅）。
-// 兩格之間由合成器平移（canvas 的 transform 動畫，主執行緒不參與每個影格）：canvas 比看得到的窗口寬兩格、從左邊多出一格開始，
-// 最新的一格畫在 canvas 的右緣（剛好在窗口外），平移一格的時間把它推進來；下一格到時重畫（每一格往左移一格）並從目前的位置接著移（cpuSlideFrom），畫面連續不跳
+// 波形是一條一直往左走的帶子（2026-12-23）：canvas 的 transform 是一個不停的線性循環（合成器在跑，速度固定 12px／秒＝一格 3px），
+// 收到一格時照帶子走到哪裡決定它的位置（cpuWaveEnter：窗口右邊外面一點，走到時剛好進來）、之後不再動，所以重畫的時機早晚、取樣忽快忽慢畫面都不會跳。
+// 以前每一格都取消、重開一段平移：每次重開 Chrome 要多出兩格主執行緒畫面（開始與走完各一），整個視窗每秒多十幾格什麼都沒變的畫面。
+// 帶子一圈 CPU_WAVE_PERIOD，canvas 畫兩圈寬；繞回來的前後兩份內容要一樣（composer.js 的 drawCpu 在接縫附近多畫一份，cpuWaveCopies）
 
 /** 看得到幾格：每 250ms 一格＝最近 5.5 秒 */
 export const CPU_WAVE_LEN = 22;
@@ -99,11 +101,23 @@ export const CPU_WAVE_STEP = 3;
 /** 波形高度（CSS 像素） */
 export const CPU_WAVE_HEIGHT = 16;
 
-/** 記幾格：看得到的加上窗口左右各一格與平移中露出的一格 */
+/** 窗口寬（CSS 像素） */
+export const CPU_WAVE_WIN = CPU_WAVE_LEN * CPU_WAVE_STEP;
+
+/** 記幾格：看得到的加上窗口左右各一格與還沒進窗口的一格 */
 export const CPU_WAVE_KEEP = CPU_WAVE_LEN + 3;
 
-/** canvas 的寬度（CSS 像素）：比窗口寬兩格，放在窗口左邊外一格 */
-export const CPU_WAVE_CANVAS = (CPU_WAVE_LEN + 2) * CPU_WAVE_STEP;
+/** 帶子走的速度（CSS 像素／毫秒）：250 ms 一格 */
+export const CPU_WAVE_SPEED = CPU_WAVE_STEP / 250;
+
+/** 帶子一圈多長（CSS 像素）：窗口＋左邊一格＋右邊先畫好的 27px（CPU_STALE_MS 沒有新的一格就收起來，最多走 18px） */
+export const CPU_WAVE_PERIOD = CPU_WAVE_WIN + 30;
+
+/** 帶子走一圈多久 */
+export const CPU_WAVE_LOOP_MS = CPU_WAVE_PERIOD / CPU_WAVE_SPEED;
+
+/** canvas 的寬度（CSS 像素）：兩圈 */
+export const CPU_WAVE_CANVAS = CPU_WAVE_PERIOD * 2;
 
 /** 波形高度的下限（%）：使用率很低時（CLI 在等模型）也矮，不會被自動縮放放大成滿格 */
 export const CPU_WAVE_FLOOR = 5;
@@ -147,13 +161,40 @@ export function cpuWaveScale(prevScale, history, len = CPU_WAVE_LEN) {
 }
 
 /**
- * 每一格在 canvas 上的位置（舊的在前）：x（CSS 像素，最新的在 canvas 右緣，越舊越往左一格）、v（%）、a（高度 0～1，依刻度）。
- * 只回 canvas 上畫得到的（x ≥ 0）
+ * 帶子走到 offset（px，累計）時收到的一格放在帶子上的哪裡：窗口右緣外「一個取樣間隔」多一點（ms；下一格晚一點點到也不會露出還沒有資料的地方）。
+ * 之後位置不再變。間隔突然變短時不排到上一格的前面
  */
-export function cpuWavePoints(history, scale, step = CPU_WAVE_STEP, width = CPU_WAVE_CANVAS) {
+export function cpuWaveEnter(offset, ms, prev = null) {
+  const v = Number(ms);
+  const gap = Math.min(1000, Math.max(120, Number.isFinite(v) && v > 0 ? v : 250));
+  const x = offset + CPU_WAVE_WIN + gap * CPU_WAVE_SPEED * 1.15;
+  return prev === null ? x : Math.max(x, prev + 0.5);
+}
+
+/** 重新排 n 格（帶子剛開始走、不走的時候）：最新的在 last，越舊越往左一格 */
+export function cpuWaveLayout(n, last, step = CPU_WAVE_STEP) {
+  return Array.from({ length: n }, (_, i) => last - (n - 1 - i) * step);
+}
+
+/** 每一格的點：x（帶子上的位置）、v（%）、a（高度 0～1，依刻度）；窗口左邊一格以外的不回（留最靠近的一個，線才接得到左緣） */
+export function cpuWavePoints(history, xs, scale, offset = 0, step = CPU_WAVE_STEP) {
   const h = Array.isArray(history) ? history : [];
   const s = scale > 0 ? scale : CPU_WAVE_FLOOR;
-  return h.map((v, i) => ({ x: width - (h.length - 1 - i) * step, v, a: Math.min(1, Math.max(0, v / s)) })).filter((p) => p.x >= 0);
+  const pts = h.map((v, i) => ({ x: xs[i], v, a: Math.min(1, Math.max(0, v / s)) }));
+  let from = 0;
+  while (from + 1 < pts.length && pts[from + 1].x <= offset - step) from++;
+  return pts.slice(from);
+}
+
+/**
+ * 這一次重畫要畫哪幾份（每份往右移幾圈）：平常一份；帶子快走完一圈（下一次重畫之前會繞回來）時左邊那一圈也畫，
+ * 剛繞回來時右邊那一圈也畫（合成器可能還停在繞回來之前）。at 是在這一圈裡走到哪裡（0～CPU_WAVE_PERIOD）
+ */
+export function cpuWaveCopies(at) {
+  const out = [0];
+  if (at >= CPU_WAVE_PERIOD - 24) out.push(-1);
+  if (at < 6) out.push(1);
+  return out;
 }
 
 /** 負載 → 顏色（rgb 字串）：依開根號的比例在 CPU_HEAT 之間內插——多核心的電腦上單一核心滿載只有幾 %，開根號讓低負載也看得出變化 */
@@ -166,21 +207,6 @@ export function cpuColor(pct, theme) {
   const a = rgb(stops[i]);
   const b = rgb(stops[i + 1]);
   return 'rgb(' + a.map((x, k) => Math.round(x + (b[k] - x) * f)).join(', ') + ')';
-}
-
-/**
- * 下一段平移從哪裡開始（px，往左移到 -step 為止）：上一段做到 progress（0～1；沒有在移、或已經移完是 null／1）。
- * 重畫讓每一格往左一格，所以新的起點是目前的位置加一格——下一格早到時從右邊一點的地方開始、這段稍微快一點，畫面不跳
- */
-export function cpuSlideFrom(progress, step = CPU_WAVE_STEP) {
-  const p = progress === null || progress === undefined || !Number.isFinite(progress) ? 1 : Math.min(1, Math.max(0, progress));
-  return step - p * step;
-}
-
-/** 這一段平移多久：這次取樣涵蓋的時間（≈ 到下一格的時間），限在 120～1000ms */
-export function cpuSlideMs(ms) {
-  const v = Number(ms);
-  return Math.min(1000, Math.max(120, Number.isFinite(v) ? v : 250));
 }
 
 /** 使用率的字：10% 以下帶一位小數（多核心的電腦上單一核心滿載只有幾 %），以上取整數 */

@@ -103,7 +103,11 @@ export async function runFx(ctx, vp) {
   const names = async (page, selector, pseudo = null) => ((await anims(page, selector, pseudo)) || []).map((a) => a.name);
   const hasClass = (page, selector, cls) => page.evaluate(([s, c]) => { const e = document.querySelector(s); return !!e && e.classList.contains(c); }, [selector, cls]);
   // 同一個工作裡送好幾則宿主訊息（網頁在同一批套用）；假宿主的 send 是一則一則 evaluate，可能跨影格
-  const sendNow = (page, msgs) => page.evaluate((list) => { for (const m of list) window.__host(m); }, msgs);
+  // activity 不在訊息的工作裡套用，跟別的更新畫在同一格（app.js 的 queueLive）：等它畫上去再讀
+  const sendNow = (page, msgs) => page.evaluate(async (list) => {
+    for (const m of list) window.__host(m);
+    if (list.some((m) => m.type === 'activity')) await new Promise((r) => setTimeout(() => requestAnimationFrame(r), 34));
+  }, msgs);
   const header = (host, patch) => Object.assign(host.conv(C).header, patch);
   const pushHeader = (host, patch) => { header(host, patch); return host.pushHeader(C); };
   const item = (id, extra) => Object.assign({ id, kind: 'Assistant', status: 'Done', time: Date.now(), html: '<p>' + id + '</p>' }, extra);
@@ -274,15 +278,16 @@ export async function runFx(ctx, vp) {
   await until(() => page.$(p1), 2000);
   await sleep(950);
   await host.pushItem(C, tool('fxp1', 'Done', { toolKind: 'search', toolName: '搜尋', title: 'Execute(', detail: '{"pattern":"Execute("}', output: peekOut }));
-  const ps1 = await until(async () => { const s = await peekState(page, p1); return s.has ? s : null; }, 1500, 10);
+  const ps0 = await until(async () => { const s = await peekState(page, p1); return s.has ? s : null; }, 1500, 5);
+  const ps1 = await until(async () => { const s = await peekState(page, p1); return s.sweep ? s : null; }, 1500, 5);
   const peekGreen = await colorOf(page, 'var(--green)');
   check('fxToolPeekPlays', !!ps1 && ps1.sweep && ps1.peeking && ps1.lines === 40 && ps1.rows === '5' && ps1.steps === '35' && ps1.afterRow && ps1.hidden === 'true'
-    && ps1.box === peekGreen && ps1.peekAnims.some((a) => a.name === 'fx-peek-open') && ps1.runAnims.some((a) => a.name === 'fx-peek-sweep' && a.delay === 120 && a.duration === 35 * 16) && /steps\(35/.test(ps1.runTiming), ps1);
+    && ps1.box === peekGreen && !!ps0 && ps0.peekAnims.some((a) => a.name === 'fx-peek-open') && ps1.runAnims.some((a) => a.name === 'fx-peek-sweep' && a.delay === 0 && a.duration === 35 * 16) && /steps\(35/.test(ps1.runTiming), { ps0, ps1 });
   // 截圖：停在捲到一半（拿掉計時器，免得拍到一半被收起來），拍完放開讓它照常收起來
   await page.evaluate((sel) => {
     const n = document.querySelector(sel);
     clearTimeout(n._peekTimer);
-    for (const a of n.querySelector('.t-peek').getAnimations({ subtree: true })) { a.pause(); a.currentTime = a.animationName === 'fx-peek-sweep' ? 120 + 380 : 200; }
+    for (const a of n.querySelector('.t-peek').getAnimations({ subtree: true })) { a.pause(); a.currentTime = a.animationName === 'fx-peek-sweep' ? 380 : 200; }
   }, p1);
   await page.locator(p1).screenshot({ path: outFile('fx-tool-peek.png') });
   await page.evaluate((sel) => { const n = document.querySelector(sel); n.classList.remove('peeking'); n.querySelector('.t-peek').classList.add('fold'); for (const a of n.querySelector('.t-peek').getAnimations({ subtree: true })) a.play(); setTimeout(() => n.querySelector('.t-peek')?.remove(), 200); }, p1);
@@ -352,7 +357,7 @@ export async function runFx(ctx, vp) {
   await collapseThink(k2);
   await sleep(950);
   await host.pushItem(C, think('fxk2', 'Done', thinkHtml));
-  const ks2 = await until(async () => { const s = await peekState(page, k2); return s.has ? s : null; }, 1500, 10);
+  const ks2 = await until(async () => { const s = await peekState(page, k2); return s.sweep ? s : null; }, 1500, 5);
   const peekAcc = await page.evaluate((s) => { const n = document.querySelector(s); const i = document.createElement('i'); i.style.color = 'var(--acc)'; n.append(i); const c = getComputedStyle(i).color; i.remove(); return c; }, k2);
   const kSteps = ks2 ? Number(ks2.steps) : -1;
   check('fxThinkPeekPlays', !!ks2 && ks2.wrap && ks2.sweep && ks2.peeking && ks2.lines === 9 && ks2.rows === '5' && kSteps > 9 - 5 && ks2.afterRow && ks2.hidden === 'true'
@@ -361,7 +366,7 @@ export async function runFx(ctx, vp) {
   await page.evaluate((sel) => {
     const n = document.querySelector(sel);
     clearTimeout(n._peekTimer);
-    for (const a of n.querySelector('.t-peek').getAnimations({ subtree: true })) { a.pause(); a.currentTime = a.animationName === 'fx-peek-sweep' ? 120 + a.effect.getTiming().duration / 2 : 200; }
+    for (const a of n.querySelector('.t-peek').getAnimations({ subtree: true })) { a.pause(); a.currentTime = a.animationName === 'fx-peek-sweep' ? a.effect.getTiming().duration / 2 : 200; }
   }, k2);
   await page.locator(k2).screenshot({ path: outFile('fx-think-peek.png') });
   await sleep(200); // 箭頭的轉場 150ms
@@ -686,9 +691,9 @@ export async function runFx(ctx, vp) {
 
   // token 數後面的 CPU 波形（2026-10-26，使用者選的「極光面積、依負載變色」）：宿主的 activity 帶這個對話的 cpu 才出現、放在 token 數後面；
   // 每收到一格畫一次（數 canvas 的 clearRect）、沒有新的一格時不畫；最高那格的面積最高、顏色依負載（高的偏暖、低的偏冷）、百分比的顏色同最新的那格；
-  // 兩格之間是 canvas 的 transform 動畫（只有 transform、線性、跑一次就停，fxCpuWave），新的一格提早或晚到都從目前的位置接著移、畫面不跳
-  // （fxCpuWaveSmooth：逐個影格記錄 transform 與重畫次數）；平移不讓主執行緒每個影格重算樣式（fxCpuWaveCompositor：Chrome 的 RecalcStyleCount）；
-  // 視窗沒有焦點時不平移、最多每秒畫一次；1.5 秒沒收到就收起
+  // 往左走的是 canvas 的一個不停的 transform 循環（只有 transform、線性，fxCpuWave），重畫不碰它；取樣提早或晚到畫面都不跳
+  // （fxCpuWaveSmooth：逐個影格讀窗口裡實際的像素，和上一格依走了多少平移之後比）；平移不讓主執行緒每個影格重算樣式
+  // （fxCpuWaveCompositor：Chrome 的 RecalcStyleCount）；視窗沒有焦點時不平移、最多每秒畫一次；1.5 秒沒收到就收起
   await page.evaluate(() => {
     window.__cpuDraws = 0;
     const orig = CanvasRenderingContext2D.prototype.clearRect;
@@ -704,11 +709,12 @@ export async function runFx(ctx, vp) {
     const cv = el && el.querySelector('canvas');
     let cols = null;
     if (cv && cv.width) {
-      // 每一格（k＝0 是最新的，在 canvas 右緣，越舊越往左 3px）那一直行：畫到的像素數（面積的高度）與最不透明那一點的顏色
+      // 窗口裡每 3px 一直行（k＝0 在右緣，越往左越舊）：畫到的像素數（面積的高度）與最不透明那一點的顏色
       const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
-      const dpr = cv.width / 72;
-      cols = Array.from({ length: 25 }, (_, k) => {
-        const x = Math.max(0, Math.min(cv.width - 1, Math.round((72 - k * 3) * dpr) - 1));
+      const dpr = cv.width / 192;
+      const at = -new DOMMatrixReadOnly(getComputedStyle(cv).transform).m41;
+      cols = Array.from({ length: 22 }, (_, k) => {
+        const x = Math.max(0, Math.min(cv.width - 1, Math.round((at + 66 - k * 3) * dpr) - 1));
         let n = 0, ba = 0, rgb = null;
         for (let y = 0; y < cv.height; y++) {
           const o = (y * cv.width + x) * 4;
@@ -738,7 +744,7 @@ export async function runFx(ctx, vp) {
   const cpuSeries = [0, 0.4, 3.1, 12, 40, 25, 6, 2.5];
   for (const v of cpuSeries) {
     await sendNow(page, [{ type: 'activity', ms: 250, conversations: [{ id: C, data: 0, disk: 0, cpu: v, mem: 734003200 }] }]);
-    await sleep(40);
+    await sleep(210); // 帶子照時間走：照宿主執行中的頻率（每 250 ms）送，每一格才會各自走進窗口
   }
   const cpuOn = await cpuState();
   // 滑過的說明：量的是什麼、最近的平均與最高、記憶體
@@ -748,24 +754,43 @@ export async function runFx(ctx, vp) {
   await page.locator(`${SEL} .cinfo`).screenshot({ path: outFile('fx-cpu-wave-dark.png') });
   await sleep(150);
   const cpuIdle = await cpuState();
-  const recent = cpuOn.cols ? cpuOn.cols.slice(0, 8) : [];
-  const tallest = recent.length ? recent.map((c) => c.n).indexOf(Math.max(...recent.map((c) => c.n))) : -1;
+  // 形狀照順序在：最高的是從新的數來第 4 格（40%）、偏暖，最舊的偏冷；左邊還沒有資料的是空的
+  const filled = cpuOn.cols ? cpuOn.cols.filter((c) => c.n > 0) : [];
+  const tallest = filled.length ? filled.map((c) => c.n).indexOf(Math.max(...filled.map((c) => c.n))) : -1;
   check('fxCpuWave', !cpuNotMine.shown && cpuOn.shown && cpuOn.afterTurn && cpuOn.text === '2.5%' && cpuOn.label === 'CPU 2.5%，記憶體 700 MB'
     && cpuOn.memShown && cpuOn.mem === '700 MB' && cpuOn.memLabel === 'MEM' && /背景程式/.test(cpuTip) && /\n記憶體 700 MB：/.test(cpuTip)
-    && cpuOn.draws === cpuSeries.length && tallest === 3 && warm(cpuOn.cols[3].rgb) && cool(cpuOn.cols[6].rgb) && cool(cpuOn.numRgb)
-    && cpuOn.cols.slice(9).every((c) => c.n === 0)
-    && cpuOn.anims === 1 && cpuOn.props && cpuOn.props.join() === 'transform' && cpuOn.easing === 'linear' && cpuOn.iterations === 1
-    && cpuIdle.draws === cpuOn.draws && cpuIdle.running === 0,
-  { cpuNotMine, cpuOn: { ...cpuOn, cols: cpuOn.cols && cpuOn.cols.slice(0, 10) }, cpuTip, cpuIdle: { draws: cpuIdle.draws, running: cpuIdle.running, anims: cpuIdle.anims }, tallest });
+    && cpuOn.draws >= cpuSeries.length && cpuOn.draws <= cpuSeries.length + 1 && tallest >= 1 && tallest <= 4 && filled.length >= 6 && warm(filled[tallest].rgb) && cool(filled[filled.length - 1].rgb) && cool(cpuOn.numRgb)
+    && cpuOn.cols.slice(12).every((c) => c.n === 0)
+    && cpuOn.anims === 1 && cpuOn.props && cpuOn.props.join() === 'transform' && cpuOn.easing === 'linear' && cpuOn.iterations === Infinity
+    && cpuIdle.draws === cpuOn.draws && cpuIdle.running === 1,
+  { cpuNotMine, cpuOn, cpuTip, cpuIdle: { draws: cpuIdle.draws, running: cpuIdle.running, anims: cpuIdle.anims }, tallest });
 
-  // 流暢：取樣間隔忽快忽慢（180～320ms），逐個影格記錄 canvas 的 transform 與重畫次數；同一格數據在畫面上的位置＝平移量－重畫次數×3px，
-  // 要一直往左、每個影格移動不超過 1px 或速度上限（畫面不跳、不倒退），整段走了約 7 格
+  // 流暢：取樣間隔忽快忽慢（180～320ms），逐個影格讀窗口裡看得到的那 66px（每一直行畫到的高度），和上一個影格依這段時間走了多少（帶子的
+  // transform）平移之後比：已經在畫面上的部分形狀要一樣（畫面不跳、不倒退），帶子的速度固定 12px／秒，整段走了約 1.9 秒 × 12px
+  // 前面停了半秒多沒有新的一格（最新的一格已經走進窗口、後面平平地延伸），先照平常的頻率送兩格再開始記：下一格晚到時右緣本來就會變形，不是要驗的
+  for (const v of [6, 8]) { await sendNow(page, [{ type: 'activity', ms: 250, conversations: [{ id: C, data: 0, disk: 0, cpu: v }] }]); await sleep(210); }
   const cpuSmooth = await page.evaluate(async ([s, id]) => {
     const cv = document.querySelector(s + ' .ci-cpu-wave');
+    const anim = cv.getAnimations()[0];
     const rec = [];
     let stop = false;
+    const height = () => {
+      const dpr = cv.width / 192;
+      const x0 = -new DOMMatrixReadOnly(getComputedStyle(cv).transform).m41;
+      const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+      // 帶子上每 1px 一直行的高度（0～192），只取窗口裡的
+      const cols = {};
+      for (let x = Math.ceil(x0); x < x0 + 66; x++) {
+        const px = Math.min(cv.width - 1, Math.round(x * dpr));
+        let n = 0;
+        for (let y = 0; y < cv.height; y++) if (d[(y * cv.width + px) * 4 + 3] > 20) n++;
+        cols[x] = n / dpr;
+      }
+      return { x0, cols };
+    };
     const loop = () => {
-      rec.push({ t: performance.now(), d: window.__cpuDraws, x: new DOMMatrixReadOnly(getComputedStyle(cv).transform).m41 });
+      const h = height();
+      rec.push({ t: performance.now(), d: window.__cpuDraws, x: h.x0, cols: h.cols, same: cv.getAnimations()[0] === anim });
       if (!stop) requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
@@ -776,21 +801,28 @@ export async function runFx(ctx, vp) {
     }
     await new Promise((r) => setTimeout(r, 350));
     stop = true;
-    const pos = rec.map((r) => r.x - r.d * 3);
-    let maxJump = 0, maxBack = 0, worst = null;
+    let travel = 0, back = 0, speed = 0, worst = null;
     for (let i = 1; i < rec.length; i++) {
-      const dp = pos[i] - pos[i - 1];
+      let dx = rec[i].x - rec[i - 1].x;
+      const wrapped = dx < -48;
+      if (wrapped) dx += 96;
+      travel += dx;
+      back = Math.min(back, dx);
       const dt = rec[i].t - rec[i - 1].t;
-      const limit = Math.max(1, 0.05 * dt);
-      if (!worst || Math.abs(dp) / limit > worst.ratio) worst = { i, dp: Math.round(dp * 100) / 100, dt: Math.round(dt), limit, ratio: Math.abs(dp) / limit };
-      maxJump = Math.max(maxJump, Math.abs(dp));
-      maxBack = Math.max(maxBack, dp);
+      if (dt > 4) speed = Math.max(speed, Math.abs(dx) / dt);
+      // 右邊 6px 是新的一格正要進來的地方（最新一格的高度到了才知道）、左邊 22px 是淡出：不比
+      for (const [k, h] of Object.entries(rec[i].cols)) {
+        const x = Number(k), prev = rec[i - 1].cols[wrapped ? x + 96 : x];
+        if (prev === undefined || x > rec[i].x + 60 || x < rec[i].x + 24) continue;
+        const diff = Math.abs(h - prev);
+        if (!worst || diff > worst.diff) worst = { i, x, at: Math.round((x - rec[i].x) * 10) / 10, diff: Math.round(diff * 100) / 100, d: rec[i].d - rec[i - 1].d };
+      }
     }
-    return { frames: rec.length, draws: rec[rec.length - 1].d - rec[0].d, travel: Math.round((pos[pos.length - 1] - pos[0]) * 10) / 10,
-      maxJump: Math.round(maxJump * 100) / 100, maxBack: Math.round(maxBack * 100) / 100, worst };
+    return { frames: rec.length, draws: rec[rec.length - 1].d - rec[0].d, travel: Math.round(travel * 10) / 10, secs: Math.round(rec[rec.length - 1].t - rec[0].t) / 1000,
+      back: Math.round(back * 100) / 100, speed: Math.round(speed * 10000) / 10000, same: rec.every((r) => r.same), worst };
   }, [SEL, C]);
-  check('fxCpuWaveSmooth', cpuSmooth.frames > 40 && cpuSmooth.draws === 7 && cpuSmooth.worst && cpuSmooth.worst.ratio <= 1
-    && cpuSmooth.maxBack <= 0.3 && cpuSmooth.travel <= -18 && cpuSmooth.travel >= -24, cpuSmooth);
+  check('fxCpuWaveSmooth', cpuSmooth.frames > 40 && cpuSmooth.draws === 7 && cpuSmooth.same && cpuSmooth.back >= 0 && cpuSmooth.worst && cpuSmooth.worst.diff <= 1.2
+    && Math.abs(cpuSmooth.travel / cpuSmooth.secs - 12) < 1, cpuSmooth);
 
   // 平移交給合成器：一直有新的一格、波形一直在移的 1.5 秒裡，Chrome 的樣式重算次數只多出每一格的那幾次（換數字與顏色、重開一段平移；
   // 實測每格約 7 次），不是每個影格一次（60 fps 的 1.5 秒約 90 次）。門檻是每格 12 次：2026-11-12 同一份網頁連跑幾次是 52～61
@@ -817,7 +849,7 @@ export async function runFx(ctx, vp) {
     scriptMsWave: Math.round((cpuP3.ScriptDuration - cpuP2.ScriptDuration) * 10000) / 10 };
   check('fxCpuWaveCompositor', cpuPerf.recalcWave - cpuPerf.recalcIdle <= 6 * 12, cpuPerf);
 
-  // 視窗沒有焦點：距上次畫不到 1 秒的不畫（資料照記），滿 1 秒的下一格才畫，而且不平移（直接停在推進來的位置）
+  // 視窗沒有焦點：第一則讓帶子停下來（畫一次停在推進來的位置），之後距上次畫不到 1 秒的不畫（資料照記），滿 1 秒的下一格才畫
   await page.evaluate(() => { document.documentElement.dataset.window = 'inactive'; });
   const cpuBefore = await cpuState();
   for (const v of [7, 8, 9]) await sendNow(page, [{ type: 'activity', ms: 250, conversations: [{ id: C, data: 0, disk: 0, cpu: v }] }]);
@@ -839,11 +871,32 @@ export async function runFx(ctx, vp) {
   }, C);
   await sleep(1700);
   const cpuGone = await cpuState();
-  check('fxCpuWaveInactive', cpuInactive.draws === cpuBefore.draws && cpuInactiveLater.draws === cpuBefore.draws + 1 && cpuInactiveLater.text === '10%'
-    && cpuInactiveLater.running === 0 && cpuInactiveLater.inline === 'translateX(-3px)' && !cpuGone.shown,
+  check('fxCpuWaveInactive', cpuInactive.draws === cpuBefore.draws + 1 && cpuInactive.running === 0 && cpuInactiveLater.draws === cpuBefore.draws + 2 && cpuInactiveLater.text === '10%'
+    && cpuInactiveLater.running === 0 && !cpuGone.shown,
   { cpuBefore: { draws: cpuBefore.draws, shown: cpuBefore.shown }, cpuInactive: { draws: cpuInactive.draws, text: cpuInactive.text },
     cpuInactiveLater: { draws: cpuInactiveLater.draws, text: cpuInactiveLater.text, running: cpuInactiveLater.running, inline: cpuInactiveLater.inline },
     cpuGone: { shown: cpuGone.shown }, cpuCost });
+
+  // 波形走著的時候關掉那個分頁：帶子要停——不停的話元素不在頁面上了，那條無限循環照樣一直跑、主執行緒每一格都要推進它
+  {
+    const app = await openApp('fx-cpu-close', { vp, layout: onePane(C) });
+    await until(() => app.page.$(`${SEL} .cinfo`), 4000);
+    await sleep(600);
+    for (const v of [5, 9, 7]) {
+      await sendNow(app.page, [{ type: 'activity', ms: 250, conversations: [{ id: C, data: 0, disk: 0, cpu: v }] }]);
+      await sleep(210);
+    }
+    const closed = await app.page.evaluate(async ([s, id]) => {
+      const cv = document.querySelector(s + ' .ci-cpu canvas');
+      const band = cv && cv.getAnimations().find((x) => x.effect.getTiming().iterations === Infinity);
+      const before = band ? band.playState : null;
+      document.querySelector('.tab[data-key="' + id + '"] .tab-x').click();
+      await new Promise((r) => setTimeout(r, 300));
+      return { before, gone: !!cv && !cv.isConnected, after: band ? band.playState : null };
+    }, [SEL, C]);
+    await closeApp(app);
+    check('fxCpuWaveClosedTab', closed.before === 'running' && closed.gone && closed.after === 'idle', closed);
+  }
 
   // 選單：角框畫在背景上（8 段線＋底色，選單捲動時不跟著內容走）；方向鍵選到的那一項左緣一格小方塊，顏色是開選單那顆按鈕的帳戶色
   await page.click(`${SEL} .ibtn[aria-label="更多動作"]`);
@@ -1359,18 +1412,35 @@ export async function runFx(ctx, vp) {
     const marks = Array.from(r.querySelectorAll('.mmap-mark'));
     if (!marks.some((m) => m.dataset.kind === 'err')) return null;
     const v = r.querySelector('.mmap-view');
-    const an = v.getAnimations()[0];
     const sc = document.querySelector(s + ' .scroller');
-    const rr = r.getBoundingClientRect(), sr = sc.getBoundingClientRect();
-    return { kinds: [...new Set(marks.map((m) => m.dataset.kind))].sort(), n: marks.length, timeline: an && an.timeline ? an.timeline.constructor.name : null,
-      ty: new DOMMatrix(getComputedStyle(v).transform).m42, aligned: Math.abs(rr.top - sr.top) < 1.5 && Math.abs(rr.height - sc.clientHeight) < 1.5 && rr.right <= sr.right + 0.5 };
+    const rr = r.getBoundingClientRect(), sr = sc.getBoundingClientRect(), vr = v.getBoundingClientRect();
+    return { kinds: [...new Set(marks.map((m) => m.dataset.kind))].sort(), n: marks.length, end: r.classList.contains('at-end'), anims: v.getAnimations().length,
+      toEnd: rr.bottom - vr.bottom, ty: new DOMMatrix(getComputedStyle(v).transform).m42, aligned: Math.abs(rr.top - sr.top) < 1.5 && Math.abs(rr.height - sc.clientHeight) < 1.5 && rr.right <= sr.right + 0.5 };
   }, SEL), 4000, 50);
   // 捲到最上面（以滾輪：conversation.js 才會停止貼底），等捲動時間軸更新
   const scBox = await page.locator(`${SEL} .scroller`).boundingBox();
   await page.mouse.move(scBox.x + scBox.width / 2, scBox.y + scBox.height / 2);
+  // 離開最底的那一下框不能跳：先捲一小段，逐個影格記錄框離軌道底多遠、照捲動位置算應該多遠
+  const mmLeave = page.evaluate((s) => new Promise((resolve) => {
+    const r = document.querySelector(s + ' .mmap'), v = r.querySelector('.mmap-view'), sc = document.querySelector(s + ' .scroller');
+    const t0 = performance.now(); let worst = 0, moved = false, n = 0, last = 0;
+    const step = () => {
+      const travel = r.clientHeight - v.offsetHeight;
+      const want = travel * (1 - sc.scrollTop / (sc.scrollHeight - sc.clientHeight));
+      const got = r.getBoundingClientRect().bottom - v.getBoundingClientRect().bottom;
+      // 捲動時間軸的位置是影格開頭取的，影格回呼裡讀到的可能差一格：在前一格與這一格應該的位置之間就對
+      worst = Math.max(worst, Math.min(want, last) - got, got - Math.max(want, last)); last = want; if (want > 2) moved = true; n++;
+      if (performance.now() - t0 < 700) requestAnimationFrame(step); else resolve({ worst: Math.round(worst * 100) / 100, moved, n });
+    };
+    requestAnimationFrame(step);
+  }), SEL);
+  for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, -120); await sleep(60); }
+  const mmLeft = await mmLeave;
   for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, -100000); await sleep(80); }
   await sleep(200);
-  const mmTop = await page.evaluate((s) => new DOMMatrix(getComputedStyle(document.querySelector(s + ' .mmap-view')).transform).m42, SEL);
+  const mmTopOf = () => page.evaluate((s) => { const v = document.querySelector(s + ' .mmap-view'); const an = v.getAnimations()[0]; return { ty: new DOMMatrix(getComputedStyle(v).transform).m42, timeline: an && an.timeline ? an.timeline.constructor.name : null }; }, SEL);
+  const mmUp = await mmTopOf();
+  const mmTop = mmUp.ty;
   const railBox = await page.locator(`${SEL} .mmap`).boundingBox();
   if (railBox) await page.screenshot({ path: outFile('fx-minimap-dark.png'), clip: { x: Math.max(0, railBox.x - 360), y: railBox.y, width: 380, height: railBox.height } });
   const mmJump = await page.evaluate((s) => {
@@ -1389,8 +1459,8 @@ export async function runFx(ctx, vp) {
     const nr = n.getBoundingClientRect(), sr = sc.getBoundingClientRect();
     return { hit: n.classList.contains('fx-mmap-hit') || n._fxTimers && 'fx-mmap-hit' in n._fxTimers, inView: nr.top >= sr.top - 2 && nr.top < sr.bottom };
   }, [SEL, mmJump]), 2500, 30);
-  check('fxMinimap', !!mm && mm.kinds.includes('user') && mm.kinds.includes('err') && mm.kinds.every((k) => ['user', 'err', 'wait', 'edit'].includes(k)) && mm.timeline === 'ScrollTimeline' && mm.aligned
-    && mm.ty > mmTop + 20 && !!jumped && jumped.inView, { mm, mmTop, mmJump, jumped });
+  check('fxMinimap', !!mm && mm.kinds.includes('user') && mm.kinds.includes('err') && mm.kinds.every((k) => ['user', 'err', 'wait', 'edit'].includes(k)) && mm.end && mm.anims === 0 && Math.abs(mm.toEnd) < 1.5 && mmUp.timeline === 'ScrollTimeline' && mm.aligned
+    && mmLeft.moved && mmLeft.worst < 1.5 && mm.ty > mmTop + 20 && !!jumped && jumped.inView, { mm, mmLeft, mmUp, mmJump, jumped });
   await page.click(`${SEL} .jump`).catch(() => {});
 
   // 拖放讀數：拖進三個檔案（兩張圖、一份 PDF），遮罩寫出個數與種類，角框從外面收進來；拖走就收起

@@ -680,3 +680,16 @@ test('資料流：樣式和規則一致，monitorflow.js 不讀版面、不輪�
   assert.deepEqual(props, ['opacity', 'opacity', 'transform']);
   assert.ok(/\(\{ offset: f\.offset, opacity: /.test(code), '閃光的關鍵影格只有 opacity');
 });
+
+test('刻度環的倍速與「值得改」的門檻：閒置 60 秒一圈是 1 倍；差不到一成多不改（每改一次倍速要多兩格主執行緒畫面）', () => {
+  assert.equal(M.SPIN_LOOP_MS, 60000);
+  assert.equal(M.spinPlayback(M.spinRate(0)), 1);
+  assert.equal(M.spinPlayback(M.spinRate(100)), 20, '滿載 3 秒一圈');
+  assert.equal(M.spinPlayback(0), 0);
+  assert.equal(M.spinPlayback(NaN), 0);
+  assert.equal(M.rateWorthChanging(0, 1), true, '還沒有倍速');
+  assert.equal(M.rateWorthChanging(1, 1.05), false);
+  assert.equal(M.rateWorthChanging(1, 1.13), true);
+  assert.equal(M.rateWorthChanging(3, 2.7), false);
+  assert.equal(M.rateWorthChanging(3, 2.6), true);
+});

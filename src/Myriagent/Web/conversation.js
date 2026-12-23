@@ -837,6 +837,7 @@ export class ConvView {
   park() {
     if (!this.visible) return;
     this.stopPeek();
+    this.composer.sleepActivity();
     this.visible = false;
     this.parked = true;
     pauseFramedVideos(this.root);
@@ -848,6 +849,7 @@ export class ConvView {
     // 停放中的被換掉（整頁的檢視時換了作用中的分頁）：捲動的位置在停放前就是這個，照樣讀（只排它自己）
     this.savedTop = this.scroller.scrollTop;
     this.root.hidden = true;
+    this.composer.sleepActivity();
     this.visible = false;
     this.parked = false;
     // 隱藏（display: none）不會讓影片停下來：切到別的分頁或儀表板時暫停回覆裡正在播的影片，免得在看不到的地方繼續出聲
@@ -2307,6 +2309,7 @@ export class ConvView {
     const top = sc.scrollTop;
     this.atTop = top <= 0; // 到頂的界線光（edgeFx）用：這裡本來就要讀，記下來，滾輪的處理不另外讀
     const dist = sc.scrollHeight - top - sc.clientHeight;
+    this.minimap.setEnd(dist <= NEAR_BOTTOM);
     if (dist <= NEAR_BOTTOM) this.setStick(true);
     else if (dist > LEAVE_BOTTOM) { this.setStick(false); this.userScrolled = true; }
     // 離畫面遠的項目（自己捲到最底的那一次多半不必：內容長高了，ResizeObserver 會算）。捲動事件在影格的開頭、畫之前送，捲進來的同一格就拿掉
@@ -2396,6 +2399,7 @@ export class ConvView {
   setStick(v) {
     if (this.stick === v) return;
     this.stick = v;
+    if (!v) this.minimap.setEnd(false); // 要往上捲了：框接回捲動時間軸（貼底的時候由 scrollToBottom、pinTo 設）
     this.jumpBtn.hidden = v;
     if (v && this.unseen) { this.unseen = 0; this.jumpLabel.textContent = '最新'; }
   }
@@ -2411,6 +2415,7 @@ export class ConvView {
     const sc = this.scroller;
     // 已經在最底就不寫（不會有捲動事件，留著的旗標會吃掉使用者的下一次捲動）
     const dist = sc.scrollHeight - sc.clientHeight - sc.scrollTop;
+    this.minimap.setEnd(true);
     if (dist < 1) return;
     this.autoScrolled = true;
     // 一下跳了半個畫面以上（「最新」鈕、捲上去看舊訊息時送出）：最底那幾則可能還標著 .it-far（content-visibility: hidden、大小照記得的，
@@ -2440,6 +2445,7 @@ export class ConvView {
   /** 捲到 pinTarget 給的位置（同 scrollToBottom：記下是自己捲的，那一次捲動事件不必再讀位置） */
   pinTo(h) {
     this.autoScrolled = true;
+    this.minimap.setEnd(true);
     this.scroller.scrollTop = h;
   }
 
