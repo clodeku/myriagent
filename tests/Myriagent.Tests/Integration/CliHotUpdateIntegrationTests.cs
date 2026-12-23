@@ -150,6 +150,8 @@ public sealed class CliHotUpdateIntegrationTests : IDisposable
         h.Cli.VersionChanged += change => changes.Enqueue((DateTime.UtcNow, change));
         // 這裡驗「閒置的程序換版時關閉」：開著 Remote Control 的閒置程序照設計不關（等下次送出才用新版，見 AgentHubRestartTests），先關掉
         h.Command(h.Main, "setting", new { key = "claudeRemoteControl", value = false });
+        // 也驗「執行中的在安全點重開並接續」：預設是做完再切換，這裡選這個政策
+        h.OnUi(() => h.Settings.CliRestartPolicy = CliRestartPolicy.SafePoint);
 
         await WaitUntilAsync(() => h.Cli.GetIdentity(AgentProvider.Claude)?.Version == oldVersion && !h.Cli.Get(AgentProvider.Claude).Checking,
             "啟動時第一次讀到的身分（中樞接上屏障時開始監看）", TimeSpan.FromSeconds(60));

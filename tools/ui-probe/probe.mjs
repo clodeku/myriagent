@@ -5821,6 +5821,8 @@ async function runHotUpdate(vp, theme, behavior) {
     c.header = Object.assign({}, c.header, { restart: r }, r ? { running: F.RESTART_RUNNING.has(r.state) } : {});
     await host.send({ type: 'header', conversationId: id, header: c.header });
     await sleep(90);
+    // 剛開頁、電腦忙的時候影格可能晚一秒才來：等到真的畫過
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   };
   let casedHeader = null, casedNotice = false;
   const lowContrast = {};
@@ -5846,7 +5848,7 @@ async function runHotUpdate(vp, theme, behavior) {
       && (r.since ? /^已等 3:2\d$/.test(b.wait || '') : b.wait === null);   // 已等待的時間（3 分 25 秒前排定；探針慢的話多幾秒）
     if (!ok) statesOk = false;
     if (['waitingTool', 'waitingUser', 'continued', 'failed', 'nextSend'].includes(s)) await measure(['.ch-restart .chr-text', '.ch-restart .chr-ver']);
-    if (s === 'waitingBackground') await measure(['.ch-restart .chr-wait']);
+    if (s === 'waitingTool') await measure(['.ch-restart .chr-wait']);
     if (s === 'appUpdate') await measure(['.ch-restart .chr-text']);   // 沒有版本箭頭
     // 等 app 更新：下載圖示（不認得的狀態會退回時鐘圖示，色調同樣是 wait，只比色調分不出來）
     if (s === 'appUpdate') {
@@ -6058,6 +6060,24 @@ async function runHotUpdate(vp, theme, behavior) {
   const nextSendOk = n1.Claude.restart && n1.Claude.restart.title === '2 個對話還在用舊版' && n1.Claude.restart.hint === '下次送出時才換新版' && n1.Claude.restart.convs.length === 0
     && n1.Claude.buttons.includes('立即套用') && /app 更新/.test(n1.Claude.rows['最近換版'] || '') && n1.Codex.restart === null;
 
+  // 照舊用原本的版本做完才換的對話：只是告知（不是換版中）；更新前先等背景工作結束：說明什麼都不停，可以現在中斷或取消
+  await pushCli('finishing');
+  cards.finishing = { Claude: await cliCardState(page, 'Claude'), Codex: await cliCardState(page, 'Codex') };
+  badges.finishing = await badgeOf();
+  if (vp.w === 1440) await cliShot('hot-cli-finishing-' + tag);
+  await measure(['.cc-restart .cc-main', '.cc-restart .cc-sub', '.cc-part', '.cc-conv-state', '.cc-upd .cc-sub']);
+  const finishingSummary = await page.textContent('#dashboard .dash-summary');
+  const finishingTones = await page.$$eval('#dashboard .ccard[data-key="Claude"] .cc-conv', (n) => n.map((x) => x.dataset.tone));
+  const f1 = cards.finishing;
+  const finishingOk = f1.Claude.pill === '已是最新版' && f1.Claude.restart && f1.Claude.restart.title === '3 個對話照舊用原本的版本做完才換'
+    && f1.Claude.restart.hint === '不會中斷；做完後自動換新版' && same(f1.Claude.restart.parts, ['1 個這一輪還在執行', '2 個背景工作還在跑'])
+    && f1.Claude.restart.convs.length === 3 && same(finishingTones, ['info', 'info', 'info']) && f1.Claude.buttons.includes('立即套用')
+    && f1.Claude.rows['換版結果'] === '2 個閒置的已關閉舊程序' && !/換版中/.test(finishingSummary)
+    && f1.Codex.upd && f1.Codex.upd.title === '第 1／4 步・等背景工作結束' && /^2 個對話的背景工作還在跑，結束後才更新。這段期間不停任何對話/.test(f1.Codex.upd.detail)
+    && f1.Codex.upd.q === null && f1.Codex.buttons.includes('現在中斷') && f1.Codex.buttons.includes('取消更新') && !f1.Codex.buttons.includes('繼續等')
+    && badges.finishing.text === 'Codex 更新中：等背景工作結束' && !f1.Claude.overflow && !f1.Codex.overflow;
+  check('hotCliFinishing' + sfx, finishingOk, { cards: f1, badge: badges.finishing, finishingTones, finishingSummary });
+
   // 舊宿主（沒有任何〔熱更新〕欄位）：CLI 卡跟以前一樣
   host.cli = F.makeCli(NOW);
   await host.send({ type: 'cli', cli: host.cli });
@@ -6101,6 +6121,9 @@ async function runHotUpdate(vp, theme, behavior) {
       none: m.cliBadgeState({ Claude: base, Codex: base }),
       changingWhileBusy: m.cliHotState(v({ changing: true, busy: true })),
       brokenNoRestart: m.cliHotState(v({ installBroken: 'X', restartPending: 3 })),
+      finishing: m.cliHotState(v({ restartPending: 0, restartWaiting: [{ conversationId: 'x', state: 'waitingTurn' }] })),
+      finishingOldHost: m.cliHotState(v({ restartPending: 1, restartWaiting: [{ conversationId: 'x', state: 'waitingBackground' }] })),
+      finishingMixed: m.cliRestartSummary(v({ restartPending: 1, restartWaiting: [{ conversationId: 'x', state: 'waitingTurn' }, { conversationId: 'y', state: 'restarting' }] })),
     };
   });
   host.cli = F.makeCli(NOW);
@@ -6118,7 +6141,9 @@ async function runHotUpdate(vp, theme, behavior) {
     && b.legacy.shown && b.legacy.text === 'Codex 有新版 0.162.0' && b.legacy.tone === 'update' && b.legacy.title === 'Codex 0.160.1 → 0.162.0'
     && badgeRules.bothBroken.text === 'CLI 安裝不一致' && /A 壞了/.test(badgeRules.bothBroken.title) && /B 壞了/.test(badgeRules.bothBroken.title)
     && badgeRules.bothRestarting.text === 'CLI 換版中' && badgeRules.brokenBeatsUpdate.key === 'broken'
-    && badgeRules.none === null && badgeRules.changingWhileBusy === null && badgeRules.brokenNoRestart.key === 'broken';
+    && badgeRules.none === null && badgeRules.changingWhileBusy === null && badgeRules.brokenNoRestart.key === 'broken'
+    && badgeRules.finishing === null && badgeRules.finishingOldHost.key === 'restarting'
+    && badgeRules.finishingMixed.title === '1 個對話換版中' && same(badgeRules.finishingMixed.parts.map((x) => x.text), ['1 個重新啟動中', '1 個這一輪還在執行（做完才換）']);
   check('hotCliBadge' + sfx, badgeOk, { badges, restartingPill, changingPill, badgeRules });
   const cardsFit = Object.values(cards).every((sc) => ['Claude', 'Codex'].every((p) => !sc[p].overflow && !sc[p].outside));
   check('hotCliCards' + sfx, restartingOk && drainingOk && overdueOk && installingOk && nextSendOk && legacyOk && cardsFit,
@@ -6236,7 +6261,7 @@ async function runHotUpdate(vp, theme, behavior) {
         elements: counted && counted.total, detachedCardsOrDialogs: leaked, error: detached.exceptionDetails && detached.exceptionDetails.text });
   }
 
-  // ── 設定對話框：「CLI 更新後」三選一（預設在安全點切換）、CLI 卡在窄欄位也不溢出 ──
+  // ── 設定對話框：「CLI 更新後」三選一（預設做完再切換）、CLI 卡在窄欄位也不溢出 ──
   await pushCli('restarting');
   await page.click('#btnSettings');
   await page.click('.dlg-settings .set-tab[data-tab="cli"]');
@@ -6249,13 +6274,13 @@ async function runHotUpdate(vp, theme, behavior) {
   await sleep(150);
   await shot(page, 'hot-settings-' + tag);
   await measure(['.set-radio-desc', '.set-radio-label']);
-  check('hotSettingsLayout' + sfx, r0.length === 3 && same(r0.map((x) => x.v), ['SafePoint', 'AfterTurn', 'NextSend']) && r0[0].on && !r0[1].on && !r0[2].on && r0[0].tab === 0 && r0[1].tab === -1
+  check('hotSettingsLayout' + sfx, r0.length === 3 && same(r0.map((x) => x.v), ['AfterTurn', 'SafePoint', 'NextSend']) && r0[0].on && !r0[1].on && !r0[2].on && r0[0].tab === 0 && r0[1].tab === -1
     && !compact.Claude.overflow && !compact.Codex.overflow && !compact.Claude.outside && !compact.Codex.outside
     && compact.Claude.restart && compact.Claude.restart.title === '4 個對話換版中' && compact.Codex.buttons.includes('重新安裝'),
     { radios: r0, compact });
   if (behavior) {
-    await page.click('.dlg-settings .set-radio[data-value="AfterTurn"]');
-    const s1 = await until(() => host.last('setting', (m) => m.key === 'cliRestartPolicy' && m.value === 'AfterTurn'), 2000);
+    await page.click('.dlg-settings .set-radio[data-value="SafePoint"]');
+    const s1 = await until(() => host.last('setting', (m) => m.key === 'cliRestartPolicy' && m.value === 'SafePoint'), 2000);
     await sleep(150);
     const r1s = await radios();
     await page.keyboard.press('ArrowDown');
@@ -6263,7 +6288,7 @@ async function runHotUpdate(vp, theme, behavior) {
     await sleep(150);
     const r2s = await radios();
     // 宿主改回去（例如另一個視窗改了設定）：選項跟著更新
-    host.settings.cliRestartPolicy = 'SafePoint';
+    host.settings.cliRestartPolicy = 'AfterTurn';
     await host.send({ type: 'settings', settings: host.settings });
     await sleep(150);
     const r3s = await radios();
@@ -6283,13 +6308,13 @@ async function runHotUpdate(vp, theme, behavior) {
     await page.waitForSelector('.menu.menu-policy');
     const menuItems = await page.$$eval('.menu.menu-policy .menu-item', (n) => n.map((x) => x.querySelector('.mi-label').textContent + (x.classList.contains('checked') ? '✓' : '')));
     await shot(page, 'hot-dashboard-policy-menu-' + tag);
-    await page.click('.menu.menu-policy .menu-item:has(.mi-label:text-is("等這一輪結束再切換"))');
-    const s3 = await until(() => host.last('setting', (m) => m.key === 'cliRestartPolicy' && m.value === 'AfterTurn' && host.received.indexOf(m) > host.received.indexOf(s2)), 2000);
+    await page.click('.menu.menu-policy .menu-item:has(.mi-label:text-is("在安全點立即切換並自動接續"))');
+    const s3 = await until(() => host.last('setting', (m) => m.key === 'cliRestartPolicy' && m.value === 'SafePoint' && host.received.indexOf(m) > host.received.indexOf(s2)), 2000);
     await sleep(150);
     const chip1 = await page.textContent('#dashboard .cli-policy .chip-label');
     const checkBtnStill = await page.$$eval('.cli-head .btn', (n) => n.map((b) => b.textContent));
-    check('hotDashboardPolicyChip', chip0 === 'CLI 更新後：在安全點立即切換' && same(menuItems, ['在安全點立即切換並自動接續（預設）✓', '等這一輪結束再切換', '下次送出時才用新版'])
-      && !!s3 && chip1 === 'CLI 更新後：等這一輪結束再切換' && checkBtnStill.length === 1,
+    check('hotDashboardPolicyChip', chip0 === 'CLI 更新後：做完再切換' && same(menuItems, ['做完再切換（預設）✓', '在安全點立即切換並自動接續', '下次送出時才用新版'])
+      && !!s3 && chip1 === 'CLI 更新後：在安全點立即切換' && checkBtnStill.length === 1,
       { chip0, menuItems, setting: s3, chip1, cliHeadButtons: checkBtnStill });
   } else {
     await page.keyboard.press('Escape');

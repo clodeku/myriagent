@@ -1,4 +1,5 @@
 using Myriagent.Agents;
+using Myriagent.Core;
 using Myriagent.Hub;
 using Myriagent.Sync;
 using Myriagent.Tests.TestSupport;
@@ -480,6 +481,8 @@ public sealed class AgentHubConversationHookTests
     public async Task 換版自動接續_接續的一輪與原本的算同一輪_只有一次開始一次結束()
     {
         using var h = new HubHarness();
+        // 預設是做完再切換：執行中的這一輪在安全點重開的只有選了這個政策的
+        h.Settings.CliRestartPolicy = CliRestartPolicy.SafePoint;
         await h.SwitchCliAsync(AgentProvider.Claude, null, ClaudeOld);
         var sink = Attach(h);
         var (id, s) = h.StartConversation(h.Main, h.Claude, "做事");

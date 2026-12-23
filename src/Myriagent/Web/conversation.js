@@ -20,7 +20,7 @@ import { Composer } from './composer.js';
 import { FileDrawer } from './files.js';
 import { openLightbox, openVideo } from './viewer.js';
 import { mediaOfTarget, openMediaMenu } from './mediamenu.js';
-import { enumKey, restartStateOf, restartIcon, restartText, restartWaitText, versionArrow, confirmApplyNowConversation } from './hotupdate.js';
+import { enumKey, restartLookOf, restartIcon, restartText, restartWaitText, versionArrow, confirmApplyNowConversation } from './hotupdate.js';
 import { gitView, gitKey } from './gitrules.js';
 import { LaunchBar } from './launchbar.js';
 import { Minimap } from './minimap.js';
@@ -2038,13 +2038,13 @@ export class ConvView {
     this.restartEl.hidden = !valid;
     this.renderRestartWait(Date.now());
     if (!valid) return;
-    const st = restartStateOf(r.state);
+    const look = restartLookOf(r);
     this.restartEl.dataset.state = enumKey(r.state);
-    this.restartEl.dataset.tone = st.tone;
-    if (this.restartIc._state !== r.state) {
-      this.restartIc._state = r.state;
+    this.restartEl.dataset.tone = look.tone;
+    if (this.restartIc._look !== look) {
+      this.restartIc._look = look;
       this.restartIc.textContent = '';
-      this.restartIc.append(restartIcon(r.state, 'chr-ic'));
+      this.restartIc.append(restartIcon(look, 'chr-ic'));
     }
     const text = restartText(r);
     this.restartTextEl.textContent = text;

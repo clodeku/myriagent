@@ -90,7 +90,7 @@ internal sealed partial class AgentHub
         /// <summary>屬於哪一波換版（系統匣彙總、CLI 卡的 restartDone）</summary>
         public int Wave;
 
-        /// <summary>開始等待的時間（背景工作最多等 CliRestartRules.BackgroundWaitLimit）</summary>
+        /// <summary>開始等待的時間（app 更新的背景工作最多等 CliRestartRules.BackgroundWaitLimit）</summary>
         public DateTime Since;
 
         /// <summary>更新屏障的排空（npm 換檔前）：到安全點停下、不重開，等 UpdateFinished</summary>
@@ -184,7 +184,7 @@ internal sealed partial class AgentHub
         public bool HadBackground;
 
         /// <summary>
-        /// CLI 換版停下了只在等背景工作的對話（閒置、背景工作還在跑；等滿上限或使用者按了立即套用）：重開或更新結束後隱藏送出確認訊息，
+        /// CLI 換版停下了只在等背景工作的對話（閒置、背景工作還在跑；使用者按了立即套用或現在中斷）：重開或更新結束後隱藏送出確認訊息，
         /// 請代理確認背景工作做到哪裡、需要的話重新執行（app 更新另由 running.json 接續，AgentHub.InterruptedTurns.cs）
         /// </summary>
         public bool BackgroundCheck;
@@ -240,6 +240,7 @@ internal sealed partial class AgentHub
             Provider = provider;
             Urgency = urgency;
             StartedAt = startedAt;
+            DrainStartedAt = startedAt;
             Wave = wave;
             Done = done;
         }
@@ -260,6 +261,18 @@ internal sealed partial class AgentHub
 
         /// <summary>排空超過 DrainGrace：CLI 卡問使用者要等還是現在中斷</summary>
         public bool Overdue;
+
+        /// <summary>
+        /// 還沒開始排空：這種 CLI 有背景工作在跑，先等它們結束（最多 CliRestartRules.BackgroundWaitLimit，等不到就放棄這次更新）。
+        /// 這段期間什麼都不停、送出照常（IsCliUpdateBlocking）；按「現在中斷」才不等。app 更新的屏障不用（有自己的規則）
+        /// </summary>
+        public bool WaitingBackground;
+
+        /// <summary>開始排空的時間（等背景工作的那一段不算；DrainGrace 從這裡起算）</summary>
+        public DateTime DrainStartedAt;
+
+        /// <summary>等背景工作期間看過有背景工作的對話（id）：結束後 CLI 會自己開一輪告訴模型，排空時等它安靜下來再關</summary>
+        public HashSet<string> SawBackground { get; } = new(StringComparer.Ordinal);
 
         /// <summary>還在排空（PrepareForUpdateAsync 還沒回覆）</summary>
         public bool Draining => !Done.Task.IsCompleted;
@@ -545,10 +558,11 @@ internal sealed partial class AgentHub
         if (situation is CliRestartSituation.IdleWithBackground or CliRestartSituation.BackgroundRunning)
         {
             plan.SawBackground = true;
-            // 背景工作不論跑多久都不能一直擋住換版（2026-10-24 使用者要求）：從排定換版起最多等 BackgroundWaitLimit，超過就照立即套用停下，
-            // 重開後請代理確認背景工作（CLI 換版：BackgroundCheck；app 更新：running.json）。維護計時器每 30 秒經 RecheckRestart 走到這裡，
-            // 前景的工具一結束（只剩背景工作）也馬上走到這裡
-            if (!plan.ApplyNow && CliRestartRules.BackgroundWaitExpired(plan.Since, RestartClock()))
+            // app 更新：背景工作不論跑多久都不能一直擋住換版（2026-10-24 使用者要求），從排定換版起最多等 BackgroundWaitLimit，超過就照立即套用停下，
+            // 新版照 running.json 請代理確認背景工作。維護計時器每 30 秒經 RecheckRestart 走到這裡，前景的工具一結束（只剩背景工作）也馬上走到這裡。
+            // CLI 換版不停背景工作（2026-12-23 使用者回報工作被中斷）：一般換版的舊程序本來就能繼續跑，用舊版做完才換；
+            // 要換檔的更新（屏障）等不到就放棄這次更新（TickRestarts）
+            if (plan.AppUpdate && !plan.ApplyNow && CliRestartRules.BackgroundWaitExpired(plan.Since, RestartClock()))
             {
                 Log.Info($"對話 {c.Meta.Id} 等背景工作已滿 {CliRestartRules.BackgroundWaitLimit.TotalMinutes:0} 分鐘，照立即套用停下");
                 JournalRestartExpired(c, plan);
@@ -911,7 +925,7 @@ internal sealed partial class AgentHub
     {
         foreach (var tool in ExecutingTools(c))
         {
-            if (CliRestartRules.FindRisk(tool.ToolName, tool.ToolKind, tool.Title, tool.Detail, settings.CliRestartRiskExtra, settings.CliRestartRiskDisabled) is { } risk)
+            if (CliRestartRules.FindRisk(tool.ToolName, tool.ToolKind, tool.Title, tool.Detail, settings.CliRestartRiskExtra, settings.CliRestartRiskDisabled, tool.Output) is { } risk)
                 return risk;
         }
         return null;
@@ -1379,8 +1393,8 @@ internal sealed partial class AgentHub
 
         if (barriers.TryGetValue(provider, out var barrier))
         {
-            // 屏障期間不該有新程序（送出都排進佇列）；萬一有，也要排空
-            if (barrier.Draining && r.Plan is not { InFlight: true })
+            // 排空期間不該有新程序（送出都排進佇列）；萬一有，也要排空。還在等背景工作的屏障照常送出，開始排空時才一起算
+            if (barrier.Draining && !barrier.WaitingBackground && r.Plan is not { InFlight: true })
             {
                 var plan = r.Plan ??= new RestartPlan(barrier.Wave, RestartClock());
                 if (!plan.Held)
@@ -1541,11 +1555,16 @@ internal sealed partial class AgentHub
 
     // ───────────────────────────── 送出 ─────────────────────────────
 
-    /// <summary>這種 CLI 正在更新（屏障、安裝正在變動、npm 正在換檔）：不啟動新程序，送出排進佇列</summary>
+    /// <summary>
+    /// 這種 CLI 正在更新（屏障、安裝正在變動、npm 正在換檔）：不啟動新程序，送出排進佇列。屏障還在等背景工作時照常送出——
+    /// 還沒開始換檔（CliManager 在等屏障的回覆，它的 ReplacingFiles 從更新一開始就是 true，這時不能看）
+    /// </summary>
     private bool IsCliUpdateBlocking(AgentProvider provider)
     {
         var state = cli.Get(provider);
-        return barriers.ContainsKey(provider) || state.InstallChanging || state.ReplacingFiles;
+        if (barriers.TryGetValue(provider, out var barrier))
+            return !barrier.WaitingBackground || state.InstallChanging;
+        return state.InstallChanging || state.ReplacingFiles;
     }
 
     /// <summary>送出被延後時告訴使用者誰正在更新：app 更新排空中是 Clode Myriagent，否則是這種 CLI</summary>
@@ -1815,6 +1834,12 @@ internal sealed partial class AgentHub
             if (!barrier.Draining)
                 return;
             barrier.Urgency = CliUpdateUrgency.Immediate;
+            if (barrier.WaitingBackground)
+            {
+                // 使用者決定不等背景工作：現在開始排空，全部照立即套用停下
+                StartDraining(barrier);
+                return;
+            }
             foreach (var conversation in ConversationsOf(p).Where(x => x.Restart.Plan is { Drain: true, Held: false, Drained: false }).OrderByDescending(x => x.Running).ToList())
             {
                 var plan = conversation.Restart.Plan!;
@@ -1906,7 +1931,8 @@ internal sealed partial class AgentHub
     /// <summary>
     /// CLI 更新前的屏障（CliManager 在背景執行緒呼叫）：依緊急程度排空這種 CLI 的對話程序——
     /// Background＝只在全部閒置時關掉（有執行中、等你回應或有背景工作的就什麼都不停，回 Ready=false）；
-    /// Normal＝閒置的立刻關，執行中的到安全點停下（等待 CLI 更新），等你回應的等回應後的安全點，超過 DrainGrace 在 CLI 卡問使用者；
+    /// Normal＝有背景工作在跑就先等它們結束（什麼都不停、送出照常；等不到就放棄這次更新），之後閒置的立刻關，執行中的到安全點停下（等待 CLI 更新），
+    /// 等你回應的等回應後的安全點，超過 DrainGrace 在 CLI 卡問使用者；
     /// Immediate＝不等安全點。全部停下才回 Ready=true。從呼叫起到 UpdateFinished，送出排進佇列
     /// </summary>
     Task<CliUpdatePreparation> ICliUpdateParticipant.PrepareForUpdateAsync(AgentProvider provider, CliUpdateUrgency urgency, CancellationToken cancellationToken)
@@ -2002,24 +2028,89 @@ internal sealed partial class AgentHub
             }
         }
 
-        foreach (var c in mine)
+        // 背景工作要關掉程序才停得下來，結果就沒了（2026-12-23 使用者：更新 CLI 不要中斷執行中的工作）：先等它們結束，這段期間不停任何對話
+        if (!appUpdate && urgency == CliUpdateUrgency.Normal && BackgroundHolders(barrier) is > 0 and var holders)
         {
-            var plan = c.Restart.Plan ??= new RestartPlan(wave.Id, now);
-            plan.Wave = wave.Id;
+            barrier.WaitingBackground = true;
+            Log.Info($"{provider} CLI 更新：{holders} 個對話有背景工作在跑，先等它們結束（最多 {CliRestartRules.BackgroundWaitLimit.TotalMinutes:0} 分鐘，等不到就不更新）");
+            JournalApp("barrier.background", new JObject { ["provider"] = provider.ToString(), ["phase"] = "waiting", ["conversations"] = holders });
+            return;
+        }
+        StartDraining(barrier);
+    }
+
+    /// <summary>
+    /// 還有背景工作在跑、擋著更新屏障的對話數（目前的程序與換帳戶時留守的程序都算；AgentHub.Carried.cs）。
+    /// 看過的對話記在屏障上，排空時等它們安靜下來再關
+    /// </summary>
+    private int BackgroundHolders(UpdateBarrier barrier)
+    {
+        var count = 0;
+        foreach (var c in conversations.Values)
+        {
+            bool live = c.Meta.Provider == barrier.Provider && !c.IsDraft && c.Session is { HasLiveBackgroundWork: true } && LiveProcess(c);
+            if (live)
+                barrier.SawBackground.Add(c.Meta.Id);
+            if (live || c.Carried.Any(k => !k.Retired && k.Provider == barrier.Provider))
+                count++;
+        }
+        return count;
+    }
+
+    /// <summary>開始排空：這種 CLI 的對話都排定停下（執行中的先），依政策表處理</summary>
+    private void StartDraining(UpdateBarrier barrier)
+    {
+        var provider = barrier.Provider;
+        var now = RestartClock();
+        barrier.WaitingBackground = false;
+        barrier.DrainStartedAt = now;
+        foreach (var c in ConversationsOf(provider).Where(c => c.Session != null).OrderByDescending(c => c.Running).ToList())
+        {
+            var plan = c.Restart.Plan ??= new RestartPlan(barrier.Wave, now);
+            plan.Wave = barrier.Wave;
             plan.Drain = true;
             plan.Drained = false;
             plan.Deferred = false;
             plan.FinishedUpdate = null;   // 上一次屏障的結果作廢：停下的等這一次的 UpdateFinished
             plan.Since = now;
-            plan.ApplyNow |= urgency == CliUpdateUrgency.Immediate;
+            plan.ApplyNow |= barrier.Urgency == CliUpdateUrgency.Immediate;
+            plan.SawBackground |= barrier.SawBackground.Contains(c.Meta.Id);
             plan.FromVersion ??= CurrentVersionOf(c);
-            plan.AppUpdate = appUpdate;
-            plan.AppVersion = appUpdate ? AppVersionInfo.VersionText : null;
+            plan.AppUpdate = barrier.AppUpdate;
+            plan.AppVersion = barrier.AppUpdate ? AppVersionInfo.VersionText : null;
             plan.RemoteControl = false;   // 這一次排空關掉或停下時才記
             EvaluateRestart(c);
         }
+        MarkCliDirty();
         CheckBarrier(provider);
     }
+
+    /// <summary>
+    /// 等不到背景工作結束：放棄這次 CLI 更新，什麼背景工作都不停。還在執行的照常跑，已停下的由 UpdateFinished 以目前的版本接續（同「取消更新」）；
+    /// 原因顯示在 CLI 卡，之後都閒下來時自動更新會再試
+    /// </summary>
+    private void GiveUpForBackground(UpdateBarrier barrier)
+    {
+        var provider = barrier.Provider;
+        var holders = BackgroundHolders(barrier);
+        var (held, busy) = CountBarrier(provider);
+        Log.Info($"{provider} CLI 更新：{holders} 個對話的背景工作還在跑，放棄這次更新（不停背景工作）");
+        JournalApp("barrier.background", new JObject
+        {
+            ["provider"] = provider.ToString(),
+            ["phase"] = "giveUp",
+            ["conversations"] = holders,
+            ["held"] = held,
+            ["sec"] = BackgroundJournalRules.Seconds(RestartClock() - barrier.StartedAt),
+        });
+        barrier.Done.TrySetResult(new CliUpdatePreparation(Ready: false, barrier.ClosedIdle, held, busy, CliRestartRules.BackgroundHoldsUpdate(provider, holders)));
+        StopDraining(barrier);
+    }
+
+    /// <summary>排空中而且只能等背景工作的（排空途中才開始的背景工作、換帳戶留守的程序）：不能替使用者停掉，停著的其他對話也不能一直等</summary>
+    private bool DrainHeldByBackground(UpdateBarrier barrier)
+        => CarriedHoldingBarrier(barrier) > 0
+           || ConversationsOf(barrier.Provider).Any(c => c.Restart.Plan is { Drain: true, Drained: false, Held: false, InFlight: false, ApplyNow: false, Waiting: CliRestartState.WaitingBackground });
 
     /// <summary>屏障裡已停下的對話數、還留著程序的對話數</summary>
     private (int Held, int Busy) CountBarrier(AgentProvider provider)
@@ -2033,7 +2124,7 @@ internal sealed partial class AgentHub
             else if (plan is { InFlight: true } || (plan is not { Drained: true } and not { DetachAtHandoff: true } && LiveProcess(c)))
                 busy++;   // 記成交棒時放開的（DetachAtHandoff）不算：它照常執行，最後一步才放開
         }
-        // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：CLI 更新最多等它們 BackgroundWaitLimit（同一般對話的背景工作）
+        // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：同一般對話的背景工作，等不到就放棄這次更新
         if (barriers.TryGetValue(provider, out var barrier))
             busy += CarriedHoldingBarrier(barrier);
         return (held, busy);
@@ -2044,12 +2135,19 @@ internal sealed partial class AgentHub
     {
         if (!barriers.TryGetValue(provider, out var barrier) || !barrier.Draining)
             return;
+        if (barrier.WaitingBackground)
+        {
+            // 背景工作都結束了才開始排空（背景工作的事件、維護計時器都會走到這裡）
+            if (BackgroundHolders(barrier) == 0)
+                StartDraining(barrier);
+            return;
+        }
         if (barrier.AppUpdate)
             AppDrainProgress?.Invoke();
         var (held, busy) = CountBarrier(provider);
         if (busy > 0)
             return;
-        // CLI 要換檔了：還留著的舊程序（等滿上限、立即套用）收掉，背景工作跟著停、告訴代理。app 更新的不在這裡關（app 結束時才關）
+        // CLI 要換檔了：還留著的舊程序（使用者按了現在中斷）收掉，背景工作跟著停、告訴代理。app 更新的不在這裡關（app 結束時才關）
         if (!barrier.AppUpdate)
             RetireCarriedForCliUpdate(provider);
         barrier.Done.TrySetResult(new CliUpdatePreparation(Ready: true, barrier.ClosedIdle, held, Busy: 0));
@@ -2229,12 +2327,15 @@ internal sealed partial class AgentHub
         MarkCliDirty();
     }
 
-    /// <summary>這一波的對話都處理完：送一則系統匣彙總（不逐一跳；通知關掉、沒有處理任何對話、屏障沒換版時不送）</summary>
+    /// <summary>
+    /// 這一波的對話都處理完：送一則系統匣彙總（不逐一跳；通知關掉、沒有處理任何對話、屏障沒換版時不送）。
+    /// 照舊用原本的版本做完才換的對話不等（可能要好幾個小時）
+    /// </summary>
     private void CheckWave(AgentProvider provider)
     {
         if (!waves.TryGetValue(provider, out var wave) || wave.Summarized || barriers.ContainsKey(provider))
             return;
-        if (conversations.Values.Any(c => c.Restart.Plan is { } plan && plan.Wave == wave.Id))
+        if (conversations.Values.Any(c => c.Restart.Plan is { } plan && plan.Wave == wave.Id && !FinishesOnOldVersion(plan)))
             return;
         wave.Summarized = true;
         if (wave.Total == 0 || wave.Silent || !settings.Notifications)
@@ -2245,7 +2346,10 @@ internal sealed partial class AgentHub
 
     // ───────────────────────────── 維護 ─────────────────────────────
 
-    /// <summary>維護計時器（每 30 秒）：漏掉的事件補檢查（含背景工作等滿上限，EvaluateRestart）、還沒送出的背景工作確認、排空寬限</summary>
+    /// <summary>
+    /// 維護計時器（每 30 秒）：漏掉的事件補檢查（含 app 更新的背景工作等滿上限，EvaluateRestart）、還沒送出的背景工作確認、
+    /// CLI 更新的排空寬限與等不到背景工作就放棄
+    /// </summary>
     private void TickRestarts()
     {
         foreach (var c in conversations.Values.Where(c => c.PendingAccountSwitch is { AtTurnEnd: true }).ToList())
@@ -2264,7 +2368,22 @@ internal sealed partial class AgentHub
                 ApplyNowForAppOverdue(barrier, now);
                 continue;
             }
-            if (barrier.Draining && !barrier.Overdue && now - barrier.StartedAt >= CliRestartRules.DrainGrace)
+            if (!barrier.Draining)
+                continue;
+            if (barrier.WaitingBackground)
+            {
+                CheckBarrier(barrier.Provider);
+                if (barrier.WaitingBackground && CliRestartRules.BackgroundWaitExpired(barrier.StartedAt, now))
+                    GiveUpForBackground(barrier);
+                continue;
+            }
+            if (now - barrier.DrainStartedAt < CliRestartRules.DrainGrace)
+                continue;
+            if (barrier.Urgency != CliUpdateUrgency.Immediate && DrainHeldByBackground(barrier))
+            {
+                GiveUpForBackground(barrier);
+            }
+            else if (!barrier.Overdue)
             {
                 barrier.Overdue = true;
                 Log.Info($"{barrier.Provider} CLI 更新排空超過 {CliRestartRules.DrainGrace.TotalMinutes:0} 分鐘");
@@ -2320,6 +2439,9 @@ internal sealed partial class AgentHub
         return plan.Waiting;
     }
 
+    /// <summary>一般換版在等這個對話把手上的事做完（CliRestartRules.FinishesOnOldVersion）：照常用原本的版本跑，不算換版中</summary>
+    private static bool FinishesOnOldVersion(RestartPlan plan) => CliRestartRules.FinishesOnOldVersion(PlanState(plan), plan.Drain);
+
     /// <summary>屏障停下（或排隊等停下）的對話在等什麼：app 更新是 appUpdate，CLI 更新是 waitingUpdate</summary>
     private static CliRestartState StoppedState(RestartPlan plan) => plan.AppUpdate ? CliRestartState.AppUpdate : CliRestartState.WaitingUpdate;
 
@@ -2340,7 +2462,7 @@ internal sealed partial class AgentHub
             // app 更新由橫幅控制（立即重啟、取消這次），標頭不給逐一立即套用
             bool canApplyNow = !plan.AppUpdate && !plan.InFlight && !plan.Held
                 && (plan.Drain ? state is not CliRestartState.WaitingUpdate and not CliRestartState.Restarting : CliRestartRules.CanApplyNow(state));
-            return new HeaderRestartInfo(state, from, to, detail, canApplyNow, CanContinue: false, CliRestartRules.ShowsWaitTime(state) ? plan.Since : null);
+            return new HeaderRestartInfo(state, from, to, detail, canApplyNow, CanContinue: false, CliRestartRules.ShowsWaitTime(state, plan.Drain) ? plan.Since : null);
         }
         if (r.Result is { } result)
             return new HeaderRestartInfo(result.State, result.From, result.To, result.Detail, CanApplyNow: false, CanContinue: result.CanContinue && !c.Running);
@@ -2399,11 +2521,15 @@ internal sealed partial class AgentHub
         var mine = ConversationsOf(provider).ToList();
         view["runningOnOldVersion"] = mine.Count(IsOnOldVersion);
         var waiting = new JArray();
+        // 照舊用原本的版本做完才換的列在清單、不算「換版中」（restartPending）
+        int pending = 0;
         foreach (var c in mine)
         {
             // app 更新的排空不列在 CLI 卡（由 app 的更新橫幅顯示）
             if (c.Restart.Plan is not { AppUpdate: false } plan || PlanState(plan) is not { } planState || !CliRestartRules.IsPending(planState))
                 continue;
+            if (!CliRestartRules.FinishesOnOldVersion(planState, plan.Drain))
+                pending++;
             waiting.Add(new JObject
             {
                 ["conversationId"] = c.Meta.Id,
@@ -2411,7 +2537,7 @@ internal sealed partial class AgentHub
                 ["detail"] = planState is CliRestartState.WaitingTool or CliRestartState.WaitingUser ? plan.WaitingSubject : null,
             });
         }
-        view["restartPending"] = waiting.Count;
+        view["restartPending"] = pending;
         view["restartWaiting"] = waiting;
         view["restartDone"] = waves.TryGetValue(provider, out var wave) && !wave.AppUpdate
             ? new JObject
@@ -2450,6 +2576,8 @@ internal sealed partial class AgentHub
             ["phase"] = phase,
             ["held"] = held,
             ["waiting"] = waiting,
+            // 還沒開始排空：先等這幾個對話的背景工作結束（什麼都不停、送出照常）
+            ["background"] = barrier is { WaitingBackground: true, Draining: true } ? BackgroundHolders(barrier) : 0,
             ["overdue"] = barrier is { Overdue: true, Draining: true } && waiting > 0,
             ["startedAt"] = ToUnixMs(state.UpdateStartedAt ?? barrier?.StartedAt),
         };

@@ -1220,7 +1220,7 @@ TokenCount：`{ "input": 1226418, "cached": 1018772, "output": 57913 }`——`in
 
 `background`（桌面，2026-10-23 起）：這個對話存活的背景工作（Claude 以 `run_in_background` 開始的指令、背景子代理，來自 CLI 的 `background_tasks_changed`；Codex 是這一輪正常結束時還在跑的指令，以及這一輪中途已讓出給模型、留在終端機裡繼續跑的指令〔2026-10-24 起〕，docs/protocol-notes.md「Codex 的背景指令」；Antigravity 是 `run_command` 非同步背景任務、`schedule` 計時器／排程與 `invoke_subagent` 子代理，直到 `manage_task`／`manage_subagents` 終止或 `<SYSTEM_MESSAGE>` 回報完成為止；都經會話的 `AgentBackgroundWorkEvent`），沒有是 null。`count` 是存活的工作數；`tasks` 是對到工具卡的那些（`BackgroundWorkRules.View`：開始的順序、同一個說明只列一次、最多 5 個），`tool` 是工具的顯示名稱、`title` 是一行摘要（沒有是 null），對不到工具的只算進 `count`。`startedAt`（2026-10-25 起）是開始的時間（Unix 毫秒，不明是 null）：工作的是它自己的（同一個說明的取最早的），外層的是最早開始、還在跑的那一個（列不下的也算；都對不到工具時是這個會話開始有背景工作的時間）。宿主在會話第一次回報這個工作時記下（`BackgroundWorkRules.Starts`：之後的回報說明相同的依序沿用；會話帶了和工具同順序的卡片 id〔Codex，Grok 每個都有 id 時〕就用工具卡建立的時間——Codex 的指令讓出給模型之後才算背景工作；換了會話從頭算），只在記憶體。代理這一輪結束了（`running` false）而它不是 null 時，對話仍算在進行，只是樣貌和執行中不同（`liverules.backgroundLine`）：狀態列是虛線圈＋「等背景工作回報：npm test」（多個時「等 N 個背景工作回報：… 等」，滑過列出每一個與各自已執行多久），後面是外層 `startedAt` 起算的經過時間（同執行中的計時 m:ss／h:mm:ss，每秒更新；2026-10-25 使用者要求），對話框加 `bg-wait`（輸入框的角框與燈慢慢呼吸，沒有掃描光與音量計），分頁與側欄那一列是虛線圈（執行中是實心轉圈），不播「完成」的餘暉；這時照常可以送出（代理沒有在執行，不排隊）。這一行在桌面這台的對話另有「詳細」（2026-10-25 使用者要求：開對話框說明這個背景工作在做什麼、指令與目前的輸出，裡面也有停止鈕；`taskDetail`，多個時先選一個）與「停止」（`liverules.backgroundStopMenu`）：選單列出有 `stopId` 的每一個（說明、已執行多久）與「全部停止（N 個背景工作）」（只有一個、而且能單獨停止時不列；Antigravity、Grok 只有「停止背景工作」），選了送 `taskStop`。背景工作完成後 Claude 與 Antigravity 的 CLI 自己開一輪（Antigravity 在閒置時收到 CLI 主動喚醒的步驟即發 `AgentIdleTurnStartedEvent` 轉回執行中）；Codex 不會，宿主在閒置時隱藏送出接續訊息（對話加一則 noticeKind `backgroundTask` 的 Notice，執行中跑完的等這一輪正常結束再接續）；接續的那一輪照執行中顯示。Codex 的背景指令卡片在這一輪結束後仍是 Running，跑完才更新。執行中時也照樣帶著（網頁照執行中顯示）。宿主另在系統匣（「等背景工作」計數）、結束 app 的確認（結束會中斷背景工作，下次開啟時請代理確認後接著做）與完成的通知（「代理已回覆，背景工作還在執行」）算它。只放在記憶體；程序結束或關閉時會話回報 0、換了會話就不算（換帳戶時留著跑背景工作的程序除外，見下一段）。副本與瀏覽器版沒有這個鍵（同步不送）。
 
-`background` 裡留守的程序（桌面，2026-12-06 使用者要求：換帳戶、換到別的帳戶的模型時不要被背景工作擋住，背景工作要繼續跑；`Hub/AgentHub.Carried.cs`、規則 `CarriedWorkRules`）：背景工作還在跑時換帳戶，宿主不關原本的程序，留著它把背景工作跑完——對話馬上由新帳戶接手（對話加一則 noticeKind `accountSwitch` 的提示：「已從「A」改用「B」繼續；2 個背景工作留在原本的程序繼續執行（仍用「A」的額度），結束時把結果交給「B」的代理。…」，`CarriedWorkRules.SwitchedNotice`），留守的背景工作照樣算在 `count`、列在 `tasks`（排在目前程序的後面），每一個多 `carried`（原帳戶的名稱，不可信的字串），`carriedCount` 是其中幾個留在別的程序（沒有時不帶）；清單的 `background`、帳戶卡的 `sessions.background`、系統匣、結束 app 的確認都算它們。網頁在滑過的清單、「停止」選單、「詳細」標出「留在「A」的程序」（`liverules.carriedNote`），`taskStop`、`taskDetail` 照樣能用（宿主找到那個程序再問、再停）。每個背景工作結束時宿主記下結果（Claude：`task_notification` 的摘要、子代理的回報、輸出檔的尾端；Codex：指令卡片的狀態、結束碼與輸出的尾端；Grok、Antigravity 只知道結束了），對話閒置時隱藏送出交給新帳戶的代理（noticeKind `backgroundTask` 的 Notice：「背景工作已結束：執行指令：npm test（已完成），代理接著處理。」；執行中到的等這一輪正常結束，使用者先送了訊息就附在那一則後面；和 Codex 背景指令共用自動接續 10 次的上限與「佇列暫停時不接續」）；還沒有結果之前新帳戶的第一則訊息附一段說明（哪些工作還在原本的程序跑、結果之後會送來、不要重做）。留守的程序不再是對話的會話：CLI 自己開的一輪一律停下（不花 token）、它的核准與提問自動拒絕並加一則提示（換走當時是完全自動的自動允許核准）、Remote Control 關掉、用量記在原帳戶；背景工作都結束（或被停止、程序意外結束、帳戶移除、對話刪除、app 結束）就關掉。一個對話最多留 3 個。留不住的時候（這種 CLI 正要換版、已經留了 3 個、臨時對話、原本的程序正在重開）標頭帶 `switchStopsBackground: true`：這時換帳戶照 `setAccount` 一節「不在執行中時」的規則（先問現在換或等背景工作結束）。限制：留守的程序不跨 app 換版（app 自我更新把它當成放不開的背景工作、一直等；強制更新、結束 app 會停掉它，下次啟動照 running.json 請代理確認）；CLI 更新最多等它 30 分鐘、之後結束它並告訴代理哪些背景工作被中斷；還沒交給代理的結果跟著對話的 meta 存，app 停不到 1 小時的重開、換版之後照常交給代理，更久的附在下一則送出的訊息後面（2026-12-23）。
+`background` 裡留守的程序（桌面，2026-12-06 使用者要求：換帳戶、換到別的帳戶的模型時不要被背景工作擋住，背景工作要繼續跑；`Hub/AgentHub.Carried.cs`、規則 `CarriedWorkRules`）：背景工作還在跑時換帳戶，宿主不關原本的程序，留著它把背景工作跑完——對話馬上由新帳戶接手（對話加一則 noticeKind `accountSwitch` 的提示：「已從「A」改用「B」繼續；2 個背景工作留在原本的程序繼續執行（仍用「A」的額度），結束時把結果交給「B」的代理。…」，`CarriedWorkRules.SwitchedNotice`），留守的背景工作照樣算在 `count`、列在 `tasks`（排在目前程序的後面），每一個多 `carried`（原帳戶的名稱，不可信的字串），`carriedCount` 是其中幾個留在別的程序（沒有時不帶）；清單的 `background`、帳戶卡的 `sessions.background`、系統匣、結束 app 的確認都算它們。網頁在滑過的清單、「停止」選單、「詳細」標出「留在「A」的程序」（`liverules.carriedNote`），`taskStop`、`taskDetail` 照樣能用（宿主找到那個程序再問、再停）。每個背景工作結束時宿主記下結果（Claude：`task_notification` 的摘要、子代理的回報、輸出檔的尾端；Codex：指令卡片的狀態、結束碼與輸出的尾端；Grok、Antigravity 只知道結束了），對話閒置時隱藏送出交給新帳戶的代理（noticeKind `backgroundTask` 的 Notice：「背景工作已結束：執行指令：npm test（已完成），代理接著處理。」；執行中到的等這一輪正常結束，使用者先送了訊息就附在那一則後面；和 Codex 背景指令共用自動接續 10 次的上限與「佇列暫停時不接續」）；還沒有結果之前新帳戶的第一則訊息附一段說明（哪些工作還在原本的程序跑、結果之後會送來、不要重做）。留守的程序不再是對話的會話：CLI 自己開的一輪一律停下（不花 token）、它的核准與提問自動拒絕並加一則提示（換走當時是完全自動的自動允許核准）、Remote Control 關掉、用量記在原帳戶；背景工作都結束（或被停止、程序意外結束、帳戶移除、對話刪除、app 結束）就關掉。一個對話最多留 3 個。留不住的時候（這種 CLI 正要換版、已經留了 3 個、臨時對話、原本的程序正在重開）標頭帶 `switchStopsBackground: true`：這時換帳戶照 `setAccount` 一節「不在執行中時」的規則（先問現在換或等背景工作結束）。限制：留守的程序不跨 app 換版（app 自我更新把它當成放不開的背景工作、一直等；強制更新、結束 app 會停掉它，下次啟動照 running.json 請代理確認）；CLI 更新時同一般的背景工作：先等它結束，等不到就放棄這次更新；使用者按了「現在中斷」才結束它並告訴代理哪些背景工作被中斷；還沒交給代理的結果跟著對話的 meta 存，app 停不到 1 小時的重開、換版之後照常交給代理，更久的附在下一則送出的訊息後面（2026-12-23）。
 
 `background.tasks[].health`（桌面，2026-12-19 使用者要求：偶爾有跑了非常久的背景工作，懷疑是壞掉了，要有檢查機制，真的壞掉就去檢查與修正；`Hub/AgentHub.BackgroundHealth.cs`、規則 `BackgroundHealthRules`／`BackgroundWatchRules`、探針 `Background/BackgroundHealthProbe.cs`）：宿主約每分鐘（維護計時器，取樣在背景執行緒）把目前的會話回報的背景**指令**對到作業系統的程序（子代理、Monitor、計時器不是程序，沒有 `health`；換帳戶時留在原本程序的〔`carried`〕、副本、草稿也沒有），看程序還在不在、有沒有在用處理器（`QueryProcessCycleTime` 的增量）、有沒有開出新的程序、有沒有在監聽 TCP 連接埠。`{ "state": "server" | "active" | "quiet" | "gone", "since": 1761300000000, "ports": [18736]?, "pid": 96252? }`：`server`＝這棵程序樹在監聽連接埠（瀏覽器的除錯埠不算），是伺服器、本來就不會自己結束；`active`＝10 分鐘內有動靜（用了處理器或開出新的程序）；`quiet`＝程序還在，但 10 分鐘以上沒有用處理器、也沒有開新的程序（`since` 是最後一次有動靜的時間）；`gone`＝對到過的程序都不在了、CLI 卻還列為執行中（`since` 是第一次看不到的時間）；對不到程序、看不出來的不帶這個鍵。`ports` 最多 4 個、`pid` 是對到的最外層程序。同一個 `key` 有好幾個背景工作時給最需要注意的那一個（gone、quiet、active、server）。對程序的做法與限制：先比命令列（包含整個指令；或指令裡包含那個程式的命令列），比不到才以開始時間對那段時間裡唯一的殼層——只靠時間對到的不夠確定，它結束時不說 `gone`、回到看不出來（Claude 把前景指令移到背景時回報的開始時間比程序晚，對到的可能是接著執行的另一個指令）；同一個對話、歸不到任何一棵樹的新程序（Git Bash 經 `timeout`、`env` 開的程式和殼層的父子關係會斷）也算動靜，所以判斷偏保守：有別的程式在跑時不說沒有動靜、不說不在了。網頁（`liverules.taskHealth`／`backgroundLine` 的 `health`）：每一個都是伺服器時狀態列改寫「背景伺服器執行中：…」（不寫「等…回報」——它們不會回報）；伺服器和別的背景工作混在一起時伺服器不算進等回報的數量，寫成「等 5 個背景工作回報（另有 2 個背景伺服器）：…」，寫出來的名稱與後面的計時只看不是伺服器的（它們當中最早開始的那一個；`background.startedAt` 可能是伺服器的，這時不用）；有 `gone`（紅）、`quiet`（琥珀）時在計時後面多一格「52 分沒有動靜」「程序已經不在了」（多個時「1 個沒有動靜」）；滑過的清單、「停止」與「詳細」的選單每一列標出狀態，「詳細」對話框多一行說明（`taskDetail` 回覆的 `health`）與「請代理檢查」（`taskCheck`）。**自動請代理檢查**（設定 `backgroundWatch`，預設開）：伺服器一律不檢查；`gone` 過 3 分鐘（等晚到的結束通知）請一次；`quiet` 連續 45 分鐘、之後 3 小時、12 小時；已經執行 4 小時、12 小時、36 小時的（有動靜的、看不出狀態的也算：一直輪詢、等一個不會來的東西的迴圈有動靜卻不會結束）。每個背景工作最多 3 次、同一個背景工作與同一個對話兩次之間至少 30 分鐘、每個對話 24 小時最多 6 次，帳戶的額度用完或每週額度剩不到 10% 時不檢查；只在對話閒置、靜止 2 分鐘以上、沒有別的事在等（等你回應、排隊的訊息、換版、換帳戶、等額度重置、過載重試、背景指令的結果還沒交給代理）時送。送的是隱藏的檢查訊息（`BackgroundWatchRules.CheckText`：列出這個對話的背景工作與看得到的證據，標出要確認的；請代理看輸出、記錄檔與程序再決定——正常的不要動、卡住或壞了的停掉修好接著做、不需要的停掉），對話裡加一則 noticeKind `backgroundTask` 的 Notice（「背景工作健檢：`node x.mjs` 已經 52 分鐘沒有動靜，請代理檢查是不是還正常。」）。次數記在 meta 的 `BackgroundWatch`（app 重開照樣算；以標頭的 `key` 記，上次檢查比這個背景工作開始得還早的不算）；app 重開、接回程序之後回報的開始時間會重來，對得到程序時以根程序的建立時間算執行了多久。宿主沒接探針（測試預設）時不取樣、不帶 `health`、不檢查。
 
@@ -1245,7 +1245,7 @@ TokenCount：`{ "input": 1226418, "cached": 1018772, "output": 57913 }`——`in
   "detail": "CLI 已更新到 2.1.297，等目前的指令（npm test）完成後切換",   // 宿主產生的一行說明（純文字，用 textContent）
   "canApplyNow": true,                  // 顯示「立即套用」：送 cliApplyNow {conversationId}（等待類狀態才可能為 true）
   "canContinue": false,                 // 顯示「繼續」：送 cliContinue {conversationId}（notContinued 才可能為 true）
-  "since": 1791580000000 | null         // 開始等待的時間（排定換版的時候，同背景工作 30 分鐘上限的起算點）；還在等的狀態（waitingTool、waitingUser、waitingBackground、waitingTurn）與已停下等更新的（waitingUpdate、appUpdate）才有，其他為 null。網頁在說明後面每秒更新「已等 3:25」（宿主不為了計時重送標頭）；舊宿主沒有這個鍵＝不顯示
+  "since": 1791580000000 | null         // 開始等待的時間（排定換版的時候）；還在等的狀態（waitingTool、waitingUser、waitingBackground、waitingTurn）與已停下等更新的（waitingUpdate、appUpdate）才有，其他為 null。一般換版的 waitingTurn、waitingBackground 是照舊用原本的版本做完才換（`CliRestartRules.FinishesOnOldVersion`，不是在等換版）：為 null，網頁以告知的色調（info）顯示；更新屏障與 app 更新在等它停下的照樣有。網頁在說明後面每秒更新「已等 3:25」（宿主不為了計時重送標頭）；舊宿主沒有這個鍵＝不顯示
 }
 ```
 
@@ -1253,8 +1253,8 @@ TokenCount：`{ "input": 1226418, "cached": 1018772, "output": 57913 }`——`in
 |---|---|---|
 | `waitingTool` | 有工具／指令在執行：等它結束（安全點）再以新版重開並自動接續 | 工具結束後 ≤5 秒 → `restarting` |
 | `waitingUser` | 等你回應（核准、問卷、計畫確認）：回應後到下一個安全點才重開（舊卡在重開後會失效） | 同上 |
-| `waitingBackground` | 有背景工作在跑（重開會中斷它）：等它結束，最多等 30 分鐘（從排定換版起算，`CliRestartRules.BackgroundWaitLimit`；2026-10-24 起，以前是滿 30 分鐘只問「要現在重開嗎？」），超過就照立即套用停下（背景工作跟著停止），以新版開始後馬上隱藏送出確認訊息，請代理確認背景工作做到哪裡、需要的話重新執行（noticeKind `cliUpdate`；被停掉的是高風險操作時不自動送，改成 `notContinued`＋`canContinue`）。`canApplyNow` 一律為 true（不想等就自己按，結果同上） | 同上 |
-| `waitingTurn` | 政策是「等這一輪結束再切換」 | 這一輪結束時關掉舊程序 → null（下一則訊息用新版） |
+| `waitingBackground` | 有背景工作在跑（重開會中斷它）：照舊用原本的版本做完才換，不管多久都不停掉它（2026-12-23 使用者回報「更新 CLI 會中斷執行中的工作」；2026-10-24～12-23 是滿 30 分鐘就停）。`canApplyNow` 一律為 true：使用者按了「立即套用」才停下（背景工作跟著停止），以新版開始後馬上隱藏送出確認訊息，請代理確認背景工作做到哪裡、需要的話重新執行（noticeKind `cliUpdate`；被停掉的是高風險操作時不自動送，改成 `notContinued`＋`canContinue`）。更新屏障、app 更新排空中的同一個狀態是在等它停下：app 更新最多等 30 分鐘（`CliRestartRules.BackgroundWaitLimit`），CLI 更新等不到就放棄這次更新（見 CliView.update） | 背景工作結束 → null（關掉舊程序） |
+| `waitingTurn` | 政策是「做完再切換」（`AfterTurn`，2026-12-23 起的預設）：這一輪照舊用原本的版本做完 | 這一輪結束時關掉舊程序 → null（下一則訊息用新版） |
 | `waitingUpdate` | app 正在更新這種 CLI（npm 屏障）：已停下，等更新完成 | 更新結束 → `restarting`（安裝損壞時 → `failed`） |
 | `restarting` | 正在以新版重新啟動 | → `continued`、`notContinued` 或 `failed` |
 | `continued` | 已用新版自動接續，這一輪還在跑 | 這一輪結束 → null |
@@ -1581,14 +1581,15 @@ SkillHealthView = {
     "phase": "draining" | "waitingProcesses" | "installing" | "verifying",   // 等對話停下｜等其他程序結束與清理殘留｜換檔中｜驗證新版
     "held": 1,                          // 已停下、等更新完成後以新版接續的對話數（取自中樞）
     "waiting": 2,                       // 還在執行、等安全點才停得下來的對話數（取自中樞）
+    "background": 0,                    // 大於 0＝還沒開始停，先等這幾個對話的背景工作結束（只有手動更新；2026-12-23）：什麼都不停、照常送出，都結束了才開始排空；滿 30 分鐘還沒結束就放棄這次更新（原因在 error）。網頁說明並給「現在中斷」（cliApplyNow {provider}：不等背景工作）與「取消更新」。舊宿主沒有這個鍵
     "overdue": false,                   // 排空超過 10 分鐘（DrainGrace）：網頁問「還有 2 個對話在執行工具，要等還是現在中斷？」——「現在中斷」送 cliApplyNow {provider}、「取消更新」送 cliCancelUpdate {provider}、「繼續等」什麼都不送
     "startedAt": 1791580000000
   } | null,
 
   // 〔熱更新〕各對話的換版彙總（取自中樞）
-  "restartPolicy": "SafePoint" | "AfterTurn" | "NextSend",   // 同 Settings.cliRestartPolicy（兩個 CLI 相同）
+  "restartPolicy": "AfterTurn" | "SafePoint" | "NextSend",   // 同 Settings.cliRestartPolicy（兩個 CLI 相同）
   "runningOnOldVersion": 2,             // 程序還活著、但跑的不是目前安裝版本的對話數
-  "restartPending": 3,                  // 已排定以新版重開、還沒完成的對話數（＝restartWaiting 的筆數）
+  "restartPending": 3,                  // 換版中的對話數：restartWaiting 裡已排定以新版重開、還沒完成的。照舊用原本的版本做完才換的（一般換版的 waitingTurn、waitingBackground）列在清單、不算在這裡（2026-12-23；以前＝清單的筆數）：網頁寫「N 個對話照舊用原本的版本做完才換」，不算換版中
   "restartWaiting": [                   // 每個待重開的對話；state 同 HeaderRestart.state（waiting* 與 restarting）
     { "conversationId": "c1", "state": "waitingTool", "detail": "npm test" | null }
   ],
@@ -1772,7 +1773,7 @@ MyriagentHub 主機（伺服器）自己的負載（`deviceStats` 的 `hub`）�
   "scheduleAutoDiagnose": true | null, // 排程頁：列入管理的排程新的一串失敗開始時，自動在它的管理對話請代理診斷（只診斷不修改；ScheduleRunRules 的次數與額度上限）。宿主沒掛排程讀取器時是 null（設定頁不顯示）。桌面專屬（同 voiceNotifications）
   "autoUpdateCli": true,                // 偵測到 CLI 新版且沒有執行中的對話時自動更新
   "autoUpdateApp": true,                // app 自我更新：有新版時在背景下載、使用者閒置時重啟套用（只有從受管理的安裝位置執行時有效；AppUpdateView.managed 為 false 時網頁停用這個開關）
-  "cliRestartPolicy": "SafePoint",      // 〔熱更新〕CLI 更新後：SafePoint＝在安全點立即切換並自動接續（預設）｜AfterTurn＝等這一輪結束再切換｜NextSend＝下次送出時才用新版；以 setting 修改，只接受這三個值
+  "cliRestartPolicy": "AfterTurn",      // 〔熱更新〕CLI 更新後：AfterTurn＝做完再切換（預設，2026-12-23 起；這一輪與背景工作照舊用原本的版本做完）｜SafePoint＝在安全點立即切換並自動接續（以前的預設；存著舊預設的設定檔換成 AfterTurn 一次）｜NextSend＝下次送出時才用新版；以 setting 修改，只接受這三個值
   "enterToSend": true,                  // Enter 送出（false＝Ctrl+Enter 送出）；手機、平板不看它，看這個瀏覽器自己存的（見上）
   "claudeRemoteControl": true,          // Claude 對話的程序啟動時開啟 Remote Control（可從 claude.ai/code、Claude App 接手；開著的程序閒置 2 小時才回收，app 換版時也只重開 2 小時內有動靜的）；以 setting 修改，立即套用到活著的程序
   "claudeFallbackModel": "sonnet" | null,   // Claude 的備援模型（2026-10-25）：主模型過載或不能用時 CLI 自動改用（啟動時帶 `--fallback-model`，和對話的模型相同時不帶）；null＝不用。以 setting 修改，值要是 `conversationDefaults.Claude.models` 的其中一個（空字串＝不用），改了下一則訊息重開程序。設定頁在「模型設定」的 Claude Code 子分頁。桌面專屬
@@ -1857,7 +1858,7 @@ CLI 在執行中被更新（app 觸發、使用者在終端機更新、互動式
 | `Item.noticeKind`、Notice 文字、失效卡片的 `output` | 中樞 | 對話內的提示 |
 | `Settings.cliRestartPolicy` | 設定（只能在這台電腦改） | 設定頁「CLI 更新後」 |
 
-**CLI 卡**（設定頁、儀表板）：例如「Claude Code 2.1.297 已安裝（外部更新）・3 個對話換版中：1 個等工具結束、1 個等你回應、1 個已接續」——前半取 `version`＋`lastChange.origin`，後半依 `restartWaiting[].state` 計數、加上 `restartDone.continued`。`update` 不為 null 時顯示進度（`progress` 文字）；`update.phase` 為 `draining` 時顯示「現在中斷」，`overdue` 時改成問句並加「取消更新」。`installBroken` 不為 null 時以錯誤樣式顯示它與「重新安裝」。
+**CLI 卡**（設定頁、儀表板）：例如「Claude Code 2.1.297 已安裝（外部更新）・3 個對話換版中：1 個等工具結束、1 個等你回應、1 個已接續」——前半取 `version`＋`lastChange.origin`，後半依 `restartWaiting[].state` 計數、加上 `restartDone.continued`。`update` 不為 null 時顯示進度（`progress` 文字）；`update.phase` 為 `draining` 時顯示「現在中斷」，`overdue` 時改成問句並加「取消更新」；`update.background` 大於 0 時寫「等背景工作結束」並加「取消更新」。`installBroken` 不為 null 時以錯誤樣式顯示它與「重新安裝」。
 
 **頂部列的 CLI 徽章**（點了開設定的 CLI 區）：與 CLI 卡的狀態膠囊同一套規則（`Web/hotupdate.js` 的 `cliHotState`／`cliBadgeState`），優先順序是安裝不一致（`installBroken`，錯誤樣式）＞更新中（`update` 或 `busy`）＞安裝變動中（`changing`）＞換版中（`restartPending`）＞有新版；兩種 CLI 同一個狀態時寫「CLI …」，各對話的狀態放在提示文字。
 
@@ -1866,7 +1867,7 @@ CLI 在執行中被更新（app 觸發、使用者在終端機更新、互動式
 **Notice**（`noticeKind: "cliUpdate"`，文字由宿主產生）例：
 - 「已用 Claude Code 2.1.297 自動接續（中斷時正在執行：npm test，已執行 42 秒）」／「已用 Codex 0.162.0 自動接續（重啟時沒有工具在執行）」
 - 「CLI 已更新到 2.1.297；這一輪沒有自動接續，原因：上一個操作〈git push〉結果未知，請確認後按「繼續」或送出新訊息」
-- 「CLI 已更新到 2.1.297；切換時停止了還在跑的背景工作，已請代理確認背景工作做到哪裡、需要的話重新執行」（等背景工作滿 30 分鐘或按了「立即套用」；緊接著的一輪是隱藏送出的確認訊息）／被停掉的是高風險操作時：「CLI 已更新到 2.1.297；切換時停止了還在跑的背景工作，沒有自動請代理確認，原因：上一個操作〈git push〉結果未知，請確認後按「繼續」或送出新訊息」
+- 「CLI 已更新到 2.1.297；切換時停止了還在跑的背景工作，已請代理確認背景工作做到哪裡、需要的話重新執行」（按了「立即套用」或「現在中斷」；緊接著的一輪是隱藏送出的確認訊息）／被停掉的是高風險操作時：「CLI 已更新到 2.1.297；切換時停止了還在跑的背景工作，沒有自動請代理確認，原因：上一個操作〈git push〉結果未知，請確認後按「繼續」或送出新訊息」
 - 「以新版 CLI 重新啟動失敗：…；按送出繼續」
 - 接續訊息（自動接續時 Claude 的 `CLAUDE_CODE_RESUME_PROMPT`、Codex 的 `turn/start` 文字，以及按「繼續」時宿主送出的那則）一律不顯示成使用者訊息；按「繼續」時改加一則 Notice：「已請代理從中斷處繼續（CLI 更新後的接續訊息，不是你送的）」
 

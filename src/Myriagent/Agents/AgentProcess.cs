@@ -953,6 +953,16 @@ internal sealed class ProcessTreeSnapshot
         return new ProcessTreeSnapshot(FindDescendants(rootProcessId, rootStart, ReadProcessTable(), TryGetStartTicks));
     }
 
+    /// <summary>幾棵程序樹的根與子孫（程序表只讀一次；根已結束或打不開的略過）</summary>
+    public static IReadOnlyList<int> CaptureIds(IReadOnlyList<int> rootProcessIds)
+    {
+        if (rootProcessIds.Count == 0)
+            return Array.Empty<int>();
+        var table = ReadProcessTable();
+        return rootProcessIds.SelectMany(id => TryGetStartTicks(id) is { } start ? FindDescendants(id, start, table, TryGetStartTicks) : new List<ProcessStamp>())
+            .Select(p => p.Id).Distinct().ToList();
+    }
+
     /// <summary>
     /// 純函式：從程序表（PID、父程序 PID）找出根與它的子孫。startTicks 查不到的（已結束、沒有權限）不算；
     /// 建立時間早於父程序的不算（那是父程序 PID 被重複使用前就存在的別的程序）

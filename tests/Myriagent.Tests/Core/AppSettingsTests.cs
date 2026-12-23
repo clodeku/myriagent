@@ -57,23 +57,39 @@ public sealed class AppSettingsTests : IDisposable
     }
 
     [Fact]
-    public void CLI重開政策_預設安全點_存檔讀回_高風險清單可增減()
+    public void CLI重開政策_預設做完才換_存檔讀回_高風險清單可增減()
     {
         var fresh = AppSettings.Load();
-        fresh.CliRestartPolicy.Should().Be(CliRestartPolicy.SafePoint, "預設在安全點立即切換並自動接續");
+        fresh.CliRestartPolicy.Should().Be(CliRestartPolicy.AfterTurn, "預設不中斷執行中的這一輪與背景工作");
         fresh.CliRestartRiskExtra.Should().BeEmpty();
         fresh.CliRestartRiskDisabled.Should().BeEmpty();
 
-        fresh.CliRestartPolicy = CliRestartPolicy.AfterTurn;
+        fresh.CliRestartPolicy = CliRestartPolicy.NextSend;
         fresh.CliRestartRiskExtra.Add(@"\bfly\s+deploy\b");
         fresh.CliRestartRiskDisabled.Add("kubectl");
         fresh.Save();
 
-        File.ReadAllText(AppPaths.SettingsFile).Should().Contain("\"CliRestartPolicy\": \"AfterTurn\"", "存成名稱，手改設定檔看得懂");
+        File.ReadAllText(AppPaths.SettingsFile).Should().Contain("\"CliRestartPolicy\": \"NextSend\"", "存成名稱，手改設定檔看得懂");
         var loaded = AppSettings.Load();
-        loaded.CliRestartPolicy.Should().Be(CliRestartPolicy.AfterTurn);
+        loaded.CliRestartPolicy.Should().Be(CliRestartPolicy.NextSend);
         loaded.CliRestartRiskExtra.Should().Equal(@"\bfly\s+deploy\b");
         loaded.CliRestartRiskDisabled.Should().Equal("kubectl");
+    }
+
+    [Fact]
+    public void CLI重開政策_改預設之前存的安全點換成新的預設一次_之後再選就照使用者的()
+    {
+        File.WriteAllText(AppPaths.SettingsFile, """{ "CliRestartPolicy": "SafePoint" }""");
+
+        var old = AppSettings.Load();
+        old.CliRestartPolicy.Should().Be(CliRestartPolicy.AfterTurn, "以前每次存檔都把預設的 SafePoint 寫進去，不是使用者選的");
+
+        old.CliRestartPolicy = CliRestartPolicy.SafePoint;
+        old.Save();
+        AppSettings.Load().CliRestartPolicy.Should().Be(CliRestartPolicy.SafePoint, "改預設之後使用者自己選的照舊");
+
+        File.WriteAllText(AppPaths.SettingsFile, """{ "CliRestartPolicy": "NextSend" }""");
+        AppSettings.Load().CliRestartPolicy.Should().Be(CliRestartPolicy.NextSend, "以前選了別的（不是預設）就不動");
     }
 
     [Theory]
@@ -90,7 +106,7 @@ public sealed class AppSettingsTests : IDisposable
         var settings = AppSettings.Load();
 
         settings.StartupWarning.Should().BeNull("打錯一個值不能把整份設定重設");
-        settings.CliRestartPolicy.Should().Be(CliRestartPolicy.SafePoint);
+        settings.CliRestartPolicy.Should().Be(CliRestartPolicy.AfterTurn);
         settings.Theme.Should().Be("light", "其他設定照常讀回");
         settings.FontSize.Should().Be(16, "後面的欄位也照常讀回");
         Directory.GetFiles(temp.Root, "settings.json.corrupt-*").Should().BeEmpty();

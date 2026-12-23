@@ -69,6 +69,9 @@ internal sealed partial class AgentHub
         UpdateTray();
         // running.json 的快照跟著背景工作的清單（等背景工作的對話：背景工作都沒了就刪，AgentHub.InterruptedTurns.cs）
         RefreshRunMarker(c);
+        // CLI 更新在等背景工作結束：都沒了就開始排空（AgentHub.Restart.cs）
+        if (barriers.TryGetValue(c.Meta.Provider, out var barrier) && barrier.WaitingBackground)
+            CheckBarrier(c.Meta.Provider);
     }
 
     /// <summary>

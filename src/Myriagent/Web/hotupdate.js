@@ -25,8 +25,8 @@ const updatedTo = (r) => 'CLI 已更新' + (r && r.to ? '到 ' + r.to : '');
 export const RESTART_STATES = {
   waitingTool: { short: '等工具結束', tone: 'wait', icon: 'clock', text: (r) => updatedTo(r) + '，等目前的工具完成後切換' },
   waitingUser: { short: '等你回應', tone: 'user', icon: 'question', text: (r) => updatedTo(r) + '，等你回應後再切換' },
-  waitingBackground: { short: '等背景工作結束', tone: 'wait', icon: 'clock', text: (r) => updatedTo(r) + '，等背景工作結束後切換' },
-  waitingTurn: { short: '等這一輪結束', tone: 'wait', icon: 'clock', text: (r) => updatedTo(r) + '，這一輪結束後切換' },
+  waitingBackground: { short: '等背景工作結束', tone: 'wait', icon: 'clock', text: (r) => updatedTo(r) + '，背景工作結束後才換' },
+  waitingTurn: { short: '等這一輪結束', tone: 'wait', icon: 'clock', text: (r) => updatedTo(r) + '，這一輪結束後才換' },
   waitingUpdate: { short: '等更新完成', tone: 'wait', icon: 'download', text: () => '已停下，等 CLI 更新完成後以新版接續' },
   restarting: { short: '重新啟動中', tone: 'busy', icon: null, text: () => '正在以新版重新啟動…' },
   continued: { short: '已接續', tone: 'ok', icon: 'check', text: (r) => '已用新版' + (r && r.to ? ' ' + r.to : '') + '自動接續' },
@@ -40,9 +40,22 @@ export const RESTART_STATES = {
 const UNKNOWN_STATE = { short: '處理中', tone: 'wait', icon: 'clock', text: (r) => updatedTo(r) };
 export const restartStateOf = (state) => RESTART_STATES[enumKey(state)] || UNKNOWN_STATE;
 
+/** 一般換版時照舊用原本的版本做完才換的狀態（宿主的 CliRestartRules.FinishesOnOldVersion）：工作沒有停下，不算換版中 */
+const FINISHING = new Set(['waitingTurn', 'waitingBackground']);
+const FINISHING_LOOK = { tone: 'info', icon: 'info' };
+
+/**
+ * 這個對話照舊用原本的版本做完才換（只是告知，不必做什麼）：宿主這時不給開始等待的時間；
+ * 給了的是在等它停下才能更新（更新 CLI、更新 app），或舊宿主
+ */
+export const finishesOnOldVersion = (r) => !!r && FINISHING.has(enumKey(r.state)) && !(typeof r.since === 'number' && r.since > 0);
+
+/** 對話標頭換版列的樣子（色調、圖示）：照舊做完才換的只是告知 */
+export const restartLookOf = (r) => (finishesOnOldVersion(r) ? FINISHING_LOOK : restartStateOf(r && r.state));
+
 /** 換版狀態的圖示：重新啟動中是轉圈，其他是靜態圖示 */
-export function restartIcon(state, cls) {
-  const s = restartStateOf(state);
+export function restartIcon(look, cls) {
+  const s = typeof look === 'string' ? restartStateOf(look) : look;
   return s.icon ? icon(s.icon, cls) : spinner(cls);
 }
 
@@ -70,27 +83,45 @@ const WAITING_ORDER = ['waitingTool', 'waitingUser', 'waitingBackground', 'waiti
 const DONE_PARTS = [['continued', '已接續', 'ok'], ['notContinued', '沒有自動接續', 'warn'], ['failed', '重開失敗', 'err']];
 
 /** 只有程序還在跑舊版（沒有排定重開）時的說明：依政策 */
-const OLD_VERSION_HINT = { NextSend: '下次送出時才換新版', AfterTurn: '這一輪結束後換新版', SafePoint: '到安全點就換新版' };
+const OLD_VERSION_HINT = { NextSend: '下次送出時才換新版', AfterTurn: '做完手上的工作後換新版', SafePoint: '到安全點就換新版' };
+
+/** 照舊用原本的版本做完才換的對話，在彙總裡的說法 */
+const FINISHING_SHORT = { waitingTurn: '這一輪還在執行', waitingBackground: '背景工作還在跑' };
 
 /**
  * CLI 卡的換版彙總（web-protocol 第五節）：「3 個對話換版中：1 個等工具結束、1 個等你回應、1 個已接續」——
  * 依 restartWaiting[].state 計數，加上最近一波 restartDone 的已接續、沒有自動接續、重開失敗。
+ * 照舊用原本的版本做完才換的對話（列在 restartWaiting、宿主不算進 restartPending）不是換版中：只剩它們時是
+ * 「2 個對話照舊用原本的版本做完才換」；還有別的在換版時併在同一行。
  * 沒有排定重開、只有程序還在跑舊版（runningOnOldVersion）時是「2 個對話還在用舊版」加上政策的說明。
- * 回 { title, parts: [{ key, n, text, tone }], waiting, pending, hint }；兩者都沒有回 null
+ * 回 { title, parts: [{ key, n, text, tone }], waiting, pending, finishing, hint }；兩者都沒有回 null
  */
 export function cliRestartSummary(v) {
   if (!v || typeof v !== 'object') return null;
   const waiting = Array.isArray(v.restartWaiting) ? v.restartWaiting.filter((w) => w && typeof w === 'object' && w.conversationId) : [];
-  const pending = Math.max(num(v.restartPending), waiting.length);
+  // 宿主把照舊做完才換的對話列在清單、不算進 restartPending；都算進去的是在等它們停下（更新 CLI）或舊宿主
+  let finishing = waiting.filter((w) => FINISHING.has(enumKey(w.state))).length;
+  if (num(v.restartPending) > waiting.length - finishing) finishing = 0;
+  const pending = Math.max(num(v.restartPending), waiting.length - finishing);
   const old = num(v.runningOnOldVersion);
-  if (!pending && !old) return null;
+  if (!pending && !waiting.length && !old) return null;
   // 只有計數、沒有清單（restartPending 與 restartWaiting 不一致）：照計數顯示，不列對話
-  if (!waiting.length && pending) return { title: pending + ' 個對話換版中', parts: [], waiting, pending, hint: '' };
-  if (!waiting.length) return { title: old + ' 個對話還在用舊版', parts: [], waiting, pending: 0, hint: OLD_VERSION_HINT[policyOf(v.restartPolicy).value] };
+  if (!waiting.length && pending) return { title: pending + ' 個對話換版中', parts: [], waiting, pending, finishing, hint: '' };
+  if (!waiting.length) return { title: old + ' 個對話還在用舊版', parts: [], waiting, pending: 0, finishing, hint: OLD_VERSION_HINT[policyOf(v.restartPolicy).value] };
   const counts = new Map();
   for (const w of waiting) { const k = enumKey(w.state); counts.set(k, (counts.get(k) || 0) + 1); }
   const parts = [];
   const add = (key, n, short, tone) => { if (n > 0) parts.push({ key, n, text: n + ' 個' + short, tone }); };
+  if (finishing) {
+    for (const key of FINISHING) {
+      add(key, counts.get(key) || 0, FINISHING_SHORT[key] + (pending ? '（做完才換）' : ''), FINISHING_LOOK.tone);
+      counts.delete(key);
+    }
+  }
+  if (!pending) {
+    return { title: finishing + ' 個對話照舊用原本的版本做完才換', parts, waiting, pending, finishing, hint: '不會中斷；做完後自動換新版' };
+  }
+  const later = parts.splice(0);
   for (const key of WAITING_ORDER) add(key, counts.get(key) || 0, RESTART_STATES[key].short, RESTART_STATES[key].tone);
   for (const [key, n] of counts) if (!WAITING_ORDER.includes(key)) add(key, n, restartStateOf(key).short, restartStateOf(key).tone);
   const done = v.restartDone && typeof v.restartDone === 'object' ? v.restartDone : null;
@@ -100,7 +131,8 @@ export function cliRestartSummary(v) {
     finished += n;
     add(key, n, short, tone);
   }
-  return { title: (waiting.length + finished) + ' 個對話換版中', parts, waiting, pending, hint: '' };
+  parts.push(...later);
+  return { title: (waiting.length - finishing + finished) + ' 個對話換版中', parts, waiting, pending, finishing, hint: '' };
 }
 
 /**
@@ -128,14 +160,18 @@ export const UPDATE_PHASES = [
 
 /**
  * 更新進度的說明：{ index（0 起，不認得的階段為 -1）, label, detail }。
- * draining 的 detail 是「1 個已停下、2 個還在執行（到安全點就停）」，installing 提醒不要結束 app
+ * draining 的 detail 是「1 個已停下、2 個還在執行（到安全點就停）」；還沒開始停、先等背景工作結束（background＝幾個對話）時說明這段期間什麼都不停；
+ * installing 提醒不要結束 app
  */
 export function updatePhaseInfo(u) {
   const phase = enumKey(u && u.phase);
   const index = UPDATE_PHASES.findIndex((p) => p.key === phase);
-  const label = index >= 0 ? UPDATE_PHASES[index].label : '更新中';
+  const background = phase === 'draining' ? num(u.background) : 0;
+  const label = background ? '等背景工作結束' : index >= 0 ? UPDATE_PHASES[index].label : '更新中';
   let detail = '';
-  if (phase === 'draining') {
+  if (background) {
+    detail = background + ' 個對話的背景工作還在跑，結束後才更新。這段期間不停任何對話、照常送出；等 30 分鐘還沒結束，這次就不更新';
+  } else if (phase === 'draining') {
     const parts = [];
     if (num(u.held)) parts.push(num(u.held) + ' 個已停下');
     if (num(u.waiting)) parts.push(num(u.waiting) + ' 個還在執行（到安全點就停）');
@@ -143,7 +179,7 @@ export function updatePhaseInfo(u) {
   } else if (phase === 'waitingProcesses') detail = '確認舊版的程序都已結束、清理上次留下的檔案';
   else if (phase === 'installing') detail = '正在替換 CLI 的檔案，這段期間請不要結束 app';
   else if (phase === 'verifying') detail = '確認新版的版本資訊一致';
-  return { index, phase, label, detail };
+  return { index, phase, label, detail, background };
 }
 
 /**
@@ -220,12 +256,12 @@ export function overdueQuestion(u) {
 /** 設定「CLI 更新後」（Settings.cliRestartPolicy；只能在這台電腦改） */
 export const RESTART_POLICIES = [
   {
-    value: 'SafePoint', label: '在安全點立即切換並自動接續', short: '在安全點立即切換', tag: '預設',
-    desc: '沒有工具在執行、也沒有等你回應時，立刻以新版重開並自動接著做；工具執行中就等它結束，不會打斷。',
+    value: 'AfterTurn', label: '做完再切換', short: '做完再切換', tag: '預設',
+    desc: '執行中的這一輪與背景工作照舊用原本的版本做完，結束後才換，不會中斷；閒置的對話馬上換新版。',
   },
   {
-    value: 'AfterTurn', label: '等這一輪結束再切換', short: '等這一輪結束再切換',
-    desc: '執行中的這一輪照舊用原本的版本做完，結束後才換；閒置的對話馬上換新版。',
+    value: 'SafePoint', label: '在安全點立即切換並自動接續', short: '在安全點立即切換',
+    desc: '沒有工具在執行、也沒有等你回應時，就停下這一輪、以新版重開並自動接著做；工具執行中、背景工作還在跑的等它們結束。',
   },
   {
     value: 'NextSend', label: '下次送出時才用新版', short: '下次送出時才用新版',
@@ -248,7 +284,7 @@ export async function confirmApplyNowProvider(provider, v, interrupt) {
     }
     : {
       title: '立即套用 ' + name + (to ? ' ' + to : '') + '？',
-      message: '還在等安全點的對話會立刻以新版重開：執行中的工具與背景工作會被中斷（結果未知，代理接續時會先確認是否已生效），等你回應的卡片會失效、代理接續後會重新提出。',
+      message: '還在用舊版的對話會立刻以新版重開：執行中的工具與背景工作會被中斷（結果未知，代理接續時會先確認是否已生效），等你回應的卡片會失效、代理接續後會重新提出。',
       confirmLabel: '立即套用',
     });
   return r.ok;

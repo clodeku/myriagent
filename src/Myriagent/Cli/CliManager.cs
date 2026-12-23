@@ -104,6 +104,9 @@ internal sealed record CliManagerOptions
     /// <summary>這台電腦所有程序的 PID（殘留刪不掉時找出不在工作物件裡、正在使用 npm 安裝的程序）</summary>
     public Func<IReadOnlyList<int>> AllProcessIds { get; init; } = ListAllProcessIds;
 
+    /// <summary>這些程序與它們的子孫（CLI 自己開的輔助程序不在 app 的工作物件裡，例如 codex-code-mode-host.exe）</summary>
+    public Func<IReadOnlyList<int>, IReadOnlyList<int>> ProcessTrees { get; init; } = ProcessTreeSnapshot.CaptureIds;
+
     /// <summary>啟動時在背景向 npm registry 查最新版（測試關掉：不連網）</summary>
     public bool FetchLatestOnStart { get; init; } = true;
 
@@ -1099,6 +1102,9 @@ internal sealed class CliManager : IDisposable
         /// <summary>claude update 遇到版本鎖被占住：30 分鐘後再試</summary>
         public bool RetryLater { get; set; }
 
+        /// <summary>app 的 CLI 程序自己開的輔助程序（PID；RememberHelpers）：不在工作物件裡，也算 app 自己的</summary>
+        public HashSet<int> Helpers { get; } = new();
+
         public void Defer()
         {
             Outcome = CliUpdateOutcome.Cancelled;
@@ -1236,7 +1242,7 @@ internal sealed class CliManager : IDisposable
         // 刪殘留會刪掉對方 npm 回滾要用的退役資料夾，兩個 npm 同時改同一個套件，失敗的那個回滾後 CLI 可能從電腦上消失
         if (AbortIfInstallBusy(run, installation, "排空前"))
             return;
-        if (run.Automatic && FindForeignProcesses(roots) is { Count: > 0 } early)
+        if (run.Automatic && FindForeignProcesses(run, roots) is { Count: > 0 } early)
         {
             // 自動更新不打擾：終端機或 VS Code 開著的這種 CLI 會讓 npm 留下刪不掉的殘留。不必等排空（Background 會先關掉所有閒置的對話程序）就知道
             Log.Info($"{name} 還有 app 以外的程序在使用（PID {string.Join("、", early.Select(p => p.ProcessId))}），自動更新延後（沒有關掉任何對話）");
@@ -1250,7 +1256,7 @@ internal sealed class CliManager : IDisposable
         if (AbortIfInstallBusy(run, installation, "換檔前"))
             return;
         var stuck = CleanNpmResidue(provider, prefix);
-        var foreign = stuck.Count > 0 || run.Automatic ? FindForeignProcesses(roots) : Array.Empty<CliProcessUse>();
+        var foreign = stuck.Count > 0 || run.Automatic ? FindForeignProcesses(run, roots) : Array.Empty<CliProcessUse>();
         if (stuck.Count > 0)
         {
             var message = CliUpdateRules.DescribeForeignProcesses(provider, foreign, stuck);
@@ -1326,6 +1332,7 @@ internal sealed class CliManager : IDisposable
         var provider = run.Provider;
         var name = CliInstallStabilityRules.DisplayName(provider);
         SetPhase(provider, CliUpdatePhase.Draining, "等對話停下…");
+        RememberHelpers(run, roots);   // 關掉對話之後就看不出是誰開的了
         if (UpdateParticipant is { } barrier)
         {
             lock (gate)
@@ -1357,7 +1364,7 @@ internal sealed class CliManager : IDisposable
         }
 
         SetPhase(provider, CliUpdatePhase.WaitingForProcesses, "等其他程序結束…");
-        var remaining = await WaitForAppProcessesAsync(roots, options.AppProcessExitWait);
+        var remaining = await WaitForAppProcessesAsync(run, roots, options.AppProcessExitWait);
         // app 正在結束（BeginShutdown）：還沒換檔就不換（結束確認框說的「結束會取消這次更新」）
         lifetime.Token.ThrowIfCancellationRequested();
         if (remaining.Count > 0)
@@ -1489,7 +1496,7 @@ internal sealed class CliManager : IDisposable
     /// <summary>app 以外還有程序在執行這些資料夾裡的執行檔（WinGet 換不了執行中的檔案）：手動的說明並中止，自動的安靜地延後；回 true＝已中止</summary>
     private bool StopIfForeignProcesses(UpdateRun run, IReadOnlyList<string> roots, string stage)
     {
-        var foreign = FindForeignProcesses(roots);
+        var foreign = FindForeignProcesses(run, roots);
         if (foreign.Count == 0)
             return false;
         var message = CliWingetRules.DescribeForeignProcesses(run.Provider, foreign);
@@ -1802,26 +1809,43 @@ internal sealed class CliManager : IDisposable
         return roots;
     }
 
-    /// <summary>等 app 自己（工作物件裡，含 node 開的 codex.exe）執行檔在這些資料夾底下的程序都結束，最多 wait；回傳還沒結束的 PID</summary>
-    private async Task<IReadOnlyList<int>> WaitForAppProcessesAsync(IReadOnlyList<string> roots, TimeSpan wait)
+    /// <summary>
+    /// 記下 app 的 CLI 程序（工作物件裡、執行檔在這些資料夾底下的）自己開的輔助程序：Codex 的 app-server 會開 codex-code-mode-host.exe，
+    /// 它不在 app 的工作物件裡，以前被當成「app 以外的程序」，有 Codex 對話開著時自動更新就一直延後（2026-12-23 實機）。
+    /// 只認這種 CLI 開的：對話裡的代理在終端機另外跑的 CLI 照舊算別人的
+    /// </summary>
+    private void RememberHelpers(UpdateRun run, IReadOnlyList<string> roots)
+    {
+        var app = options.AppProcessIds().Where(pid => CliUpdateRules.IsUnderAny(options.ProcessImagePath(pid), roots)).ToList();
+        foreach (var pid in options.ProcessTrees(app).Except(app).Where(pid => CliUpdateRules.IsUnderAny(options.ProcessImagePath(pid), roots)))
+            run.Helpers.Add(pid);
+    }
+
+    /// <summary>等 app 自己（工作物件裡，含 node 開的 codex.exe；與它們開的輔助程序）執行檔在這些資料夾底下的程序都結束，最多 wait；回傳還沒結束的 PID</summary>
+    private async Task<IReadOnlyList<int>> WaitForAppProcessesAsync(UpdateRun run, IReadOnlyList<string> roots, TimeSpan wait)
     {
         var waited = Stopwatch.StartNew();
         while (true)
         {
             lifetime.Token.ThrowIfCancellationRequested();
-            var remaining = options.AppProcessIds().Where(pid => CliUpdateRules.IsUnderAny(options.ProcessImagePath(pid), roots)).ToList();
+            var remaining = options.AppProcessIds().Union(run.Helpers).Where(pid => CliUpdateRules.IsUnderAny(options.ProcessImagePath(pid), roots)).ToList();
             if (remaining.Count == 0 || waited.Elapsed >= wait)
                 return remaining;
             await Task.Delay(TimeSpan.FromMilliseconds(250), lifetime.Token);
         }
     }
 
-    /// <summary>不在 app 工作物件裡、執行檔在這些資料夾底下的程序（QueryFullProcessImageName：上層資料夾被 npm 退役改名時仍是原路徑）</summary>
-    private IReadOnlyList<CliProcessUse> FindForeignProcesses(IReadOnlyList<string> roots)
+    /// <summary>
+    /// 不在 app 工作物件裡（也不是 app 的 CLI 開的輔助程序）、執行檔在這些資料夾底下的程序（QueryFullProcessImageName：上層資料夾被 npm 退役改名時仍是原路徑）
+    /// </summary>
+    private IReadOnlyList<CliProcessUse> FindForeignProcesses(UpdateRun run, IReadOnlyList<string> roots)
     {
         var app = options.AppProcessIds().ToHashSet();
         var processes = options.AllProcessIds().Where(pid => pid != Environment.ProcessId).Select(pid => (pid, options.ProcessImagePath(pid), app.Contains(pid)));
-        return CliUpdateRules.FindProcessesUnder(processes, roots).Where(p => !p.InAppJob).ToList();
+        var foreign = CliUpdateRules.FindProcessesUnder(processes, roots).Where(p => !p.InAppJob).ToList();
+        if (foreign.Any(p => !run.Helpers.Contains(p.ProcessId)))
+            RememberHelpers(run, roots);
+        return foreign.Where(p => !run.Helpers.Contains(p.ProcessId)).ToList();
     }
 
     /// <summary>刪掉 npm 退役留下的殘留（.codex-*、.claude-code-*）；回傳刪不掉的（有程序還在執行裡面的舊版）</summary>

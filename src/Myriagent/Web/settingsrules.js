@@ -28,7 +28,7 @@ export const SETTING_KEYWORDS = Object.freeze({
   shareCrossCliCustomizations: 'skills 技能 claude.md agents.md gemini.md 指示 共用 同步',
   shareAgentMemory: '記憶 memory memory.md 記得 共用 模型 codex grok antigravity gemini',
   claudeIdleTokenRefresh: '權杖 token 登入 過期 用量',
-  cliRestartPolicy: '更新 重開 換版 安全點',
+  cliRestartPolicy: '更新 重開 換版 安全點 中斷 背景工作',
   autoUpdateApp: '更新 升級 版本 update',
   defaultModel: '模型 model 預設',
   defaultPermission: '權限 核准 完全自動 每步詢問 permission',

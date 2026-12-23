@@ -76,7 +76,7 @@
 | `carry.result` | 留守的一個背景工作有結果了（之後交給代理） | `from`、`label`、`outcome`（`Completed`／`Failed`／`Stopped`／`Lost`）、`why`（被中斷的原因）、`quiet`（使用者自己停的：不交給代理）、`summaryChars`、`outputChars`、`sec`（留守了多久） |
 | `carry.interrupt` | 留守的程序自己開了一輪（CLI 在背景工作完成後叫回代理），馬上停下 | `from`、`n`（清單沒變、連續第幾次；超過 8 次就結束那個程序）、`count` |
 | `carry.request` | 留守的程序要核准、提問或確認計畫：自動回覆 | `from`、`kind`（`approval`／`question`／`plan`）、`allowed`（換走當時是完全自動的核准才允許）、`what` |
-| `carry.end` | 留守的程序關掉了 | `from`、`how`：`done`（背景工作都結束了）／`processExit`、`processGone`（程序意外結束）／`interruptLimit`／`accountRemoved`／`cliUpdate`（這種 CLI 要更新，等了 30 分鐘或立即套用）／`delete`／`appExit`；`left`、`tools`（關掉時還在跑的）、`interrupts`、`sec` |
+| `carry.end` | 留守的程序關掉了 | `from`、`how`：`done`（背景工作都結束了）／`processExit`、`processGone`（程序意外結束）／`interruptLimit`／`accountRemoved`／`cliUpdate`（這種 CLI 要更新，使用者按了現在中斷）／`delete`／`appExit`；`left`、`tools`（關掉時還在跑的）、`interrupts`、`sec` |
 | `carry.continue` | 留守的背景工作有結果，中樞隱藏送出交給代理 | `continues`（第幾次，和 `bg.continue` 共用上限）、`results`、`stillRunning` |
 | `carry.notContinued` | 有結果但不自動交給代理（附在使用者的下一則訊息） | `why`：`queuePaused` 或 `limit`；`results`（幾個） |
 
@@ -135,7 +135,8 @@
 | `update.drain` | 開始 app 更新的排空 | `conversations`：每個有程序的對話在做什麼（`running`、`waitingUser`、`remoteControl`、`bg`、`programs`） |
 | `barrier.begin`／`barrier.ready`／`barrier.end` | 每種代理的更新屏障開始、全部停下、結束 | `provider`、`appUpdate`、`closedIdle`、`held`、`outcome`、`sec` |
 | `restart.wait` | 某個對話的換版改了在等什麼 | `state`、`subject`、`waitedSec`、`running`、`bg` |
-| `restart.expired` | 等背景工作滿 30 分鐘，照立即套用停下 | `waitedSec`、`bg`、`programs` |
+| `restart.expired` | app 更新等背景工作滿 30 分鐘，照立即套用停下（CLI 換版 2026-12-23 起不再停背景工作，不會有這一筆） | `waitedSec`、`bg`、`programs` |
+| `barrier.background` | 更新 CLI 之前先等背景工作結束（手動更新；什麼都不停） | `provider`、`phase`：`waiting`（開始等）／`giveUp`（等不到，放棄這次更新；另帶 `held`、`sec`）、`conversations`（幾個對話） |
 | `restart.call` | 停下或重開一個對話的程序 | `stopOnly`、`reason`、`mode`、`autoContinue`、`noContinue`、`interrupted`（被打斷的工具）、`pending`（沒回應的請求）、`hadBackground`、`bg`（被停掉的背景工作）、`subagents`、`risk` |
 | `restart.result` | 停下或重開的結果 | `outcome`、`error` |
 | `restart.keep` | app 更新排空：這個對話記成（或不再記成）「交棒時放開」——放得開的執行中對話、等背景工作的對話不停也不等，排空的最後一步才放開程序 | `keep`、`running`、`situation`、`bgCount`；`keep` 是 false 時 `reason`（會話一直放不開、放開失敗）或 `situation`（情況變了：開始等你回應、這一輪結束而且沒有背景工作），另帶 `why`：為什麼放不開（中樞的 waitingUser、noHost、delegation、stopRequested…，或會話的 notHosted、`control:<請求 id>`〔在途的控制請求〕、`rpc:…`、outputTooLarge〔這一輪的輸出超過主機留存的上限 32 MB〕、noCheckpoint…）；排空中沒記成交棒時放開的對話也記一筆（同一個原因只記一次） |

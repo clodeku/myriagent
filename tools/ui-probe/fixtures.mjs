@@ -521,8 +521,8 @@ export const RESTART_STATES = ['waitingTool', 'waitingUser', 'waitingBackground'
 /** 這些狀態下對話仍在執行中（重開期間 running 維持 true，使用者看到的是同一輪） */
 export const RESTART_RUNNING = new Set(['waitingTool', 'waitingUser', 'waitingBackground', 'waitingTurn', 'waitingUpdate', 'restarting', 'continued', 'nextSend', 'appUpdate']);
 
-/** 標頭帶開始等待時間（since）的狀態：還在等的與停下等更新的 */
-export const RESTART_WAIT_STATES = new Set(['waitingTool', 'waitingUser', 'waitingBackground', 'waitingTurn', 'waitingUpdate', 'appUpdate']);
+/** 一般換版時標頭帶開始等待時間（since）的狀態：還在等的與停下等更新的；照舊用原本的版本做完才換的（waitingBackground、waitingTurn）不計時 */
+export const RESTART_WAIT_STATES = new Set(['waitingTool', 'waitingUser', 'waitingUpdate', 'appUpdate']);
 
 /** 宿主在各狀態會產生的 HeaderRestart（說明文字照協定的例子）；o 覆寫任何欄位 */
 export function restartHeader(state, o = {}) {
@@ -533,8 +533,8 @@ export function restartHeader(state, o = {}) {
   const by = {
     waitingTool: { detail: 'CLI 已更新到 2.1.297，等目前的指令（dotnet test Myriagent.slnx -c Release）完成後切換', canApplyNow: true },
     waitingUser: { detail: 'CLI 已更新到 2.1.297，等你回應核准後再切換（舊的卡片在重開後會失效）', canApplyNow: true },
-    waitingBackground: { detail: 'CLI 已更新到 2.1.297，這個對話有背景工作（npm run dev）在跑，等它結束後切換', canApplyNow: true },
-    waitingTurn: { detail: 'CLI 已更新到 2.1.297，這一輪結束後切換', canApplyNow: true },
+    waitingBackground: { detail: 'CLI 已更新到 2.1.297，背景工作照舊用原本的版本做完，結束後才換', canApplyNow: true },
+    waitingTurn: { detail: 'CLI 已更新到 2.1.297，這一輪照舊用原本的版本做完，結束後才換', canApplyNow: true },
     waitingUpdate: { from: '0.160.1', to: null, detail: '等待 Codex 更新完成…（已停下，更新完成後以新版接續）' },
     restarting: { detail: '正在以新版 2.1.297 重新啟動…' },
     continued: { detail: '已用新版 2.1.297 自動接續（中斷時正在執行：npm test，已執行 42 秒）' },
@@ -547,7 +547,7 @@ export function restartHeader(state, o = {}) {
 }
 
 /** CliView 的〔熱更新〕欄位都沒有值的樣子（＝沒有換版要處理） */
-export const HOT_IDLE = { changing: false, installBroken: null, lastChange: null, update: null, restartPolicy: 'SafePoint', runningOnOldVersion: 0, restartPending: 0, restartWaiting: [], restartDone: null };
+export const HOT_IDLE = { changing: false, installBroken: null, lastChange: null, update: null, restartPolicy: 'AfterTurn', runningOnOldVersion: 0, restartPending: 0, restartWaiting: [], restartDone: null };
 
 /**
  * 各種換版情境的 CliView（兩個 CLI 一起）：
@@ -556,6 +556,7 @@ export const HOT_IDLE = { changing: false, installBroken: null, lastChange: null
  * overdue＝排空超過 10 分鐘（問要等還是現在中斷）
  * installing＝Codex 換檔中；Claude 這一波換版已完成（換版結果）
  * nextSend＝政策是「下次送出時才用新版」：Claude 還有 2 個對話在用舊版
+ * finishing＝Claude 換版後 3 個對話照舊用原本的版本做完才換（列在清單、不算進 restartPending）；Codex 的更新在等 2 個對話的背景工作
  */
 export function hotCli(now, scenario) {
   const cli = makeCli(now);
@@ -594,6 +595,20 @@ export function hotCli(now, scenario) {
       restartWaiting: ['c2', 'c5', 'c8'].map((id) => ({ conversationId: id, state: 'waitingUpdate', detail: null })),
     });
     Object.assign(claude, { version: '2.1.297', latest: '2.1.297', lastChange: external, restartDone: { continued: 2, restarted: 3, notContinued: 1, failed: 0 } });
+  } else if (scenario === 'finishing') {
+    Object.assign(claude, {
+      version: '2.1.297', latest: '2.1.297', lastChange: external, runningOnOldVersion: 3, restartPending: 0,
+      restartWaiting: [
+        { conversationId: 'c1', state: 'waitingBackground', detail: null },
+        { conversationId: 'c6', state: 'waitingTurn', detail: null },
+        { conversationId: 'c9', state: 'waitingBackground', detail: null },
+      ],
+      restartDone: { continued: 0, restarted: 2, notContinued: 0, failed: 0 },
+    });
+    Object.assign(codex, {
+      busy: true, progress: '更新中…', updateAvailable: true,
+      update: { phase: 'draining', held: 0, waiting: 3, background: 2, overdue: false, startedAt: now - 6 * MIN },
+    });
   } else if (scenario === 'nextSend') {
     for (const v of [claude, codex]) v.restartPolicy = 'NextSend';
     Object.assign(claude, { version: '2.1.297', latest: '2.1.297', lastChange: { from: '2.1.295', to: '2.1.297', origin: 'app', at: now - 20 * MIN }, runningOnOldVersion: 2 });

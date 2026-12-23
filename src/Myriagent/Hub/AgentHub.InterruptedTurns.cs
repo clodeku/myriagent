@@ -345,7 +345,7 @@ internal sealed partial class AgentHub
         if (!WantsRunMarker(c))
             return;
         if (started
-                ? CliRestartRules.FindRisk(tool.ToolName, tool.ToolKind, tool.Title, tool.Detail, settings.CliRestartRiskExtra, settings.CliRestartRiskDisabled) != null
+                ? CliRestartRules.FindRisk(tool.ToolName, tool.ToolKind, tool.Title, tool.Detail, settings.CliRestartRiskExtra, settings.CliRestartRiskDisabled, tool.Output) != null
                 : c.RunMarkerRisky)
             WriteRunMarker(c, closedByApp: false);
     }

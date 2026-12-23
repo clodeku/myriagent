@@ -138,8 +138,8 @@ internal sealed partial class AgentHub
     private bool CanCarry(ConversationState c)
         => CarryOnAccountSwitch && !disposed && !c.IsReplica && !c.IsDraft && c.Meta.Ephemeral != true && c.Session is { HasLiveBackgroundWork: true } && LiveProcess(c)
            && !IsRestartInFlight(c) && c.Carried.Count(k => !k.Retired) < CarriedWorkRules.MaxCarried
-           // 這種 CLI 正要換檔（更新屏障排空中）：留著舊程序會擋住更新
-           && !(barriers.TryGetValue(c.Meta.Provider, out var barrier) && !barrier.AppUpdate);
+           // 這種 CLI 正要換檔（更新屏障排空中）：留著舊程序會擋住更新。還在等背景工作的屏障照樣留守（它本來就等背景工作）
+           && !(barriers.TryGetValue(c.Meta.Provider, out var barrier) && barrier is { AppUpdate: false, WaitingBackground: false });
 
     // ───────────────────────────── 開始留守 ─────────────────────────────
 
@@ -715,12 +715,12 @@ internal sealed partial class AgentHub
     private int CarriedCount(AgentProvider provider) => conversations.Values.Sum(c => c.Carried.Count(k => !k.Retired && k.Provider == provider));
 
     /// <summary>
-    /// CLI 更新的屏障排空中：留守的程序還擋不擋（背景工作最多等 CliRestartRules.BackgroundWaitLimit，同一般對話的背景工作；
-    /// 立即套用的不等）。app 更新的屏障不看它：app 結束時才一起關（running.json 記著，新版請代理確認）
+    /// CLI 更新的屏障排空中：留守的程序還擋不擋（同一般對話的背景工作：不停掉它，等不到就放棄這次更新；使用者按了現在中斷的不等）。
+    /// app 更新的屏障不看它：app 結束時才一起關（running.json 記著，新版請代理確認）
     /// </summary>
     private int CarriedHoldingBarrier(UpdateBarrier barrier)
     {
-        if (barrier.AppUpdate || barrier.Urgency == CliUpdateUrgency.Immediate || CliRestartRules.BackgroundWaitExpired(barrier.StartedAt, RestartClock()))
+        if (barrier.AppUpdate || barrier.Urgency == CliUpdateUrgency.Immediate)
             return 0;
         return CarriedCount(barrier.Provider);
     }

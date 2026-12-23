@@ -620,6 +620,52 @@ public sealed class CliManagerUpdateTests
         s.Cli.Get(AgentProvider.Codex).ActionError.Should().BeNull("自動更新安靜地延後");
     }
 
+    [Fact]
+    public async Task 自動更新_app的Codex自己開的輔助程序不算別人的_照常排空_等它也結束才換檔()
+    {
+        const int appPid = 777, helperPid = 778, strangerPid = 779;
+        string? codexExe = null, helperExe = null;
+        var running = true;
+        var stranger = false;
+        var helperGone = false;
+        using var s = new CodexSetup(o => o with
+        {
+            // 工作物件裡只有 app-server；它開的 codex-code-mode-host.exe 不在裡面
+            AppProcessIds = () => running ? new[] { appPid } : Array.Empty<int>(),
+            AllProcessIds = () => new[] { appPid, helperPid, strangerPid },
+            ProcessImagePath = pid => pid switch
+            {
+                appPid => running ? codexExe : null,
+                helperPid => helperGone ? null : helperExe,
+                strangerPid => stranger ? codexExe : null,
+                _ => null,
+            },
+            ProcessTrees = roots => roots.Contains(appPid) ? new[] { appPid, helperPid } : Array.Empty<int>(),
+            AppProcessExitWait = TimeSpan.FromSeconds(5),
+        });
+        codexExe = s.Codex.Installation.NativeExecutable;
+        helperExe = Path.Combine(Path.GetDirectoryName(codexExe)!, "codex-code-mode-host.exe");
+        s.Participant.OnPrepare = (_, _, _) =>
+        {
+            running = false;   // 排空：對話的程序關了，輔助程序晚一點才跟著結束
+            _ = Task.Delay(300).ContinueWith(_ => helperGone = true);
+            return Task.FromResult(new CliUpdatePreparation(Ready: true, ClosedIdle: 1, Held: 0, Busy: 0));
+        };
+        await s.Cli.CheckAsync(AgentProvider.Codex);
+
+        stranger = true;
+        await s.Cli.UpdateAsync(AgentProvider.Codex, automatic: true);
+        s.Participant.Prepares.Count.Should().Be(0, "另外還有終端機開著的 codex：照舊延後");
+
+        stranger = false;
+        await s.Cli.UpdateAsync(AgentProvider.Codex, automatic: true);
+
+        s.Participant.Prepares.Count.Should().Be(1, "只有 app 自己的 Codex 與它開的輔助程序");
+        helperGone.Should().BeTrue("輔助程序也用著要換掉的檔：等它結束");
+        s.Commands.Count(" install -g ").Should().Be(1);
+        s.Participant.Finished.All.Last().Outcome.Should().Be(CliUpdateOutcome.Updated);
+    }
+
     private static void WriteClaudePackageJson(string packageRoot, string version)
         => File.WriteAllText(Path.Combine(packageRoot, "package.json"), "{\"name\": \"@anthropic-ai/claude-code\", \"version\": \"" + version + "\"}");
 

@@ -20,10 +20,14 @@ public sealed class AgentHubRestartTests
     private static readonly CliBinaryIdentity CodexOld = CliIdentities.Codex("0.160.1", fileId: 1);
     private static readonly CliBinaryIdentity CodexNew = CliIdentities.Codex("0.162.0", fileId: 2);
 
-    /// <summary>中樞＋啟動時第一次讀到的 CLI 身分（Old 為 null，不算換版）；背景工作結束後不等安靜期（另有測試）</summary>
-    private static async Task<HubHarness> NewHarnessAsync()
+    /// <summary>
+    /// 中樞＋啟動時第一次讀到的 CLI 身分（Old 為 null，不算換版）；背景工作結束後不等安靜期（另有測試）。
+    /// 這裡大多測中途重開與接續，所以用「在安全點立即切換」；預設的「做完再切換」在政策那一段
+    /// </summary>
+    private static async Task<HubHarness> NewHarnessAsync(CliRestartPolicy policy = CliRestartPolicy.SafePoint)
     {
         var h = new HubHarness();
+        h.Settings.CliRestartPolicy = policy;
         await h.SwitchCliAsync(AgentProvider.Claude, null, ClaudeOld);
         await h.SwitchCliAsync(AgentProvider.Codex, null, CodexOld);
         h.Ui.Invoke(() => h.Hub.BackgroundSettle = TimeSpan.Zero);
@@ -492,7 +496,7 @@ public sealed class AgentHubRestartTests
         s.Restarts.Count.Should().Be(1);
         var header = (JObject)HeaderRestart(h, id);
         header.Value<string>("state").Should().Be("waitingTurn");
-        header.Value<string>("detail").Should().Be("CLI 已更新到 2.1.297，這一輪結束後切換");
+        header.Value<string>("detail").Should().Be("CLI 已更新到 2.1.297，這一輪照舊用原本的版本做完，結束後才換");
         s.Closes.Should().Be(0);
 
         h.CompleteTurn(s);
@@ -1030,6 +1034,55 @@ public sealed class AgentHubRestartTests
     // ───── 政策 ─────
 
     [Fact]
+    public async Task 政策_預設做完再切換_換版不中斷執行中的一輪也不停背景工作()
+    {
+        using var defaults = new HubHarness();
+        defaults.Settings.CliRestartPolicy.Should().Be(CliRestartPolicy.AfterTurn);
+
+        using var h = await NewHarnessAsync(CliRestartPolicy.AfterTurn);
+        var start = DateTime.Now;
+        var now = start;
+        SetClock(h, () => now);
+        var (id, s) = StartRunning(h, h.Claude, "p1");
+        s.SafePoint = true;
+        s.SucceedRestarts();
+        var (idleId, idle) = StartRunning(h, h.Claude, "q1");
+        h.CompleteTurn(idle);
+
+        await h.SwitchCliAsync(AgentProvider.Claude, ClaudeOld, ClaudeNew);
+        h.Raise(s, new AgentSafePointChangedEvent(false, false, false));
+
+        idle.Closes.Should().Be(1, "閒置的照常換");
+        s.Restarts.Count.Should().Be(0, "在安全點也不中途重開");
+        s.Closes.Should().Be(0);
+        var header = (JObject)HeaderRestart(h, id);
+        header.Value<string>("state").Should().Be("waitingTurn");
+        header.Value<string>("detail").Should().Be("CLI 已更新到 2.1.297，這一輪照舊用原本的版本做完，結束後才換");
+        IsNull(header["since"]).Should().BeTrue();
+        CliView(h, AgentProvider.Claude).Value<int>("restartPending").Should().Be(0, "照舊用原本的版本做，不算換版中");
+        h.Host.Notifications.All.Should().Contain(n => n.ConversationId == null, "其他對話都處理完就送彙總：做完才換的可能要好幾個小時");
+
+        // 這一輪結束、背景工作還在跑：等多久都不停
+        s.HasLiveBackgroundWork = true;
+        s.LiveBackgroundTools = new[] { NpmTestTask };
+        h.Raise(s, new AgentBackgroundWorkEvent(1, new[] { NpmTestTask }));
+        h.CompleteTurn(s);
+        now = start.AddHours(10);
+        h.Ui.Invoke(() => h.Hub.RunMaintenance());
+        s.Closes.Should().Be(0);
+        s.Restarts.Count.Should().Be(0);
+        State(h, id).Should().Be("waitingBackground");
+
+        s.HasLiveBackgroundWork = false;
+        s.LiveBackgroundTools = Array.Empty<AgentBackgroundTool>();
+        h.Raise(s, new AgentBackgroundWorkEvent(0, Array.Empty<AgentBackgroundTool>()));
+        h.Raise(s, new AgentSafePointChangedEvent(false, false, false));
+        await h.WaitUntilAsync(() => s.Closes == 1, "背景工作結束後關掉舊程序");
+        State(h, id).Should().BeNull();
+        idleId.Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task 政策_等這一輪結束再切換_設定指令只接受三個值()
     {
         using var h = await NewHarnessAsync();
@@ -1104,12 +1157,17 @@ public sealed class AgentHubRestartTests
         s.Closes.Should().Be(0, "背景工作撐不過重開：等它結束");
         var header = (JObject)HeaderRestart(h, id);
         header.Value<string>("state").Should().Be("waitingBackground");
-        header.Value<string>("detail").Should().Be("CLI 已更新到 2.1.297，等背景工作結束後切換（最多等 30 分鐘）");
-        header.Value<bool>("canApplyNow").Should().BeTrue("不想等到上限就自己按");
+        header.Value<string>("detail").Should().Be("CLI 已更新到 2.1.297，背景工作照舊用原本的版本做完，結束後才換");
+        header.Value<bool>("canApplyNow").Should().BeTrue("不想等就自己按");
+        IsNull(header["since"]).Should().BeTrue("不是在等換版：不計時");
+        var view = CliView(h, AgentProvider.Claude);
+        view.Value<int>("restartPending").Should().Be(0, "照舊用原本的版本做，不算換版中");
+        view["restartWaiting"]!.Should().ContainSingle();
 
-        now = start.AddMinutes(29);
+        now = start.AddHours(8);
         h.Ui.Invoke(() => h.Hub.RunMaintenance());
-        s.Restarts.Count.Should().Be(0, "還沒滿 30 分鐘");
+        s.Restarts.Count.Should().Be(0, "不管等多久都不停掉背景工作（2026-12-23 使用者回報工作被中斷；以前滿 30 分鐘就停）");
+        s.Closes.Should().Be(0);
         CliNotices(h, id).Should().BeEmpty();
 
         // 背景工作結束：CLI 會自己開一輪告訴模型，對話安靜下來才關
@@ -1136,21 +1194,16 @@ public sealed class AgentHubRestartTests
     }
 
     [Fact]
-    public async Task 背景工作最多等30分鐘_之後照立即套用以新版重開_馬上請代理確認背景工作()
+    public async Task 等背景工作時按立即套用_一樣以新版重開並請代理確認()
     {
         using var h = await NewHarnessAsync();
-        var start = DateTime.Now;
-        var now = start;
-        SetClock(h, () => now);
         var (id, s) = IdleWithBackground(h, NpmTestTask);
         await h.SwitchCliAsync(AgentProvider.Claude, ClaudeOld, ClaudeNew);
-        State(h, id).Should().Be("waitingBackground");
 
-        now = start.AddMinutes(30);
-        h.Ui.Invoke(() => h.Hub.RunMaintenance());
+        h.Command(h.Main, "cliApplyNow", new { conversationId = id });
 
         var request = s.Restarts.All.Should().ContainSingle().Subject;
-        request.Mode.Should().Be(AgentRestartMode.Immediate, "等滿上限就不再等背景工作");
+        request.Mode.Should().Be(AgentRestartMode.Immediate);
         request.AutoContinue.Should().BeFalse("這一輪早就結束了，沒有要接續的");
         await h.WaitUntilAsync(() => s.Sent.Count == 2, "以新版重開後馬上送出確認訊息");
         var text = s.Sent.All[1].Input.Text;
@@ -1165,32 +1218,14 @@ public sealed class AgentHubRestartTests
     }
 
     [Fact]
-    public async Task 等背景工作時按立即套用_一樣以新版重開並請代理確認()
-    {
-        using var h = await NewHarnessAsync();
-        var (id, s) = IdleWithBackground(h, NpmTestTask);
-        await h.SwitchCliAsync(AgentProvider.Claude, ClaudeOld, ClaudeNew);
-
-        h.Command(h.Main, "cliApplyNow", new { conversationId = id });
-
-        s.Restarts.All.Should().ContainSingle().Which.Mode.Should().Be(AgentRestartMode.Immediate);
-        await h.WaitUntilAsync(() => s.Sent.Count == 2, "送出確認訊息");
-        s.Sent.All[1].Input.Text.Should().Contain("正在等背景工作〈執行指令：npm test〉回報");
-    }
-
-    [Fact]
     public async Task 換版停掉的背景工作是高風險操作_不自動請代理確認_標頭給繼續()
     {
         using var h = await NewHarnessAsync();
-        var start = DateTime.Now;
-        var now = start;
-        SetClock(h, () => now);
         var push = new AgentBackgroundTool("執行指令", "bash", "git push origin main", "git push origin main");
         var (id, s) = IdleWithBackground(h, push);
         await h.SwitchCliAsync(AgentProvider.Claude, ClaudeOld, ClaudeNew);
 
-        now = start.AddMinutes(30);
-        h.Ui.Invoke(() => h.Hub.RunMaintenance());
+        h.Command(h.Main, "cliApplyNow", new { conversationId = id });
 
         s.Restarts.Count.Should().Be(1);
         await Task.Delay(100);
@@ -1230,25 +1265,97 @@ public sealed class AgentHubRestartTests
         s.Sent.Count.Should().Be(1, "背景工作自己做完了：不另外請代理確認");
     }
 
+    // ───── 更新 CLI 不停背景工作（2026-12-23 使用者回報：更新 CLI 會中斷執行中的工作）─────
+
     [Fact]
-    public async Task 屏障_等背景工作滿30分鐘停下_更新完成後馬上請代理確認背景工作()
+    public async Task 屏障_有背景工作先等它們結束_什麼都不停_送出照常_都結束了才開始排空()
+    {
+        using var h = await NewHarnessAsync();
+        var (id, s) = IdleWithBackground(h, NpmTestTask);
+        var (idleId, idle) = StartRunning(h, h.Claude, "q1");
+        h.CompleteTurn(idle);
+        var (_, busy) = StartRunning(h, h.Claude, "r1");
+        busy.SafePoint = true;
+        busy.SucceedRestarts("r");
+        var participant = h.Cli.UpdateParticipant!;
+
+        var prepare = participant.PrepareForUpdateAsync(AgentProvider.Claude, CliUpdateUrgency.Normal, CancellationToken.None);
+        await h.Ui.DrainAsync();
+
+        prepare.IsCompleted.Should().BeFalse("背景工作還在跑");
+        s.Closes.Should().Be(0);
+        idle.Closes.Should().Be(0, "可能要等很久：閒置的也先不關");
+        busy.Restarts.Count.Should().Be(0, "在安全點也先不停下");
+        State(h, id).Should().BeNull("還沒開始換版：對話看不出差別");
+        var update = CliView(h, AgentProvider.Claude)["update"]!;
+        update.Value<string>("phase").Should().Be("draining");
+        update.Value<int>("background").Should().Be(1, "CLI 卡說明在等幾個對話的背景工作");
+        h.Send(h.Main, idleId, "等的期間照常送出");
+        idle.Sent.Count.Should().Be(2, "還沒換檔：不排隊");
+        h.Queue(idleId).Should().BeEmpty();
+        h.CompleteTurn(idle);
+
+        s.HasLiveBackgroundWork = false;
+        s.LiveBackgroundTools = Array.Empty<AgentBackgroundTool>();
+        h.Raise(s, new AgentBackgroundWorkEvent(0, Array.Empty<AgentBackgroundTool>()));
+
+        (await prepare.WaitAsync(TimeSpan.FromSeconds(5))).Ready.Should().BeTrue("背景工作都結束了才排空");
+        s.Closes.Should().Be(1);
+        idle.Closes.Should().Be(1);
+        busy.Restarts.All.Should().ContainSingle().Which.Settings.Should().BeNull("執行中的在安全點停下，等更新完成");
+        h.Ui.Invoke(() => CliView(h, AgentProvider.Claude)["update"]!.Value<int>("background")).Should().Be(0);
+        await FinishUpdateAsync(h, AgentProvider.Claude, CliUpdateOutcome.Updated, ClaudeNew);
+        busy.Restarts.All[^1].AutoContinue.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task 屏障_背景工作等滿30分鐘還沒結束_放棄這次更新_什麼都沒停()
     {
         using var h = await NewHarnessAsync();
         var start = DateTime.Now;
         var now = start;
         SetClock(h, () => now);
         var (id, s) = IdleWithBackground(h, NpmTestTask);
+        var (_, busy) = StartRunning(h, h.Claude, "r1");
+        busy.SafePoint = true;
+        busy.SucceedRestarts("r");
         var participant = h.Cli.UpdateParticipant!;
-
         var prepare = participant.PrepareForUpdateAsync(AgentProvider.Claude, CliUpdateUrgency.Normal, CancellationToken.None);
         await h.Ui.DrainAsync();
-        prepare.IsCompleted.Should().BeFalse("背景工作還在跑");
-        var header = (JObject)HeaderRestart(h, id);
-        header.Value<string>("state").Should().Be("waitingBackground");
-        header.Value<string>("detail").Should().Be("等背景工作結束後停下，讓 Claude Code 更新（最多等 30 分鐘）");
+
+        now = start.AddMinutes(29);
+        h.Ui.Invoke(() => h.Hub.RunMaintenance());
+        prepare.IsCompleted.Should().BeFalse("還沒滿 30 分鐘");
+        CliView(h, AgentProvider.Claude)["update"]!.Value<bool>("overdue").Should().BeFalse("沒有對話停著等：不問要不要中斷");
 
         now = start.AddMinutes(30);
         h.Ui.Invoke(() => h.Hub.RunMaintenance());
+
+        var preparation = await prepare.WaitAsync(TimeSpan.FromSeconds(5));
+        preparation.Ready.Should().BeFalse("不替使用者停掉背景工作");
+        preparation.Reason.Should().Be(CliRestartRules.BackgroundHoldsUpdate(AgentProvider.Claude, 1));
+        participant.UpdateFinished(new CliUpdateCompletion(AgentProvider.Claude, CliUpdateOutcome.Cancelled, ClaudeOld));
+        await h.Ui.DrainAsync();
+        s.Closes.Should().Be(0);
+        s.Restarts.Count.Should().Be(0);
+        busy.Restarts.Count.Should().Be(0);
+        State(h, id).Should().BeNull();
+        IsNull(CliView(h, AgentProvider.Claude)["update"]).Should().BeTrue();
+        h.Send(h.Main, id, "照常送出");
+        await h.WaitUntilAsync(() => s.Sent.Count == 2, "送出");
+    }
+
+    [Fact]
+    public async Task 屏障_等背景工作時按現在中斷_才停掉背景工作_更新完成後請代理確認()
+    {
+        using var h = await NewHarnessAsync();
+        var (id, s) = IdleWithBackground(h, NpmTestTask);
+        var participant = h.Cli.UpdateParticipant!;
+        var prepare = participant.PrepareForUpdateAsync(AgentProvider.Claude, CliUpdateUrgency.Normal, CancellationToken.None);
+        await h.Ui.DrainAsync();
+        prepare.IsCompleted.Should().BeFalse();
+
+        h.Command(h.Main, "cliApplyNow", new { provider = "Claude" });
 
         (await prepare.WaitAsync(TimeSpan.FromSeconds(5))).Ready.Should().BeTrue();
         var request = s.Restarts.All.Should().ContainSingle().Subject;
@@ -1262,6 +1369,67 @@ public sealed class AgentHubRestartTests
         s.Sent.All[1].Input.Text.Should().Contain("正在等背景工作〈執行指令：npm test〉回報");
         s.Sent.All[1].Settings.Cli.Should().Be(ClaudeNew);
         h.IsRunning(id).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task 屏障_等背景工作時按取消更新_什麼都沒停()
+    {
+        using var h = await NewHarnessAsync();
+        var (id, s) = IdleWithBackground(h, NpmTestTask);
+        var participant = h.Cli.UpdateParticipant!;
+        var prepare = participant.PrepareForUpdateAsync(AgentProvider.Claude, CliUpdateUrgency.Normal, CancellationToken.None);
+        await h.Ui.DrainAsync();
+
+        h.Command(h.Main, "cliCancelUpdate", new { provider = "Claude" });
+
+        (await prepare.WaitAsync(TimeSpan.FromSeconds(5))).Ready.Should().BeFalse();
+        participant.UpdateFinished(new CliUpdateCompletion(AgentProvider.Claude, CliUpdateOutcome.Cancelled, ClaudeOld));
+        s.HasLiveBackgroundWork = false;
+        h.Raise(s, new AgentBackgroundWorkEvent(0, Array.Empty<AgentBackgroundTool>()));
+        await h.Ui.DrainAsync();
+        s.Closes.Should().Be(0, "取消了：背景工作結束也不再關");
+        State(h, id).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task 屏障_排空途中才開始的背景工作_超過寬限就放棄更新_停下的以原本的版本接續()
+    {
+        using var h = await NewHarnessAsync();
+        var start = DateTime.Now;
+        var now = start;
+        SetClock(h, () => now);
+        var (_, held) = StartRunning(h, h.Codex, "a1");
+        held.SafePoint = true;
+        held.SucceedRestarts("a");
+        var (busyId, busy) = StartRunning(h, h.Codex, "b1");
+        h.Raise(busy, new AgentSafePointChangedEvent(ToolRunning: true, false, false));
+        var participant = h.Cli.UpdateParticipant!;
+        var prepare = participant.PrepareForUpdateAsync(AgentProvider.Codex, CliUpdateUrgency.Normal, CancellationToken.None);
+        await h.Ui.DrainAsync();
+        held.Restarts.Count.Should().Be(1, "已經停下等更新");
+
+        busy.HasLiveBackgroundWork = true;
+        busy.LiveBackgroundTools = new[] { NpmTestTask };
+        h.Raise(busy, new AgentBackgroundWorkEvent(1, new[] { NpmTestTask }));
+        h.CompleteTurn(busy);
+        State(h, busyId).Should().Be("waitingBackground");
+        ((JObject)HeaderRestart(h, busyId)).Value<string>("detail").Should().Be("等背景工作結束後停下，讓 Codex 更新");
+
+        now = start.AddMinutes(10);
+        h.Ui.Invoke(() => h.Hub.RunMaintenance());
+
+        var preparation = await prepare.WaitAsync(TimeSpan.FromSeconds(5));
+        preparation.Ready.Should().BeFalse("別的對話停著等：不能陪著等背景工作，也不能替使用者停掉它");
+        preparation.Reason.Should().Be(CliRestartRules.BackgroundHoldsUpdate(AgentProvider.Codex, 1));
+        busy.Restarts.Count.Should().Be(0);
+        busy.Closes.Should().Be(0);
+
+        participant.UpdateFinished(new CliUpdateCompletion(AgentProvider.Codex, CliUpdateOutcome.Cancelled, CodexOld));
+        await h.Ui.DrainAsync();
+        held.Restarts.All.Should().HaveCount(2);
+        held.Restarts.All[^1].Settings!.Cli.Should().Be(CodexOld, "已停下的以原本的版本接續");
+        held.Restarts.All[^1].AutoContinue.Should().BeTrue();
+        State(h, busyId).Should().BeNull();
     }
 
     [Fact]
@@ -1910,7 +2078,7 @@ public sealed class AgentHubRestartTests
         var participant = h.Cli.UpdateParticipant!;
         var prepare = participant.PrepareForUpdateAsync(AgentProvider.Claude, CliUpdateUrgency.Normal, CancellationToken.None);
         await h.Ui.DrainAsync();
-        State(h, id).Should().Be("waitingBackground");
+        s.Restarts.Count.Should().Be(0, "先等背景工作");
 
         h.Command(h.Main, "cliApplyNow", new { provider = "Claude" });
 
@@ -2012,7 +2180,7 @@ public sealed class AgentHubRestartTests
         using var h = await NewHarnessAsync();
         h.Command(h.Main, "ready", new { mode = "main" });
         var init = h.Main.Last("init")!;
-        init["settings"]!.Value<string>("cliRestartPolicy").Should().Be("SafePoint");
+        init["settings"]!.Value<string>("cliRestartPolicy").Should().Be("SafePoint", "這裡的測試骨架設的");
         var cli = (JObject)init["cli"]!["Claude"]!;
         foreach (var key in new[] { "changing", "installBroken", "lastChange", "update", "restartPolicy", "runningOnOldVersion", "restartPending", "restartWaiting", "restartDone" })
             cli.ContainsKey(key).Should().BeTrue(key);

@@ -9,7 +9,7 @@ import { icon, providerMark } from './icons.js';
 import { post, state, accountOf, summaryOf, STATUS_LABEL, providerKeys, providerInfo, isHub, on } from './store.js';
 import { openMenu, openDialog, confirmDialog, toast, spinner, showTip, hideTip, switchControl, handleEscape } from './ui.js';
 import {
-  cliName, enumKey, restartStateOf, restartIcon, versionArrow, cliRestartSummary, cliRestartDoneText, cliHotState, UPDATE_PHASES, updatePhaseInfo,
+  cliName, enumKey, restartStateOf, restartLookOf, restartIcon, versionArrow, cliRestartSummary, cliRestartDoneText, cliHotState, UPDATE_PHASES, updatePhaseInfo,
   overdueQuestion, RESTART_POLICIES, policyOf, confirmApplyNowProvider,
 } from './hotupdate.js';
 import { renderMatrix, renderDeviceCli, renderDevices, deviceStrip, deviceStripSig, confirmDeleteAccount, syncServer, loginHere } from './remote.js';
@@ -1324,10 +1324,12 @@ function updateCliUpdateBlock(e, p, v, u) {
   e.interrupt.hidden = !draining;
   e.interrupt.className = 'btn sm' + (ask ? ' primary' : '');
   setButtonContent(e.interrupt, 'stop', '現在中斷');
-  e.interrupt.title = '不等安全點：還在執行的對話立刻停下，更新完成後以新版自動接續';
-  e.cancelUpd.hidden = !(draining && u.overdue);
+  e.interrupt.title = info.background
+    ? '不等背景工作：現在就停下它們與執行中的對話，更新完成後以新版自動接續'
+    : '不等安全點：還在執行的對話立刻停下，更新完成後以新版自動接續';
+  e.cancelUpd.hidden = !(draining && (u.overdue || info.background));
   setButtonContent(e.cancelUpd, 'x', '取消更新');
-  e.cancelUpd.title = '不更新了：已停下的對話以目前的版本接續';
+  e.cancelUpd.title = info.background ? '這次不更新了' : '不更新了：已停下的對話以目前的版本接續';
   e.keepWaiting.hidden = !ask;
   setButtonContent(e.keepWaiting, 'clock', '繼續等');
 }
@@ -1351,7 +1353,7 @@ function updateCliRestartBlock(e, v, summary, canApply) {
   const pending = Math.max(Number(v.restartPending) || 0, summary.waiting.length);
   e.apply.hidden = !(canApply && (pending > 0 || Number(v.runningOnOldVersion) > 0));
   setButtonContent(e.apply, 'refresh', '立即套用');
-  e.apply.title = '不等安全點，現在就以新版重開這些對話（執行中的工具會被中斷）';
+  e.apply.title = '現在就以新版重開這些對話（執行中的工具與背景工作會被中斷）';
 
   const partsSig = JSON.stringify(summary.parts);
   if (e.parts._sig !== partsSig) {
@@ -1364,19 +1366,21 @@ function updateCliRestartBlock(e, v, summary, canApply) {
   const popout = state.mode === 'popout';
   const shown = summary.waiting.slice(0, RESTART_LIST_MAX);
   const titleOf = (id) => { const s = summaryOf(id); return (s && s.title) || '對話'; };
-  const listSig = JSON.stringify([popout, shown.map((w) => [w.conversationId, w.state, w.detail || '', titleOf(w.conversationId)]), summary.waiting.length]);
+  const finishing = summary.finishing > 0;
+  const listSig = JSON.stringify([popout, finishing, shown.map((w) => [w.conversationId, w.state, w.detail || '', titleOf(w.conversationId)]), summary.waiting.length]);
   if (e.convs._sig !== listSig) {
     e.convs._sig = listSig;
     e.convs.textContent = '';
     for (const w of shown) {
       const st = restartStateOf(w.state);
+      const tone = finishing ? restartLookOf(w).tone : st.tone;
       const title = titleOf(w.conversationId);
       const kids = [h('span', { class: 'cc-conv-dot' }), h('span', { class: 'cc-conv-title', text: title }),
         h('span', { class: 'cc-conv-state', text: st.short + (w.detail ? '：' + w.detail : '') })];
       let rowEl;
-      if (popout) rowEl = h('div', { class: 'cc-conv', dataset: { tone: st.tone, conv: w.conversationId } }, kids);
+      if (popout) rowEl = h('div', { class: 'cc-conv', dataset: { tone, conv: w.conversationId } }, kids);
       else {
-        rowEl = h('button', { type: 'button', class: 'cc-conv', dataset: { tone: st.tone, conv: w.conversationId }, title: '開啟「' + title + '」' }, kids);
+        rowEl = h('button', { type: 'button', class: 'cc-conv', dataset: { tone, conv: w.conversationId }, title: '開啟「' + title + '」' }, kids);
         rowEl.addEventListener('click', () => openConversationFromCard(rowEl, w.conversationId));
       }
       e.convs.append(rowEl);

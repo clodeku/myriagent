@@ -119,24 +119,37 @@ internal sealed record CliRiskMatch(string RuleId, string Description, string Op
 internal static class CliRestartRules
 {
     /// <summary>
-    /// 換版（CLI 換版與 app 自我更新）最多等背景工作多久（2026-10-24 使用者要求：背景工作不論跑多久、做完沒有，都不能一直擋住重啟）：
-    /// 從排定換版起算，超過就照立即套用停下（背景工作跟著停止），重開後馬上請代理確認背景工作做到哪裡、需要的話重新執行
-    /// （app 更新由新版照 running.json 接續；CLI 換版由中樞隱藏送出，AgentHub.Restart.cs 的 BackgroundCheck）
+    /// 更新最多等背景工作多久。等滿之後怎麼做依更新的種類：
+    /// app 自我更新與交棒——照立即套用停下（背景工作跟著停止），新版照 running.json 請代理確認做到哪裡（2026-10-24 使用者要求：不能一直擋住重啟）；
+    /// CLI 換檔（npm、WinGet 版要先關掉所有程序）——放棄這次更新，什麼都不停。
+    /// 一般的 CLI 換版（CLI 自己更新、外部更新）沒有上限、不看這個值：舊程序本來就能繼續跑，背景工作用舊版做完才換
+    /// （2026-12-23：以前換版滿 30 分鐘就停掉還在跑的背景工作）
     /// </summary>
     public static readonly TimeSpan BackgroundWaitLimit = TimeSpan.FromMinutes(30);
 
-    /// <summary>等背景工作已經等滿上限（從排定換版起算）：照立即套用停下</summary>
+    /// <summary>等背景工作已經等滿上限</summary>
     public static bool BackgroundWaitExpired(DateTime since, DateTime now) => now - since >= BackgroundWaitLimit;
 
     /// <summary>
-    /// 標頭要不要帶開始等待的時間（HeaderRestart.since，網頁顯示「已等 3:25」；2026-10-25 使用者要求）：還在等的狀態（等工具、等你回應、
-    /// 等背景工作、等這一輪結束）與已停下等更新的（waitingUpdate、appUpdate）帶，從排定換版起算（同 <see cref="BackgroundWaitLimit"/>）；
-    /// 重新啟動中與處理完的結果不帶
+    /// 一般的 CLI 換版在等這個對話把手上的事做完（這一輪、背景工作）：舊程序照常用原本的版本跑，不是「換版中」——
+    /// CLI 卡不算進 restartPending、標頭不計時、這一波的彙總不等它。更新屏障（要關掉所有程序）與 app 更新的等待不算
     /// </summary>
-    public static bool ShowsWaitTime(CliRestartState state) => state is CliRestartState.WaitingTool or CliRestartState.WaitingUser
-        or CliRestartState.WaitingBackground or CliRestartState.WaitingTurn or CliRestartState.WaitingUpdate or CliRestartState.AppUpdate;
+    public static bool FinishesOnOldVersion(CliRestartState? state, bool drain)
+        => !drain && state is (CliRestartState.WaitingTurn or CliRestartState.WaitingBackground);
 
-    /// <summary>更新屏障排空的寬限（超過就在 CLI 卡問使用者要等還是現在中斷）</summary>
+    /// <summary>
+    /// 標頭要不要帶開始等待的時間（HeaderRestart.since，網頁顯示「已等 3:25」；2026-10-25 使用者要求）：還在等的狀態（等工具、等你回應、
+    /// 等背景工作、等這一輪結束）與已停下等更新的（waitingUpdate、appUpdate）帶，從排定換版起算；重新啟動中與處理完的結果不帶。
+    /// 照舊用原本的版本做完才換的（<see cref="FinishesOnOldVersion"/>）也不帶：沒有人在等它，計時只會讓人以為卡住了
+    /// </summary>
+    public static bool ShowsWaitTime(CliRestartState state, bool drain) => !FinishesOnOldVersion(state, drain)
+        && state is (CliRestartState.WaitingTool or CliRestartState.WaitingUser or CliRestartState.WaitingBackground or CliRestartState.WaitingTurn
+            or CliRestartState.WaitingUpdate or CliRestartState.AppUpdate);
+
+    /// <summary>
+    /// 更新屏障排空的寬限：超過就在 CLI 卡問使用者要等還是現在中斷；這時還有背景工作的（排空途中才開始的）就放棄這次更新——
+    /// 其他對話都停著等它，背景工作又不能替使用者停掉
+    /// </summary>
     public static readonly TimeSpan DrainGrace = TimeSpan.FromMinutes(10);
 
     /// <summary>中斷超過這麼久就不自動接續</summary>
@@ -332,7 +345,7 @@ internal static class CliRestartRules
     };
 
     /// <summary>
-    /// 標頭要不要顯示「立即套用」：等待類狀態才有（等背景工作的也有：不想等到上限就自己按）；已停下等更新、重開中、已完成的都沒有
+    /// 標頭要不要顯示「立即套用」：等待類狀態才有（等背景工作的也有：不想等它做完就自己按）；已停下等更新、重開中、已完成的都沒有
     /// </summary>
     public static bool CanApplyNow(CliRestartState state) => state switch
     {
@@ -440,14 +453,19 @@ internal static class CliRestartRules
     /// <param name="toolName">顯示名稱（執行指令、MCP：server…）</param>
     /// <param name="toolKind">工具種類（bash、mcp、edit…）</param>
     /// <param name="title">一行摘要（指令第一行、MCP 工具名稱）</param>
-    /// <param name="detail">展開後的輸入（完整指令、MCP 參數）</param>
+    /// <param name="detail">
+    /// 展開後的輸入（完整指令、MCP 參數）。子代理的不比對：那是交代給它的整份說明，不是它在執行的指令——提到「不要 git push」也會符合
+    /// （2026-12-23：提示裡提到推送的子代理因此被當成推送，停掉之後沒有自動接著做）
+    /// </param>
+    /// <param name="output">子代理卡片的輸出（過程一行一行接在後面）：比對它最後一個動作</param>
     public static CliRiskMatch? FindRisk(string? toolName, string? toolKind, string? title, string? detail,
-        IEnumerable<string>? extraPatterns = null, IEnumerable<string>? disabledRules = null)
+        IEnumerable<string>? extraPatterns = null, IEnumerable<string>? disabledRules = null, string? output = null)
     {
         var disabled = new HashSet<string>(disabledRules ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
         var operation = DescribeOperation(toolName, title);
-        var text = string.Join("\n", new[] { toolName, title, detail }.Where(s => !string.IsNullOrEmpty(s)));
         var kind = toolKind ?? string.Empty;
+        var input = string.Equals(kind, "agent", StringComparison.OrdinalIgnoreCase) ? LastSubagentAction(output) : detail;
+        var text = string.Join("\n", new[] { toolName, title, input }.Where(s => !string.IsNullOrEmpty(s)));
 
         if (!SafeToolKinds.Contains(kind))
         {
@@ -481,6 +499,18 @@ internal static class CliRestartRules
         }
 
         return null;
+    }
+
+    /// <summary>子代理卡片輸出的最後一個動作（「▸ 執行指令：git push」，ClaudeStreamRules.DescribeSubagentStep 的格式）；沒有回 null</summary>
+    internal static string? LastSubagentAction(string? output)
+    {
+        if (string.IsNullOrEmpty(output))
+            return null;
+        var at = output.LastIndexOf('▸');
+        if (at < 0)
+            return null;
+        var end = output.IndexOf('\n', at);
+        return (end < 0 ? output[at..] : output[at..end]).Trim();
     }
 
     /// <summary>被打斷的工具是不可重複的高風險操作（FindRisk 有符合的規則）</summary>
@@ -632,8 +662,8 @@ internal static class CliRestartRules
         {
             CliRestartState.WaitingTool => item == null ? $"{updated}，等目前的工具完成後切換" : $"{updated}，等目前的指令（{item}）完成後切換",
             CliRestartState.WaitingUser => $"{updated}，等你回應後切換",
-            CliRestartState.WaitingBackground => $"{updated}，等背景工作結束後切換（最多等 {FormatMinutes(BackgroundWaitLimit)}）",
-            CliRestartState.WaitingTurn => $"{updated}，這一輪結束後切換",
+            CliRestartState.WaitingBackground => $"{updated}，背景工作照舊用原本的版本做完，結束後才換",
+            CliRestartState.WaitingTurn => $"{updated}，這一輪照舊用原本的版本做完，結束後才換",
             CliRestartState.WaitingUpdate => $"等待 {ProductName(provider)} 更新完成…",
             CliRestartState.Restarting => string.IsNullOrWhiteSpace(toVersion) ? RestartingStatus : $"{WithProduct("正在以", provider, toVersion)} 重新啟動…",
             CliRestartState.Continued => ContinuedHead(provider, fromVersion, toVersion, appUpdateAbandoned),
@@ -646,19 +676,28 @@ internal static class CliRestartRules
 
     /// <summary>
     /// 更新屏障排空中還在等的對話（還沒停下）：「等目前的指令（npm test）完成後停下，讓 Codex 更新」。
-    /// product 是要更新的產品（CLI 的 ProductName，或 app 更新的「Clode Myriagent」）；subject 是在等的工具（只取第一行）
+    /// product 是要更新的產品（CLI 的 ProductName，或 app 更新的「Clode Myriagent」）；subject 是在等的工具（只取第一行）。
+    /// backgroundLimit：等背景工作的上限（app 更新才有：等滿就停下；CLI 更新等不到就放棄，不停背景工作）
     /// </summary>
-    public static string DescribeDrainWaiting(CliRestartState state, string product, string? subject) => state switch
+    public static string DescribeDrainWaiting(CliRestartState state, string product, string? subject, TimeSpan? backgroundLimit = null) => state switch
     {
         CliRestartState.WaitingUser => $"等你回應後停下，讓 {product} 更新",
-        CliRestartState.WaitingBackground => $"等背景工作結束後停下，讓 {product} 更新（最多等 {FormatMinutes(BackgroundWaitLimit)}）",
+        CliRestartState.WaitingBackground => $"等背景工作結束後停下，讓 {product} 更新" + (backgroundLimit is { } limit ? $"（最多等 {FormatMinutes(limit)}）" : string.Empty),
         _ => string.IsNullOrWhiteSpace(subject)
             ? $"等目前的工具完成後停下，讓 {product} 更新"
             : $"等目前的指令（{ClaudeStreamRules.FirstLine(subject)}）完成後停下，讓 {product} 更新",
     };
 
     /// <summary>app 更新排空中還在等的對話：「等目前的指令（npm test）完成後停下，讓 Clode Myriagent 更新」</summary>
-    public static string DescribeAppDrainWaiting(CliRestartState state, string? subject) => DescribeDrainWaiting(state, "Clode Myriagent", subject);
+    public static string DescribeAppDrainWaiting(CliRestartState state, string? subject)
+        => DescribeDrainWaiting(state, "Clode Myriagent", subject, BackgroundWaitLimit);
+
+    /// <summary>
+    /// 更新要先關掉這種 CLI 的所有程序（npm、WinGet 版），背景工作卻一直沒結束：這次不更新的原因（CLI 卡的說明）
+    /// </summary>
+    public static string BackgroundHoldsUpdate(AgentProvider provider, int conversations)
+        => $"還有 {Math.Max(1, conversations)} 個對話的背景工作在跑，更新 {ProductName(provider)} 會停掉它們，所以這次沒有更新；"
+           + "背景工作結束後再更新，或更新時按「現在中斷」";
 
     /// <summary>
     /// 自動接續時對話裡的 Notice：「已用 Claude Code 2.1.297 自動接續（中斷時正在執行：npm test，已執行 42 秒）」；
@@ -695,7 +734,7 @@ internal static class CliRestartRules
     private static string FormatMinutes(TimeSpan span) => $"{(int)Math.Round(span.TotalMinutes)} 分鐘";
 
     /// <summary>
-    /// CLI 換版停下了只在等背景工作的對話（等滿上限或使用者按了立即套用）、以新版重開後隱藏送出確認訊息時的 Notice
+    /// CLI 換版停下了只在等背景工作的對話（使用者按了立即套用或現在中斷）、以新版重開後隱藏送出確認訊息時的 Notice
     /// （緊接著的一輪是隱藏送出的 ContinuationRules.Build，WaitingBackground）
     /// </summary>
     public static string BackgroundCheckNotice(string? toVersion)

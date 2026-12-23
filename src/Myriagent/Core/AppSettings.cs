@@ -9,10 +9,10 @@ namespace Myriagent.Core;
 [JsonConverter(typeof(StringEnumConverter))]
 internal enum CliRestartPolicy
 {
-    /// <summary>在安全點立即切換並自動接續（預設）：閒置的立刻關程序；執行中的等到沒有工具在執行、沒有等你回應的時刻，以新版重開並接續</summary>
+    /// <summary>在安全點立即切換並自動接續：閒置的立刻關程序；執行中的等到沒有工具在執行、沒有等你回應的時刻，以新版重開並接續</summary>
     SafePoint,
 
-    /// <summary>等這一輪結束再切換：這一輪結束時關掉舊程序，下一則訊息自然用新版</summary>
+    /// <summary>做完再切換（預設，2026-12-23 起）：執行中的這一輪與背景工作照舊用原本的版本做完，結束後關掉舊程序，下一則訊息自然用新版</summary>
     AfterTurn,
 
     /// <summary>下次送出時才用新版：不主動關任何程序</summary>
@@ -221,7 +221,20 @@ internal sealed class AppSettings
 
     /// <summary>CLI 換版後，還在跑舊版程序的對話什麼時候改用新版（不認得的值當成預設）</summary>
     [JsonConverter(typeof(TolerantStringEnumConverter))]
-    public CliRestartPolicy CliRestartPolicy { get; set; } = CliRestartPolicy.SafePoint;
+    public CliRestartPolicy CliRestartPolicy { get; set; } = CliRestartPolicy.AfterTurn;
+
+    /// <summary>
+    /// 「CLI 更新後」預設值的版號：一律寫 1，讀進來沒有這個欄位的是 2026-12-23 改預設（SafePoint → AfterTurn）之前存的檔。
+    /// 以前每次存檔都把預設的 SafePoint 寫進去，分不出是不是使用者自己選的，所以那些檔的 SafePoint 換成新的預設一次
+    /// （使用者回報 CLI 更新會中斷執行中的工作）；之後再選 SafePoint 就照使用者的
+    /// </summary>
+    public int CliRestartPolicyDefault
+    {
+        get => 1;
+        set => cliRestartPolicyDefaultRead = value;
+    }
+
+    private int cliRestartPolicyDefaultRead;
 
     /// <summary>
     /// 額外的「不可重複的高風險操作」樣式（不分大小寫的 .NET 正規式，比對工具名稱與輸入）：熱更新時被打斷的工具符合就不自動接續、
@@ -383,6 +396,8 @@ internal sealed class AppSettings
     {
         settings.Sync ??= new SyncSettings();
         settings.Sync.Normalize();
+        if (settings.cliRestartPolicyDefaultRead < 1 && settings.CliRestartPolicy == CliRestartPolicy.SafePoint)
+            settings.CliRestartPolicy = CliRestartPolicy.AfterTurn;
         // 另外開的視窗：手改壞的（沒有鍵、鍵重複、是主視窗的鍵 WindowRules.PrimaryKey）丟掉，免得兩個視窗共用一份版面
         settings.Windows = (settings.Windows ?? new())
             .Where(w => w != null && !string.IsNullOrWhiteSpace(w.Key) && w.Key != "main")

@@ -241,15 +241,34 @@ public class CliRestartRulesTests
         CliRestartRules.CanApplyNow(CliRestartState.AppUpdate).Should().BeFalse();
         CliRestartRules.DescribeAppDrainWaiting(CliRestartState.WaitingTool, "npm test").Should().Be("等目前的指令（npm test）完成後停下，讓 Clode Myriagent 更新");
         CliRestartRules.DescribeAppDrainWaiting(CliRestartState.WaitingBackground, null).Should().Be("等背景工作結束後停下，讓 Clode Myriagent 更新（最多等 30 分鐘）");
+        CliRestartRules.DescribeDrainWaiting(CliRestartState.WaitingBackground, "Codex", null)
+            .Should().Be("等背景工作結束後停下，讓 Codex 更新", "CLI 更新等不到就放棄，不會停掉背景工作：不寫上限");
     }
 
     [Fact]
     public void 標頭的已等待時間_只有還在等與停下等更新的狀態帶()
     {
-        Enum.GetValues<CliRestartState>().Where(CliRestartRules.ShowsWaitTime).Should().Equal(
+        Enum.GetValues<CliRestartState>().Where(s => CliRestartRules.ShowsWaitTime(s, drain: true)).Should().Equal(
             CliRestartState.WaitingTool, CliRestartState.WaitingUser, CliRestartState.WaitingBackground, CliRestartState.WaitingTurn,
             CliRestartState.WaitingUpdate, CliRestartState.AppUpdate);
+        Enum.GetValues<CliRestartState>().Where(s => CliRestartRules.ShowsWaitTime(s, drain: false)).Should().Equal(
+            new[] { CliRestartState.WaitingTool, CliRestartState.WaitingUser, CliRestartState.WaitingUpdate, CliRestartState.AppUpdate },
+            "一般換版照舊用原本的版本做完才換，不是在等換版：不計時");
     }
+
+    [Fact]
+    public void 一般換版_這一輪與背景工作照舊用原本的版本做完_更新屏障的不算()
+    {
+        Enum.GetValues<CliRestartState>().Where(s => CliRestartRules.FinishesOnOldVersion(s, drain: false)).Should().Equal(
+            CliRestartState.WaitingBackground, CliRestartState.WaitingTurn);
+        Enum.GetValues<CliRestartState>().Where(s => CliRestartRules.FinishesOnOldVersion(s, drain: true)).Should().BeEmpty("要換檔：等它們停下才能更新");
+        CliRestartRules.FinishesOnOldVersion(null, drain: false).Should().BeFalse();
+    }
+
+    [Fact]
+    public void 背景工作擋著更新的說明_幾個對話_下一步怎麼做()
+        => CliRestartRules.BackgroundHoldsUpdate(AgentProvider.Codex, 2).Should().Be(
+            "還有 2 個對話的背景工作在跑，更新 Codex 會停掉它們，所以這次沒有更新；背景工作結束後再更新，或更新時按「現在中斷」");
 
     // ───── 不自動接續（7.7）─────
 
@@ -349,7 +368,18 @@ public class CliRestartRulesTests
         CliRestartRules.FindRisk("讀取檔案", "read", @"C:\repo\scripts\deploy.ps1", null).Should().BeNull();
         CliRestartRules.FindRisk("搜尋內容", "search", "git push", null).Should().BeNull();
         CliRestartRules.FindRisk("讀取網頁", "web", "https://docs.example.com/deploy", null).Should().BeNull();
-        CliRestartRules.FindRisk("子代理", "agent", "發佈", "請執行 git push 把修正推上去").Should().NotBeNull("子代理裡可能跑任何指令");
+    }
+
+    [Fact]
+    public void 高風險_子代理看標題與它最後在做的事_不看給它的提示()
+    {
+        CliRestartRules.FindRisk("子代理", "agent", "農作物換成擬真模型", "做完之後不要 git push，由我來推").Should().BeNull(
+            "提示常寫著做完怎麼交付、不准做什麼，不代表它做到那裡（以前因此沒有自動請代理確認）");
+        CliRestartRules.FindRisk("子代理", "agent", "農作物換成擬真模型", "提示", output: "▸ 執行指令：git push origin main\n▸ 讀取檔案：a.ts").Should().BeNull("推過了、之後在做別的");
+        CliRestartRules.FindRisk("子代理", "agent", "農作物換成擬真模型", "提示", output: "▸ 讀取檔案：a.ts\n▸ 執行指令：git push origin main")!
+            .RuleId.Should().Be("git-push", "最後在做的就是推送：推到哪一步不知道");
+        CliRestartRules.FindRisk("子代理", "agent", "git push 到實機", null).Should().NotBeNull("標題就寫著要做的事");
+        CliRestartRules.FindRisk("子代理", "agent", "整理文件", null, output: null).Should().BeNull();
     }
 
     [Theory]
@@ -433,8 +463,8 @@ public class CliRestartRulesTests
         CliRestartRules.DescribeState(CliRestartState.WaitingTool, AgentProvider.Claude, "2.1.297", "npm test").Should().Be("CLI 已更新到 2.1.297，等目前的指令（npm test）完成後切換");
         CliRestartRules.DescribeState(CliRestartState.WaitingTool, AgentProvider.Claude, null).Should().Be("CLI 已更新，等目前的工具完成後切換", "版本不明");
         CliRestartRules.DescribeState(CliRestartState.WaitingUser, AgentProvider.Claude, "2.1.297").Should().Be("CLI 已更新到 2.1.297，等你回應後切換");
-        CliRestartRules.DescribeState(CliRestartState.WaitingBackground, AgentProvider.Claude, "2.1.297").Should().Be("CLI 已更新到 2.1.297，等背景工作結束後切換（最多等 30 分鐘）");
-        CliRestartRules.DescribeState(CliRestartState.WaitingTurn, AgentProvider.Codex, "0.162.0").Should().Be("CLI 已更新到 0.162.0，這一輪結束後切換");
+        CliRestartRules.DescribeState(CliRestartState.WaitingBackground, AgentProvider.Claude, "2.1.297").Should().Be("CLI 已更新到 2.1.297，背景工作照舊用原本的版本做完，結束後才換");
+        CliRestartRules.DescribeState(CliRestartState.WaitingTurn, AgentProvider.Codex, "0.162.0").Should().Be("CLI 已更新到 0.162.0，這一輪照舊用原本的版本做完，結束後才換");
         CliRestartRules.DescribeState(CliRestartState.WaitingUpdate, AgentProvider.Codex, "0.162.0").Should().Be("等待 Codex 更新完成…");
         CliRestartRules.DescribeState(CliRestartState.Restarting, AgentProvider.Claude, "2.1.297").Should().Be("正在以 Claude Code 2.1.297 重新啟動…");
         CliRestartRules.DescribeState(CliRestartState.Restarting, AgentProvider.Claude, null).Should().Be(CliRestartRules.RestartingStatus);
