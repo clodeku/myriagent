@@ -775,8 +775,12 @@ internal enum CarriedOutcome
 /// <param name="OutputFile">完整的輸出檔（代理可以自己讀）；沒有是 null</param>
 /// <param name="Why">Lost 的原因（給代理與使用者看的一句話）</param>
 /// <param name="Quiet">不因此叫代理接著處理（使用者自己按了停止）：只在下一則送出時順便告訴代理</param>
+/// <param name="Handoff">
+/// app 更新把那個留守的程序放開、交給新版接回時先記下的（留守的代號）：接回成功就拿掉，接回有結果之前不交給代理；null＝一般的結果
+/// （AgentHub.CarriedDetach.cs；不認得它的舊版會照被中斷的告訴代理——舊版也接不回那個程序）
+/// </param>
 internal sealed record CarriedResult(string Label, CarriedOutcome Outcome, string? Summary = null, string? Output = null, string? OutputFile = null,
-    bool SummaryIsReport = false, string? Why = null, bool Quiet = false);
+    bool SummaryIsReport = false, string? Why = null, bool Quiet = false, string? Handoff = null);
 
 /// <summary>背景工作健檢的檢查紀錄（<see cref="AgentConversation.BackgroundWatch"/>；整個換掉、不就地改）</summary>
 /// <param name="Sent">自動請代理檢查的時間（只留 24 小時內的：限制一個對話一天檢查幾次）</param>

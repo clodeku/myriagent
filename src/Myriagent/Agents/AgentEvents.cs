@@ -353,8 +353,12 @@ internal sealed record AgentBackgroundCommandFinishedEvent(string ToolId, string
 /// 沒有是 null。留守的程序（換帳戶之後，AgentHub.Carried.cs）靠它把結果交給新帳戶的代理
 /// </param>
 /// <param name="SummaryIsReport">結束時：Summary 就是子代理最後的回報（summary_is_report）</param>
+/// <param name="FromSubagent">
+/// 是子代理自己開始的（tool_use_id 是子代理的工具呼叫）：結果由 CLI 交給那個子代理，主對話的代理沒有在等它。
+/// 背景子代理常把建置、測試放到背景再等
+/// </param>
 internal sealed record AgentTaskLifecycleEvent(string TaskId, bool Ended, string? TaskType, string? Description, string? ToolUseId, bool? Backgrounded,
-    string? Status, string? Summary, string? OutputFile = null, bool SummaryIsReport = false) : AgentEvent;
+    string? Status, string? Summary, string? OutputFile = null, bool SummaryIsReport = false, bool FromSubagent = false) : AgentEvent;
 
 /// <summary>CLI 程序結束（正常關閉或崩潰）</summary>
 /// <param name="ProcessInstance">結束的程序實例（AgentProcessStartedEvent 發過的）：中樞把這個實例的 Waiting 卡片作廢；null＝不明</param>

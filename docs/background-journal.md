@@ -74,9 +74,12 @@
 | `carry.start` | 換帳戶時把原本的程序留下來 | `from`（原帳戶）、`to`（換到的帳戶）、`instance`、`count`、`tools`、`carried`（這個對話現在留了幾個程序） |
 | `carry.work` | 留守的程序回報的背景工作清單變了 | `from`、`count`、`was`（之前幾個）、`tools` |
 | `carry.result` | 留守的一個背景工作有結果了（之後交給代理） | `from`、`label`、`outcome`（`Completed`／`Failed`／`Stopped`／`Lost`）、`why`（被中斷的原因）、`quiet`（使用者自己停的：不交給代理）、`summaryChars`、`outputChars`、`sec`（留守了多久） |
+| `carry.subagentTask` | 留守的程序裡，子代理自己開的背景工作結束：CLI 已經交給那個子代理，不當成結果 | `from`、`taskId`、`status`、`summary` |
 | `carry.interrupt` | 留守的程序自己開了一輪（CLI 在背景工作完成後叫回代理），馬上停下 | `from`、`n`（清單沒變、連續第幾次；超過 8 次就結束那個程序）、`count` |
 | `carry.request` | 留守的程序要核准、提問或確認計畫：自動回覆 | `from`、`kind`（`approval`／`question`／`plan`）、`allowed`（換走當時是完全自動的核准才允許）、`what` |
-| `carry.end` | 留守的程序關掉了 | `from`、`how`：`done`（背景工作都結束了）／`processExit`、`processGone`（程序意外結束）／`interruptLimit`／`accountRemoved`／`cliUpdate`（這種 CLI 要更新，使用者按了現在中斷）／`delete`／`appExit`；`left`、`tools`（關掉時還在跑的）、`interrupts`、`sec` |
+| `carry.end` | 留守的程序關掉了 | `from`、`how`：`done`（背景工作都結束了）／`processExit`、`processGone`（程序意外結束）／`interruptLimit`／`accountRemoved`／`cliUpdate`（這種 CLI 要更新，使用者按了現在中斷）／`delete`／`appExit`／`attachFailed`（換版後接不回去）；`left`、`tools`（關掉時還在跑的）、`interrupts`、`sec` |
+| `carry.detached` | app 更新排空的最後一步：放開留守的程序（留在代理主機，由新版接回） | `from`、`ok`；成功時 `count`（帶著幾個背景工作），放不開時 `why` |
+| `carry.attach` | 接回留守的程序（新版啟動後、或放棄更新時就地） | `from`、`ok`（false＝接不回去：那個程序結束掉，接著一筆 `how: "attachFailed"` 的 `carry.end`，背景工作當成被停掉告訴代理）、`afterAppRestart`、`count` |
 | `carry.continue` | 留守的背景工作有結果，中樞隱藏送出交給代理 | `continues`（第幾次，和 `bg.continue` 共用上限）、`results`、`stillRunning` |
 | `carry.notContinued` | 有結果但不自動交給代理（附在使用者的下一則訊息） | `why`：`queuePaused` 或 `limit`；`results`（幾個） |
 
@@ -84,8 +87,8 @@
 
 | ev | 何時 | 主要欄位 |
 |---|---|---|
-| `task.start` | CLI 的 `task_started`。前景、背景的指令與子代理都會發 | `taskId`、`type`（`local_bash`、`local_agent`、`monitor`…）、`desc`、`toolId`、`background` |
-| `task.end` | `task_notification` | `taskId`、`type`、`status`（`completed`／`stopped`／`failed`／`killed`）、`summary`、`background` |
+| `task.start` | CLI 的 `task_started`。前景、背景的指令與子代理都會發 | `taskId`、`type`（`local_bash`、`local_agent`、`monitor`…）、`desc`、`toolId`、`background`、`subagent`（子代理自己開的） |
+| `task.end` | `task_notification` | `taskId`、`type`、`status`（`completed`／`stopped`／`failed`／`killed`）、`summary`、`background`、`subagent` |
 
 重開時被丟下的背景工作，新程序 `--resume` 後回報成 `status: stopped`，摘要是「Orphaned by a previous Claude Code process exit…」。但 CLI 會把逐字稿裡沒看到結束通知的背景工作整批這樣回報，其中大多早就結束了（2026-10-27 的 27 筆全是，多半是滿 30 分鐘被停掉的監看）：同一個 `conv` 的 `taskId` 之前已經有 `task.end` 的不是被丟下，日誌裡有 `task.start` 卻沒有結束的才是被強迫中止的證據（`bg_journal.py` 照這樣分開列）。
 
@@ -131,7 +134,7 @@
 
 | ev | 何時 | 主要欄位 |
 |---|---|---|
-| `update.state` | app 更新的階段或阻擋原因變了 | `stage`、`blocker`、`staged`、`userRequested`；被擋著時另有 `bgBlockers`：背景工作擋著更新的對話（`conv`、`title`、`why`、`running`、`bgCount`）。`why` 是為什麼放不開（代碼同 `restart.keep` 的 `why`；另有 `cannotDetach`〔這次排空試過放不開〕、`situation:<情況>`〔照規則不放的情況〕、`carried`〔背景工作在換帳戶時留下來的舊程序裡，留守的程序不跨 app 換版〕）——放得開的對話不擋更新，所以「背景工作還在跑」擋著時先看這一欄 |
+| `update.state` | app 更新的階段或阻擋原因變了 | `stage`、`blocker`、`staged`、`userRequested`；被擋著時另有 `bgBlockers`：背景工作擋著更新的對話（`conv`、`title`、`why`、`running`、`bgCount`）。`why` 是為什麼放不開（代碼同 `restart.keep` 的 `why`；另有 `cannotDetach`〔這次排空試過放不開〕、`situation:<情況>`〔照規則不放的情況〕、`carried` 或 `carried:<原因>`〔背景工作在換帳戶時留下來的舊程序裡，而那個程序放不開：原因是那個會話的代碼、`cannotDetach`；2026-12-25 之前的版本留守的程序一律不跨換版，只寫 `carried`〕）——放得開的對話不擋更新，所以「背景工作還在跑」擋著時先看這一欄 |
 | `update.drain` | 開始 app 更新的排空 | `conversations`：每個有程序的對話在做什麼（`running`、`waitingUser`、`remoteControl`、`bg`、`programs`） |
 | `barrier.begin`／`barrier.ready`／`barrier.end` | 每種代理的更新屏障開始、全部停下、結束 | `provider`、`appUpdate`、`closedIdle`、`held`、`outcome`、`sec` |
 | `restart.wait` | 某個對話的換版改了在等什麼 | `state`、`subject`、`waitedSec`、`running`、`bg` |
@@ -183,7 +186,7 @@ python -X utf8 tools/probes/bg_journal.py --dir <別的資料根目錄>\logs\bac
 
 各種問題該看哪些事件：
 
-- **換版為什麼一直沒開始**：看 `update.state` 的 `blocker` 怎麼變。`bgBlockers` 的 `why` 是 `carried`＝那個對話換帳戶前留下的程序還算有背景工作（`carry.start` 之後一直沒有 `carry.work`／結束）：先看那個程序底下還有沒有東西在跑；2026-12-19 查到一個是假的（接回之後沒有重新計時的「等 CLI 自己開一輪」，已修）。`why` 是 `waitingUser` 而 `bgCount` 是空的＝代理自己開的一輪停下來等你回應、其實沒有背景工作（2026-12-23 之前的版本才會這樣擋著，回答那個對話就會繼續；之後的版本不擋）。
+- **換版為什麼一直沒開始**：看 `update.state` 的 `blocker` 怎麼變。`bgBlockers` 的 `why` 是 `carried`＝那個對話換帳戶前留下的程序還算有背景工作（`carry.start` 之後一直沒有 `carry.work`／結束）：2026-12-25 起放得開的留守程序不擋更新（`carry.detached`、`carry.attach`），看到的會是 `carried:<原因>`，照原因查那個會話；之前的版本一律擋著，先看那個程序底下還有沒有東西在跑；2026-12-19 查到一個是假的（接回之後沒有重新計時的「等 CLI 自己開一輪」，已修）。`why` 是 `waitingUser` 而 `bgCount` 是空的＝代理自己開的一輪停下來等你回應、其實沒有背景工作（2026-12-23 之前的版本才會這樣擋著，回答那個對話就會繼續；之後的版本不擋）。
 - **排空卡在哪個對話**：看 `restart.wait`、`restart.snapshot`（`subject` 是在等的工具或卡片）。
 - **哪些背景工作被強迫中止**：
   - 看 `restart.expired`，以及之後同一個 `conv` 的 `restart.call`，它的 `bg` 就是被停掉的。

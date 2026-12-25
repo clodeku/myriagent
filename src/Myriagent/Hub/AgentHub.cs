@@ -1871,7 +1871,16 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             return c.Session;
 
         c.Session?.Dispose();
-        var session = sessionFactory(c.Meta.Provider);
+        var session = NewSession(c, c.Meta.Provider);
+        c.Session = session;
+        OnSessionCreated(c);
+        return session;
+    }
+
+    /// <summary>建立會話並訂閱它的事件：是對話目前的會話就照常處理，是留守的（換帳戶之前的舊程序）交給 OnCarriedEvent，都不是就不理</summary>
+    private IAgentSession NewSession(ConversationState c, AgentProvider provider)
+    {
+        var session = sessionFactory(provider);
         var conversationId = c.Meta.Id;
         session.EventReceived += ev => host.BeginInvoke(() =>
         {
@@ -1883,8 +1892,6 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             else if (state.Carried.Count > 0 && FindCarried(state, session) is { } carried)
                 OnCarriedEvent(state, carried, ev);
         });
-        c.Session = session;
-        OnSessionCreated(c);
         return session;
     }
 
@@ -1892,8 +1899,11 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         => string.IsNullOrWhiteSpace(c.Meta.WorkingDirectory) ? store.GetDefaultWorkingDirectory(c.Meta.Id) : c.Meta.WorkingDirectory!;
 
     private AgentSessionSettings BuildSessionSettings(ConversationState c, string? historyRecap)
+        => BuildSessionSettings(c, historyRecap, accounts.Find(c.Meta.AccountId) ?? throw new InvalidOperationException("這個對話的帳戶已被移除"));
+
+    /// <param name="account">平常是對話目前的帳戶；接回留守的程序時是換走之前的（AgentHub.CarriedDetach.cs）</param>
+    private AgentSessionSettings BuildSessionSettings(ConversationState c, string? historyRecap, AgentAccount account)
     {
-        var account = accounts.Find(c.Meta.AccountId) ?? throw new InvalidOperationException("這個對話的帳戶已被移除");
         var workingDirectory = GetWorkingDirectory(c);
         var conversationDirectory = store.GetConversationDirectory(c.Meta.Id);
         Directory.CreateDirectory(conversationDirectory);

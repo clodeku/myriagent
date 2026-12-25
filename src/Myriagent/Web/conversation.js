@@ -32,6 +32,7 @@ import { tokenCounter } from './tokenfx.js';
 import { runningAccountMenu, runningSwitchConfirm, runningSwitchCommand, pendingSwitchView, accountChipHint, backgroundSwitchConfirm, backgroundSwitchCommand, switchStopsBackground, ownBackground, SWITCH_NOW, SWITCH_NEEDS_WHEN } from './accountrules.js';
 import { SENDING_TIMEOUT_MS, ACCEPTED_LINGER_MS, matchSent, queuedSent, rejectedSent, sendKey, failureOf, failureUpdates } from './sendrules.js';
 import { pauseFramedVideos } from './framedvideo.js';
+import { firstUrl } from './imagefirst.js';
 import { ScrollAnchor } from './scrollanchor.js';
 import { isFlashing } from './attnflash.js';
 import { pickDeviceFolder } from './devicefiles.js';
@@ -1256,7 +1257,7 @@ export class ConvView {
         img.addEventListener('load', done, { once: true });
         img.addEventListener('error', done, { once: true });
         this.preloading.add(img);
-        img.src = url;
+        img.src = firstUrl(url);
       }
     }
   }

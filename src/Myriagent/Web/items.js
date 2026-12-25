@@ -16,6 +16,7 @@ import { diffLangName } from './diffrules.js';
 import { commandLang, commandParts, detailLang, outputLang, guessLang } from './syntaxrules.js';
 import { enhanceMermaidBlock, queueMermaid, flushMermaid } from './mermaid.js';
 import { framedVideo } from './framedvideo.js';
+import { setImage } from './imagefirst.js';
 import { agentUsageView } from './claudeoptrules.js';
 import { noteFieldShown, buildNotes, splitAnswer, NOTE_MAX, progressCells } from './questionrules.js';
 
@@ -1658,7 +1659,8 @@ export function renderMedia(media, ctx) {
     const grid = h('div', { class: 'mgrid n' + Math.min(imgs.length, 4) });
     for (const m of imgs) {
       const b = h('button', { type: 'button', class: 'mimg', title: m.name || m.path || '' },
-        fadeInImg(h('img', { src: m.url, alt: m.name || '', loading: imgLoading(ctx), decoding: 'async', draggable: 'false' })));
+        // 其他電腦的圖（/m/）先放縮圖、看得到才換原圖（imagefirst.js）；這台的檔直接是原圖
+        fadeInImg(setImage(h('img', { alt: m.name || '', loading: imgLoading(ctx), decoding: 'async', draggable: 'false' }), m.url)));
       b.dataset.lbUrl = m.url;
       b.dataset.lbName = m.name || baseName(m.path);
       if (m.path) b.dataset.lbPath = m.path;

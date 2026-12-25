@@ -18,6 +18,9 @@ internal sealed class ClaudeParserCheckpoint
     /// <summary>前景指令的 task_id（結束時的通知不算背景工作完成）</summary>
     public List<string> ForegroundTasks { get; set; } = new();
 
+    /// <summary>子代理自己開始、還沒結束的工作（task_id；舊版寫的沒有）</summary>
+    public List<string> SubagentTasks { get; set; } = new();
+
     /// <summary>待辦清單（TaskCreate／TaskUpdate 累積的，依建立順序）</summary>
     public List<ClaudeTodoCheckpoint> Todos { get; set; } = new();
 
@@ -80,6 +83,7 @@ internal sealed partial class ClaudeStreamParser
             TaskTools = background.Tools,
             TaskTypes = background.Types,
             ForegroundTasks = foregroundTasks.ToList(),
+            SubagentTasks = subagentTasks.Where(id => foregroundTasks.Contains(id) || backgroundTasks.Contains(id)).ToList(),
             Todos = tasks.Select(kv => new ClaudeTodoCheckpoint { Id = kv.Key, Content = kv.Value.Content, ActiveForm = kv.Value.ActiveForm, Status = kv.Value.Status }).ToList(),
             LastModelUsage = CloneUsage(lastModelUsage),
             ContextModel = contextModel,
@@ -107,6 +111,11 @@ internal sealed partial class ClaudeStreamParser
         {
             if (!string.IsNullOrEmpty(id))
                 parser.foregroundTasks.Add(id);
+        }
+        foreach (var id in checkpoint.SubagentTasks ?? new List<string>())
+        {
+            if (!string.IsNullOrEmpty(id))
+                parser.subagentTasks.Add(id);
         }
         foreach (var todo in checkpoint.Todos ?? new List<ClaudeTodoCheckpoint>())
         {

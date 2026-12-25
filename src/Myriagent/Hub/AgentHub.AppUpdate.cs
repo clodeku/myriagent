@@ -66,8 +66,8 @@ internal sealed partial class AgentHub
     /// </summary>
     internal bool BackgroundWorkRunning
         => conversations.Values.Any(BackgroundHoldsUpdate)
-           // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：不跨 app 換版，重啟會停掉它們
-           || conversations.Values.Any(c => !c.IsReplica && HasCarriedWork(c) && IsLive(c));
+           // 換帳戶時留著跑背景工作的舊程序：放得開的由新版接回，放不開的重啟會停掉它們（AgentHub.CarriedDetach.cs）
+           || conversations.Values.Any(c => CarriedHoldsUpdate(c) != null);
 
     /// <summary>
     /// 有沒有開著 Claude Remote Control 的對話可能正從 claude.ai 或 Claude App 在用（設計 9.1 條件 1；AppUpdateRestartRules.IsRemoteInUse）：
@@ -87,6 +87,9 @@ internal sealed partial class AgentHub
     /// 還沒停下的對話一律照「立即套用」停下（ApplyNowForAppOverdue）
     /// </summary>
     private DateTime? appUpdateForcedAt;
+
+    /// <summary>這次排空是使用者自己開了新版的交棒（PrepareForAppUpdateAsync 的 stopsBackground）</summary>
+    private bool appDrainStopsBackground;
 
     /// <summary>強制更新的排空中，還沒停下的對話會在這個時間被照「立即套用」停下（沒有強制時 null；網頁顯示幾點起強制停下）</summary>
     internal DateTime? AppUpdateForceAt => appUpdateForcedAt is { } at && AppUpdateDraining ? at + AppUpdateRestartRules.ForceStopAfter : null;
@@ -132,7 +135,8 @@ internal sealed partial class AgentHub
     /// 全部停下才回 Ready=true；CLI 正在更新（屏障、安裝變動、換檔）時什麼都不停，回 Ready=false。
     /// 建立屏障途中丟例外：已建立的屏障走放棄的路徑收回（AbortAppUpdate，已停下的就地接續），回 Ready=false 並帶原因
     /// </summary>
-    internal Task<AppUpdatePreparation> PrepareForAppUpdateAsync(CancellationToken cancellationToken)
+    /// <param name="stopsBackground">使用者自己開了新版的交棒：留守的程序放不開也照樣交棒（跟著 app 結束），不為它一直等</param>
+    internal Task<AppUpdatePreparation> PrepareForAppUpdateAsync(CancellationToken cancellationToken, bool stopsBackground = false)
     {
         if (disposed)
             return Task.FromResult(new AppUpdatePreparation(Ready: true, 0, 0, 0));
@@ -145,6 +149,7 @@ internal sealed partial class AgentHub
         }
 
         appUpdateForcedAt = null;
+        appDrainStopsBackground = stopsBackground;
         int generation = ++appDrainGeneration;
         var tasks = new List<Task<CliUpdatePreparation>>();
         try
@@ -248,6 +253,8 @@ internal sealed partial class AgentHub
             barrier.Done.TrySetResult(new CliUpdatePreparation(Ready: false, barrier.ClosedIdle, held, busy, reason));
             FinishUpdateBarrier(new CliUpdateCompletion(provider, CliUpdateOutcome.Cancelled, cli.GetIdentity(provider)));
         }
+        // 放開了的留守程序（換帳戶時留下的）就地接回
+        ReattachCarriedAfterAbort();
         var perProvider = new Dictionary<AgentProvider, int>();
         ContinueBackgroundStoppedByApp(stoppedBackground, perProvider);
         ReattachRemoteControls(reattach.Where(c => !stoppedBackground.Contains(c)), perProvider);
@@ -307,6 +314,8 @@ internal sealed partial class AgentHub
             // 排空時放開的程序（背景工作照跑）：新版照這份狀態接回
             if (c.Restart.Plan is { AppUpdate: true, Detached: { } detached } && !c.IsDraft)
                 file.Attached.Add(new ResumeAttached { Id = c.Meta.Id, State = detached, Cards = DetachedCards(c), Subagents = PendingSubagentCards(c), Turn = c.Restart.Plan.Turn });
+            // 換帳戶時留下、一樣放開了的程序（AgentHub.CarriedDetach.cs）
+            file.Carried.AddRange(DetachedCarried(c));
             if (c.Restart.DeferredSend != null && !c.IsDraft)
                 file.DeferredSends.Add(c.Meta.Id);
             // 排空關掉或停下時開著 Remote Control 的：新版沒有自動接續、也沒有延後送出的就重開程序接回遠端工作階段。

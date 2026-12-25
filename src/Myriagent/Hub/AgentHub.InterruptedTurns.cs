@@ -98,7 +98,7 @@ internal sealed partial class AgentHub
     /// 草稿與其他電腦的對話（副本）沒有；已從中樞移除的（刪除中）不寫，否則會重建資料夾
     /// </summary>
     private bool WantsRunMarker(ConversationState c)
-        => (c.Running ? !c.StopRequested : c.RunMarkerWaitingBackground && HasBackgroundWork(c)) && !c.IsReplica && IsLive(c);
+        => (c.Running ? !c.StopRequested : c.RunMarkerWaitingBackground && ExitStopsBackgroundWork(c)) && !c.IsReplica && IsLive(c);
 
     /// <summary>一輪開始（HookTurnStarted）：上次中斷的那一輪不再接續（使用者或代理已經開始新的一輪），寫 running.json</summary>
     private void OnRunMarkerTurnStarted(ConversationState c)
@@ -185,7 +185,7 @@ internal sealed partial class AgentHub
                 DeleteRunMarker(c);
             return;
         }
-        if (!c.Running && c.RunMarkerWaitingBackground && !HasBackgroundWork(c))
+        if (!c.Running && c.RunMarkerWaitingBackground && !ExitStopsBackgroundWork(c))
         {
             if (c.RunMarkerStoppedByApp)
                 return;
@@ -224,8 +224,8 @@ internal sealed partial class AgentHub
         var now = DateTime.Now;
         // WantsRunMarker 成立而沒在執行：上一輪已回覆完、在等背景工作（沒有執行中的工具與等回應的請求）
         bool waitingBackground = !c.Running;
-        // 留守的舊程序（換帳戶時還有背景工作的，AgentHub.Carried.cs）的背景工作一樣會被 app 結束停掉
-        bool background = (c.Session?.HasLiveBackgroundWork ?? false) || HasCarriedWork(c);
+        // 留守的舊程序（換帳戶時還有背景工作的，AgentHub.Carried.cs）的背景工作一樣會被 app 結束停掉；app 更新時由新版接回的不會（AgentHub.CarriedDetach.cs）
+        bool background = (c.Session?.HasLiveBackgroundWork ?? false) || CarriedStoppedByExit(c).Any();
         var risk = (waitingBackground ? null : FindRunningToolRisk(c)) ?? (background ? FindBackgroundToolRisk(c) ?? FindCarriedToolRisk(c) : null);
         var record = new RunningTurnRecord
         {
@@ -238,7 +238,7 @@ internal sealed partial class AgentHub
             BackgroundWork = background,
             WaitingBackground = waitingBackground,
             BackgroundTasks = background
-                ? BackgroundWorkRules.Labels((c.Session?.LiveBackgroundTools ?? Array.Empty<AgentBackgroundTool>()).Concat(CarriedTools(c)))
+                ? BackgroundWorkRules.Labels((c.Session?.LiveBackgroundTools ?? Array.Empty<AgentBackgroundTool>()).Concat(CarriedTools(c, stoppedByExit: true)))
                 : new List<string>(),
             RiskOperation = risk?.Operation,
             CliVersion = CurrentVersionOf(c) ?? c.Meta.LastCliVersion,

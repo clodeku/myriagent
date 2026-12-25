@@ -2511,6 +2511,32 @@ internal sealed partial class ClaudeStreamParser
             recentActions.Remove(recentActionOrder.Dequeue());
     }
 
+    /// <summary>
+    /// 子代理最近的工具呼叫（tool_use_id；task_started 緊接在呼叫之後到，所以只留最近的）與由它們開始、還沒結束的工作（task_id）：
+    /// 子代理自己開的背景指令，結果是 CLI 交給那個子代理的，不是主對話在等的（AgentTaskLifecycleEvent.FromSubagent）
+    /// </summary>
+    private readonly HashSet<string> subagentToolIds = new(StringComparer.Ordinal);
+    private readonly Queue<string> subagentToolOrder = new();
+    private readonly HashSet<string> subagentTasks = new(StringComparer.Ordinal);
+
+    /// <summary>最多記幾次子代理的工具呼叫</summary>
+    internal const int MaxSubagentTools = 2000;
+
+    private void RememberSubagentTool(string? toolUseId)
+    {
+        if (string.IsNullOrEmpty(toolUseId) || !subagentToolIds.Add(toolUseId))
+            return;
+        subagentToolOrder.Enqueue(toolUseId);
+        while (subagentToolOrder.Count > MaxSubagentTools)
+            subagentToolIds.Remove(subagentToolOrder.Dequeue());
+    }
+
+    private void RememberSubagentTask(string? taskId, string? toolUseId)
+    {
+        if (!string.IsNullOrEmpty(taskId) && toolUseId != null && subagentToolIds.Contains(toolUseId))
+            subagentTasks.Add(taskId);
+    }
+
     public string? GetToolName(string toolUseId)
         => toolNames.TryGetValue(toolUseId, out var name) ? name : null;
 
@@ -2728,6 +2754,7 @@ internal sealed partial class ClaudeStreamParser
                     continue;
                 AddNotification(StringOf(block["id"]), StringOf(block["name"]), block["input"] as JObject, result);
                 RememberAction(StringOf(block["id"]), StringOf(block["name"]), block["input"] as JObject);
+                RememberSubagentTool(StringOf(block["id"]));
             }
         }
 
@@ -2840,7 +2867,8 @@ internal sealed partial class ClaudeStreamParser
                 backgroundTasks.AddRange(ids);
                 foreach (var task in tasks)
                 {
-                    MapTaskTool(task.Value<string>("task_id"), task["tool_use_id"]?.Type == JTokenType.String ? task.Value<string>("tool_use_id") : null);
+                    MapTaskTool(StringOf(task["task_id"]), StringOf(task["tool_use_id"]));
+                    RememberSubagentTask(StringOf(task["task_id"]), StringOf(task["tool_use_id"]));
                     RememberTaskType(task);
                 }
                 break;
@@ -2857,13 +2885,14 @@ internal sealed partial class ClaudeStreamParser
                 // 前景的也記下：跑久了被移到背景時 background_tasks_changed 會列著它
                 var toolUseId = message["tool_use_id"]?.Type == JTokenType.String ? message.Value<string>("tool_use_id") : null;
                 MapTaskTool(id, toolUseId);
+                RememberSubagentTask(id, toolUseId);
                 RememberTaskType(message);
                 if (!string.IsNullOrEmpty(id) && toolUseId != null && agentCardIds.Contains(toolUseId))
                     agentTasks.TryAdd(id, toolUseId);
                 // 背景活動日誌（指令與子代理的開始；中樞不據此改畫面）
                 if (!string.IsNullOrEmpty(id))
                     result.Events.Add(new AgentTaskLifecycleEvent(id, Ended: false, ClaudeStreamRules.StringField(message, "task_type"), ClaudeStreamRules.StringField(message, "description"),
-                        toolUseId, backgrounded, Status: null, Summary: null));
+                        toolUseId, backgrounded, Status: null, Summary: null, FromSubagent: subagentTasks.Contains(id)));
                 break;
             }
             case "task_notification":
@@ -2877,11 +2906,14 @@ internal sealed partial class ClaudeStreamParser
                     backgroundTasks.Remove(id);
                     taskTools.Remove(id);
                     taskTypes.Remove(id, out var taskType);
+                    RememberSubagentTask(id, StringOf(message["tool_use_id"]));
+                    bool fromSubagent = subagentTasks.Remove(id);
                     // 背景活動日誌（結束的狀態與摘要；重開時被丟下的是 stopped＋「Orphaned by…」）
                     result.Events.Add(new AgentTaskLifecycleEvent(id, Ended: true, taskType ?? ClaudeStreamRules.StringField(message, "task_type"), null,
                         ClaudeStreamRules.StringField(message, "tool_use_id"), Backgrounded: !foreground, ClaudeStreamRules.StringField(message, "status"), ClaudeStreamRules.StringField(message, "summary"),
                         OutputFile: ClaudeStreamRules.StringField(message, "output_file") is { Length: > 0 } outputFile ? outputFile : null,
-                        SummaryIsReport: message["summary_is_report"]?.Type == JTokenType.Boolean && message.Value<bool>("summary_is_report")));
+                        SummaryIsReport: message["summary_is_report"]?.Type == JTokenType.Boolean && message.Value<bool>("summary_is_report"),
+                        FromSubagent: fromSubagent));
                     // 子代理結束：最後的用量（帶 tool_use_id 與 usage 的才有）
                     if (ClaudeEventRules.Subagent(message, done: true) is { } finished)
                         result.Events.Add(new AgentSubagentUsageEvent(finished));

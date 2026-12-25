@@ -194,8 +194,8 @@ async function serveHub(route, o, api, seen) {
   if (p.startsWith('/api/')) return api.handle(route, url);
   if (p.startsWith('/hubs/')) return route.fulfill({ status: 404, headers: { 'Cache-Control': 'no-store' }, body: '' }); // negotiate：skipNegotiation 時不該有
   if (p.startsWith('/m/') || p.startsWith('/t/')) {
-    // o.media(路徑)：回 route.fulfill 的選項就照它回（例如政策 Off 的影片 403），null 照常回 PNG
-    const r = typeof o.media === 'function' ? o.media(p) : null;
+    // o.media(路徑)：回 route.fulfill 的選項（或 Promise：慢慢回）就照它回（例如政策 Off 的影片 403），null 照常回 PNG
+    const r = typeof o.media === 'function' ? await o.media(p) : null;
     return r ? route.fulfill(r) : mediaResponse(route);
   }
   if (p.startsWith('/f/')) return route.fulfill({ status: 200, headers: { 'Content-Type': MIME['.txt'], 'Cache-Control': 'no-store' }, body: FILE_BODY });

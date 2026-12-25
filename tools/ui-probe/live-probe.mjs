@@ -5613,8 +5613,63 @@ async function runVideoPolicyOff() {
 }
 
 /**
- * 原圖一直載不到時先換成縮圖（2026-12-23 查記錄：手機打開很大的對話，那台來不及在 15 秒內把圖交出來、伺服器回 504，之後三次重試也失敗，
- * 整頁破圖要重新整理才好）：重試用完→顯示 /t/ 的縮圖、回報帶伺服器回的狀態碼；過 30 秒在旁邊再載一次原圖，還是不行就留著縮圖、行了才換回原圖。
+ * 手機打開圖很多的對話（一次要幾十張原圖，來源電腦的 20 個名額占滿，排在後面的回 503，整頁破圖）：
+ * 縮圖馬上都有、原圖只載看得到的而且同時最多 4 張、捲過去的不必載完；停下來之後看得到的都換成原圖，換上去時下面的內容不動
+ */
+async function runImageThumbFirst() {
+  const id = LF.CONV.idle;
+  const N = 48;
+  const body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"><rect width="1600" height="1200" fill="#3a6"/></svg>');
+  let now = 0;
+  let max = 0;
+  const originals = new Set();
+  const thumbs = new Set();
+  const items = [];
+  for (let i = 0; i < N / 4; i++) {
+    items.push({ id: 'g' + i, kind: 'Assistant', status: 'Done', time: NOW - (N - i) * 1000, seq: 100 + i, html: '<p>第 ' + (i + 1) + ' 組圖片：</p>',
+      media: [0, 1, 2, 3].map((k) => ({ url: '/m/d_A-shot' + (i * 4 + k), kind: 'image', name: '圖片 ' + (i * 4 + k + 1) + '.jpg' })) });
+  }
+  const app = await openWithLayout('image-thumb-first', layoutOf([[[id], id]]), {
+    open: {
+      hub: (hub) => hub.onCmd('open', (cmd) => ({ push: [LF.conversationMessage(NOW, cmd.conversationId, TITLE_OF[cmd.conversationId] || '對話', { items })] })),
+      vp: { w: 390, h: 844 }, hasTouch: true, userAgent: IPHONE_UA,
+      media: async (p) => {
+        const m = /^\/(m|t)\/d_A-shot(\d+)$/.exec(p);
+        if (!m) return null;
+        const ok = { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=300' }, body };
+        if (m[1] === 't') { thumbs.add(m[2]); return ok; }
+        originals.add(m[2]);
+        now++;
+        max = Math.max(max, now);
+        await sleep(400);
+        now--;
+        return ok;
+      },
+    },
+  });
+  const { page } = app;
+  await waitLoaded(app, [id]);
+  const seen = () => page.evaluate(() => {
+    const all = Array.from(document.querySelectorAll('.conv .mimg img'));
+    const box = document.querySelector('.conv .scroller').getBoundingClientRect(); // 標題列、輸入區後面的不算看得到
+    const vis = all.filter((i) => { const r = i.getBoundingClientRect(); return r.bottom > box.top + 1 && r.top < box.bottom - 1 && r.height > 0; });
+    return { total: all.length, broken: all.filter((i) => i.complete && i.naturalWidth === 0).length, visible: vis.length,
+      visibleOriginal: vis.filter((i) => new URL(i.src).pathname.startsWith('/m/')).length, any: all.filter((i) => i.complete && i.naturalWidth > 0).length };
+  });
+  const early = await until(async () => { const s = await seen(); return s.total >= 12 && s.any === s.total ? s : null; }, 6000);
+  const settled = await until(async () => { const s = await seen(); return s.visible > 0 && s.visibleOriginal === s.visible ? s : null; }, 8000);
+  await sleep(600);
+  const asked = originals.size;
+  await shot(app, 'hub-image-thumb-first-390');
+  check('hubImageThumbFirst', !!early && early.broken === 0 && !!settled && settled.broken === 0 && max > 0 && max <= 4 && asked < settled.total && asked >= settled.visible,
+    { early, settled, maxAtOnce: max, originalsAsked: asked, thumbsAsked: thumbs.size });
+  await HP.closePage(app);
+}
+
+/**
+ * 原圖一直載不到（手機打開很大的對話，那台來不及在 15 秒內把圖交出來、伺服器回 504，之後三次重試也失敗，
+ * 整頁破圖要重新整理才好）：一開始就是 /t/ 的縮圖（imagefirst.js），從頭到尾沒有破圖；重試用完回報帶伺服器回的狀態碼；
+ * 過 30 秒在旁邊再載一次原圖，還是不行就留著縮圖、行了才換成原圖。
  * 計時器用 Playwright 的假時鐘推進（重試合計約 18.5 秒＋30 秒）
  */
 async function runImageThumbFallback() {
@@ -5654,9 +5709,12 @@ async function runImageThumbFallback() {
   };
   // 三次重試：每一次都等到伺服器真的被問過，再推進到下一次
   const tries = [];
+  const first = await until(async () => { const i = await img(); return i && i.src === thumb && i.ok ? i : null; }, 5000);
   for (const [wait, want] of [[0, 1], [1500, 2], [5000, 3], [12000, 4]]) {
     if (wait) await advance(wait + 100);
-    tries.push(!!(await until(() => (asked >= want ? true : null), 4000)));
+    const got = !!(await until(() => (asked >= want ? true : null), 4000));
+    const i = await img();
+    tries.push(got && !!i && i.src === thumb && i.ok);
   }
   const fallback = await until(async () => { const i = await img(); return i && i.src === thumb && i.ok ? i : null; }, 5000);
   const final = await until(() => reports().find((r) => JSON.stringify(r).includes('重試後仍失敗')) || null, 5000);
@@ -5672,7 +5730,7 @@ async function runImageThumbFallback() {
   await advance(9000);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   const restored = await until(async () => { const i = await img(); return i && i.src === media && i.ok ? i : null; }, 5000);
-  check('hubImageThumbFallback', tries.every(Boolean) && !!fallback && !!final && JSON.stringify(final).includes('伺服器回 504 timeout') && !!again
+  check('hubImageThumbFallback', !!first && tries.every(Boolean) && !!fallback && !!final && JSON.stringify(final).includes('伺服器回 504 timeout') && !!again
     && !!kept && kept.src === thumb && kept.ok && !!restored, { tries, fallback, final, again, kept, restored, asked });
   await HP.closePage(app);
 }
@@ -7465,6 +7523,7 @@ const SCENARIOS = [
   { checks: ['hubFileOutsideTransfer', 'hubMobileFileOutsideShare'], run: runFileOutside },
   { checks: ['hubVideoPolicyOff'], run: runVideoPolicyOff },
   { checks: ['hubImageThumbFallback'], run: runImageThumbFallback },
+  { checks: ['hubImageThumbFirst'], run: runImageThumbFirst },
   { checks: ['desktopReplicaMedia'], run: runDesktopReplicaMedia },
   { checks: ['desktopReplicaMediaLate'], run: runDesktopReplicaMediaLate },
   { checks: ['hubLongTasks'], run: runLongTasks },

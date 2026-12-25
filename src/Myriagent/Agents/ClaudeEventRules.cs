@@ -212,7 +212,26 @@ internal static class ClaudeEventRules
     /// level 是 info 的只在終端機的逐字稿模式顯示，不畫
     /// </summary>
     public static string? Informational(JObject message)
-        => Str(message, "level") is "notice" or "warning" or "suggestion" && Str(message, "content") is { } text ? Append("Claude 說明", text) : null;
+        => Str(message, "level") is "notice" or "warning" or "suggestion" && Str(message, "content") is { } text ? Append("Claude 說明", InformationalText(text)) : null;
+
+    private static readonly Regex CompactWindowRaised = new(@"^Raised this conversation's auto-compact window from (\S+) to (\S+) tokens", RegexOptions.CultureInvariant);
+
+    private static readonly Regex SafeguardsStopped = new(@"^(.{1,40}?)'s safeguards stopped the response above\b.*continuing once", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    /// <summary>
+    /// CLI 常出現的英文說明換成中文（換帳戶之後幾乎每次都有第一種）；
+    /// 不認得的（hook 的訊息、以後的新說明、改了說法的）照原文
+    /// </summary>
+    internal static string InformationalText(string text)
+    {
+        if (text.StartsWith("Claude can't use thinking from another organization", StringComparison.Ordinal))
+            return "換到另一個帳戶之後，Claude 之前的思考內容用不到了（對話內容都還在；思考沒有刪除，換回原本的帳戶又能用）。接下來的回覆可能慢一點、多用一些 token：Claude 要把這個對話重讀一遍。";
+        if (CompactWindowRaised.Match(text) is { Success: true } raised)
+            return $"這個對話的自動壓縮上限從 {raised.Groups[1].Value} 提高到 {raised.Groups[2].Value} tokens（輸入 /context 可以看原因）";
+        if (SafeguardsStopped.Match(text) is { Success: true } stopped)
+            return $"{stopped.Groups[1].Value} 的安全機制停下了上面那則回覆，Claude 帶著這項說明接著做一次";
+        return text;
+    }
 
     /// <summary>notification {key, text, priority, color}：CLI 要使用者知道的事（Fast 點數用完、模型被政策拒絕…）；color 是 error 時當成錯誤</summary>
     public static (string Text, bool IsError)? Notification(JObject message)

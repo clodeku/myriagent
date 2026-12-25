@@ -65,6 +65,9 @@ internal sealed partial class BrowserGateway(
 
     /// <summary>目前快照裡帳戶與電腦的連結（<see cref="BrowserDraftRules.LinksOf"/>；只在迴圈裡讀寫）</summary>
     private string accountLinks = string.Empty;
+
+    /// <summary>目前快照裡各電腦的名稱與撤銷（<see cref="BrowserDraftRules.DeviceNamesOf"/>；只在迴圈裡讀寫）</summary>
+    private string deviceNames = string.Empty;
     private long? lastReadAt;
     private long? retryAt;
     private int failures;
@@ -242,7 +245,6 @@ internal sealed partial class BrowserGateway(
         retryAt = null;
         lastReadAt = now;
         var previous = snapshot;
-        var devicesVersion = versions[BrowserParts.Devices];
         Update(BrowserParts.Accounts, previous?.AccountsJson, next.AccountsJson, json => "{\"type\":\"accounts\",\"accounts\":" + json + "}");
         // 草稿的帳戶（步 13）：帳戶快照變了才重新解析
         if (previous is null || !string.Equals(previous.AccountsJson, next.AccountsJson, StringComparison.Ordinal))
@@ -255,9 +257,15 @@ internal sealed partial class BrowserGateway(
             accountLinks = links;
         }
         Update(BrowserParts.Devices, previous?.DevicesJson, next.DevicesJson, json => "{\"type\":\"devices\",\"devices\":" + json + "}");
-        // 裝置目錄變了（改名、撤銷）：對話清單與開著的標頭帶裝置名稱，跟著重送（WP4.2 步 10）
-        if (previous is not null && versions[BrowserParts.Devices] != devicesVersion)
-            MarkAllConversationDevices();
+        // 裝置目錄變了（改名、撤銷）：對話清單與開著的標頭帶裝置名稱，跟著重送（WP4.2 步 10）。只看名稱與撤銷：電腦清單帶著最後上線時間，
+        // 每次心跳都會變——以前只要有瀏覽器連著，最慢每 15 秒、每有目錄事件就把整張對話表重讀一次、所有開著的標頭重送
+        if (previous is null || !string.Equals(previous.DevicesJson, next.DevicesJson, StringComparison.Ordinal))
+        {
+            var names = BrowserDraftRules.DeviceNamesOf(next.DevicesJson);
+            if (previous is not null && !string.Equals(deviceNames, names, StringComparison.Ordinal))
+                MarkAllConversationDevices();
+            deviceNames = names;
+        }
         Update(BrowserParts.DevicesCli, previous?.DevicesCliJson, next.DevicesCliJson, json => "{\"type\":\"cli\",\"cli\":{},\"devicesCli\":" + json + "}");
         Update(BrowserParts.Settings, previous?.SettingsJson, next.SettingsJson, json => "{\"type\":\"settings\",\"settings\":" + json + "}");
         Update(BrowserParts.Tokens, previous?.TokensJson, next.TokensJson, json => "{\"type\":\"tokens\",\"tokens\":" + json + "}");

@@ -186,6 +186,29 @@ internal static class BrowserDraftRules
         return string.Join('\r', links);
     }
 
+    /// <summary>
+    /// 電腦清單（DeviceView 陣列）裡對話清單與標頭用得到的部分的指紋：每台的名稱、有沒有撤銷。上線狀態另外有通知（presence），
+    /// 最後上線時間、版本這些變了和對話清單無關
+    /// </summary>
+    public static string DeviceNamesOf(string devicesJson)
+    {
+        ArgumentNullException.ThrowIfNull(devicesJson);
+        JArray array;
+        try
+        {
+            array = JArray.Parse(devicesJson);
+        }
+        catch (JsonException)
+        {
+            return string.Empty;
+        }
+        var names = array.OfType<JObject>()
+            .Select(d => (string?)(d["id"] as JValue) + "\n" + (string?)(d["name"] as JValue) + "\n" + (d["revoked"] is JObject ? "x" : string.Empty))
+            .ToList();
+        names.Sort(StringComparer.Ordinal);
+        return string.Join('\r', names);
+    }
+
     /// <summary>newConversation 帶來的 <c>paneId</c>：1～<see cref="MaxPaneIdLength"/> 字的字串原樣送回，其他當成沒帶（null）</summary>
     public static string? PaneId(JToken? token) =>
         token is JValue { Type: JTokenType.String } value && (string?)value is { Length: > 0 and <= MaxPaneIdLength } paneId ? paneId : null;

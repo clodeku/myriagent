@@ -6,6 +6,7 @@
 import { post } from './store.js';
 import * as R from './errorrules.js';
 import { handleImageError } from './mediaretry.js';
+import { handleThumbError, setImageReporter } from './imagefirst.js';
 
 let installed = false;
 let send = null;
@@ -40,11 +41,13 @@ export function installErrorReporting() {
       sending = false;
     }
   };
+  setImageReporter(reportMediaError);
   window.addEventListener('error', (e) => {
     const t = e.target;
     if (t && t !== window && t.nodeType === 1) {
       const tag = String(t.tagName || '').toLowerCase();
-      if (tag === 'img') handleImageError(t, reportMediaError);
+      // 經伺服器轉送的圖先放的縮圖載不到（imagefirst.js）：它自己改載原圖
+      if (tag === 'img') { if (!handleThumbError(t)) handleImageError(t, reportMediaError); }
       else if (tag === 'video' || tag === 'audio' || tag === 'source') send(R.fromMedia(tag, t.currentSrc || t.src || '', location.href));
       return;
     }

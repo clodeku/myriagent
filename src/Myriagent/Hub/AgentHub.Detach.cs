@@ -19,7 +19,7 @@ internal sealed partial class AgentHub
     private bool attachDetachedDone;
 
     /// <summary>app 更新排空放開、還沒接回的程序數（協調器交棒後，宿主據此決定代理主機要留著還是結束）</summary>
-    internal int DetachedProcessCount => conversations.Values.Count(c => c.Restart.Plan is { Detached: not null });
+    internal int DetachedProcessCount => conversations.Values.Sum(c => (c.Restart.Plan is { Detached: not null } ? 1 : 0) + c.Carried.Count(k => k.Detached != null));
 
     /// <summary>排空的最後一步多久看一次（還有對話沒停好、會話一時放不開時）；測試可縮短</summary>
     internal TimeSpan HandoffPoll { get; set; } = TimeSpan.FromMilliseconds(250);
@@ -149,9 +149,9 @@ internal sealed partial class AgentHub
     /// </summary>
     private string? UpdateBlockReason(ConversationState c)
     {
-        // 換帳戶時留著跑背景工作的舊程序（AgentHub.Carried.cs）：不跨 app 換版
-        if (!c.IsReplica && IsLive(c) && HasCarriedWork(c))
-            return "carried";
+        // 換帳戶時留著跑背景工作的舊程序（AgentHub.CarriedDetach.cs）：放得開的由新版接回，不擋
+        if (CarriedHoldsUpdate(c) is { } carried)
+            return carried;
         if (!BackgroundHoldsUpdate(c))
             return null;
         if (c.Restart.Plan is { CannotDetach: true })
@@ -222,9 +222,10 @@ internal sealed partial class AgentHub
                 EvaluateRestart(c);
             var kept = KeptForHandoff();
             int busy = AppUpdateWaitingCount;
-            if (busy == 0 && kept.Count == 0)
+            // 對話目前的程序都停好、放開了：最後放開留守的程序（換帳戶時留下的，AgentHub.CarriedDetach.cs）
+            if (busy == 0 && kept.Count == 0 && DetachCarriedStep(generation) == 0)
             {
-                if (detached > 0)
+                if (DetachedProcessCount > 0)
                     JournalApp("update.detached", new JObject { ["count"] = DetachedProcessCount, ["started"] = detached });
                 return null;
             }
@@ -288,6 +289,7 @@ internal sealed partial class AgentHub
         plan.Detaching = true;
         plan.Restarting = false;
         plan.Waiting = null;
+        PlanCarriedHandoff(c);
         // 接不回去時新版要知道這一輪（或哪些背景工作）沒了：先把 running.json 記成 app 停掉的（接回成功再改回平常的），
         // 之後到有結果為止不重寫（會話沒有程序時寫的快照沒有背景工作的清單）
         if (c.Running)
@@ -438,7 +440,7 @@ internal sealed partial class AgentHub
             else
             {
                 // 背景工作的清單由會話接回時的事件帶回來（可能還在路上）：先照會話現在說的定，清單到了 RefreshRunMarker 會補寫
-                c.RunMarkerWaitingBackground = c.Session is { HasLiveBackgroundWork: true };
+                c.RunMarkerWaitingBackground = c.Session is { HasLiveBackgroundWork: true } || HasCarriedWork(c);
                 if (c.RunMarkerWaitingBackground)
                     WriteRunMarker(c, closedByApp: false);
                 else
@@ -527,9 +529,11 @@ internal sealed partial class AgentHub
         if (attachDetachedDone || disposed)
             return;
         attachDetachedDone = true;
-        var entries = pendingResume?.File?.Attached;
+        var entries = pendingResume?.File?.Attached ?? [];
+        // 留守的程序（換帳戶時留下的，AgentHub.CarriedDetach.cs）
+        var carried = pendingResume?.File?.Carried ?? [];
         var tasks = new List<Task>();
-        if (entries == null || entries.Count == 0)
+        if (entries.Count == 0 && carried.Count == 0)
         {
             // 沒有要接回的（一般啟動、上一版沒有放開程序）：上一個 app 留下的主機手上若還有程序，都是沒人要的
             _ = DiscardUnclaimedAfterAsync(tasks);
@@ -548,6 +552,11 @@ internal sealed partial class AgentHub
             if (entry.Subagents is { Count: > 0 } subagents)
                 c.SubagentCards = new Dictionary<string, string>(subagents.Where(kv => !string.IsNullOrEmpty(kv.Value)), StringComparer.Ordinal);
             tasks.Add(ReattachDetachedAsync(c, state, afterAppRestart: true, entry.Cards, entry.Turn));
+        }
+        foreach (var entry in carried)
+        {
+            if (AttachCarried(entry) is { } attach)
+                tasks.Add(attach);
         }
         _ = DiscardUnclaimedAfterAsync(tasks);
     }

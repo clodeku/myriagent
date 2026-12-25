@@ -81,6 +81,7 @@ internal sealed partial class AgentHub
                     ["desc"] = BackgroundJournalRules.Clip(task.Description),
                     ["toolId"] = task.ToolUseId,
                     ["background"] = task.Backgrounded,
+                    ["subagent"] = task.FromSubagent ? true : null,
                     ["status"] = task.Status,
                     ["summary"] = BackgroundJournalRules.Clip(task.Summary),
                 });

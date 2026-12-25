@@ -39,6 +39,64 @@ internal sealed class ResumeAttached
 }
 
 /// <summary>
+/// 放開的留守程序（<see cref="AppResumeFile.Carried"/>；Hub/AgentHub.CarriedDetach.cs）：換帳戶時還有背景工作、留著跑完的舊程序。
+/// 中樞手上的狀態（帳戶、背景工作的清單、已經有結果的）加上會話給的 State
+/// </summary>
+internal sealed class ResumeCarried
+{
+    /// <summary>對話</summary>
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>這次留守的代號：對上放開時先記的結果（CarriedResult.Handoff）</summary>
+    public string Key { get; set; } = string.Empty;
+
+    [JsonConverter(typeof(StringEnumConverter))]
+    public AgentProvider Provider { get; set; }
+
+    /// <summary>換走之前的帳戶（那個程序繼續用它的登入與額度）</summary>
+    public string AccountId { get; set; } = string.Empty;
+
+    public string AccountLabel { get; set; } = string.Empty;
+
+    public string? Model { get; set; }
+
+    /// <summary>換走當時是完全自動：它要求核准時自動允許</summary>
+    public bool AutoApprove { get; set; }
+
+    /// <summary>已經告訴過接手的代理「還有背景工作在原本的程序裡跑」</summary>
+    public bool Briefed { get; set; }
+
+    /// <summary>開始留守、開始有背景工作的時間（Unix 毫秒）</summary>
+    public long CarriedAt { get; set; }
+
+    public long? Since { get; set; }
+
+    public int Count { get; set; }
+
+    public List<AgentBackgroundTool> Tools { get; set; } = new();
+
+    public List<string>? ToolIds { get; set; }
+
+    /// <summary>Tools 各自的開始時間（同順序，Unix 毫秒）</summary>
+    public List<long> Starts { get; set; } = new();
+
+    public Dictionary<string, string> Labels { get; set; } = new();
+
+    public List<string> Reported { get; set; } = new();
+
+    public List<string> StoppedByUser { get; set; } = new();
+
+    public bool AllStopped { get; set; }
+
+    /// <summary>同 <see cref="ResumeAttached.Cards"/>、<see cref="ResumeAttached.Subagents"/></summary>
+    public Dictionary<string, string> Cards { get; set; } = new();
+
+    public Dictionary<string, string>? Subagents { get; set; }
+
+    public Newtonsoft.Json.Linq.JObject? State { get; set; }
+}
+
+/// <summary>
 /// 放開時還在執行的一輪在中樞這邊的狀態（<see cref="ResumeAttached.Turn"/>）：項目照磁碟上的留著，這裡只記「哪個事件的鍵對到哪個項目」
 /// 與載入紀錄時會被收尾掉的執行中／等待狀態。只加欄位（設計 8.8）；列舉存成名稱
 /// </summary>
@@ -218,6 +276,12 @@ internal sealed class AppResumeFile
     /// 對話還在等背景工作，新版以同一個程序接回、背景工作不中斷
     /// </summary>
     public List<ResumeAttached> Attached { get; set; } = new();
+
+    /// <summary>
+    /// 排空時一樣放開了的留守程序（換帳戶時留下、背景工作還在跑的）。舊版不認得、不會接回：放開時已經先把它們的背景工作記成
+    /// 被中斷的結果（meta 的 CarriedResults），舊版照那個告訴代理
+    /// </summary>
+    public List<ResumeCarried> Carried { get; set; } = new();
 
     /// <summary>
     /// 排空關掉或停下時程序開著 Claude Remote Control 的對話（設計 9.2、9.5）：新版啟動後沒有自動接續、也沒有延後送出的，

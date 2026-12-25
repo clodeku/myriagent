@@ -228,7 +228,13 @@ public sealed class AgentHubStateAfterRestartTests
         s2.SafePoint = false;
         h.Raise(s2, new AgentSafePointChangedEvent(ToolRunning: true, WaitingForUser: false, HasLiveBackgroundWork: false));
 
-        (await h.OnUi(() => h.Hub.PrepareForAppUpdateAsync(CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(10))).Ready.Should().BeTrue();
+        // 留守的程序放不開（假會話預設）：一般的更新會一直等它，強制更新時跟著 app 結束
+        (await h.OnUi(() =>
+        {
+            var preparing = h.Hub.PrepareForAppUpdateAsync(CancellationToken.None);
+            h.Hub.ForceAppUpdate();
+            return preparing;
+        }).WaitAsync(TimeSpan.FromSeconds(10))).Ready.Should().BeTrue();
         var file = JsonConvert.DeserializeObject<AppResumeFile>(JsonConvert.SerializeObject(h.OnUi(() => h.Hub.BuildAppResume("tok", "0.2.1-aaaaaa1", "0.2.2-bbbbbb2"))))!;
         await h.RestartAsync();
 

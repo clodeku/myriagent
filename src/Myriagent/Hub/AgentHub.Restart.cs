@@ -2422,6 +2422,9 @@ internal sealed partial class AgentHub
     /// <summary>測試：這種 CLI 目前的 CliView（含〔熱更新〕欄位；UI 執行緒）</summary>
     internal JObject RenderCliViewForTest(AgentProvider provider) => (JObject)RenderCli()[provider.ToString()]!;
 
+    /// <summary>測試：這個對話現在的標頭</summary>
+    internal JObject RenderHeaderForTest(string conversationId) => RenderHeader(conversations[conversationId]);
+
     /// <summary>測試：對話標頭的 restart 欄位（UI 執行緒）</summary>
     internal JToken RenderHeaderRestartForTest(string conversationId)
         => conversations.TryGetValue(conversationId, out var c) ? RenderHeaderRestart(c) : JValue.CreateNull();

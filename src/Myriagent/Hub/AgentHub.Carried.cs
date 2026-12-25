@@ -20,13 +20,13 @@ namespace Myriagent.Hub;
 /// <item>背景工作都結束（或程序沒了、CLI 要更新、對話被刪）就結束這個程序（<see cref="RetireCarried"/>）</item>
 /// </list>
 /// 留守的背景工作照樣算這個對話的背景工作（標頭與清單、running.json、app 更新的等待），可以看詳細、可以停止。
-/// 沒做的：留守的程序不跨 app 換版（代理主機的交棒只管對話目前的程序），換版照「放不開的背景工作」一直等、強制更新會停掉它們；
+/// app 更新時和對話目前的程序一樣放開、由新版接回（AgentHub.CarriedDetach.cs；放不開的照「放不開的背景工作」一直等、強制更新會停掉它們）。沒做的：
 /// 留守的程序要求核准或提問時一律自動拒絕（完全自動的對話自動允許）
 /// </summary>
 internal sealed partial class AgentHub
 {
     /// <summary>一個留守的舊程序</summary>
-    private sealed class CarriedSession
+    private sealed partial class CarriedSession
     {
         public required IAgentSession Session { get; init; }
 
@@ -124,8 +124,9 @@ internal sealed partial class AgentHub
     /// <summary>
     /// 留守的程序還在跑的背景工作（running.json、接續訊息列出的）：已經有結果的不算（Claude 的結束通知比清單早到，清單還沒更新）
     /// </summary>
-    private static IEnumerable<AgentBackgroundTool> CarriedTools(ConversationState c)
-        => LiveCarried(c).SelectMany(k => k.Work.Tools.Where(t => string.IsNullOrEmpty(t.StopId) || !k.Reported.Contains(t.StopId)));
+    /// <param name="stoppedByExit">只列跟著 app 結束的（要由新版接回的不算；running.json）</param>
+    private static IEnumerable<AgentBackgroundTool> CarriedTools(ConversationState c, bool stoppedByExit = false)
+        => (stoppedByExit ? CarriedStoppedByExit(c) : LiveCarried(c)).SelectMany(k => k.Work.Tools.Where(t => string.IsNullOrEmpty(t.StopId) || !k.Reported.Contains(t.StopId)));
 
     /// <summary>留守的程序還在跑的背景工作數（對不到工具的也算；已經有結果、清單還沒更新的不算）</summary>
     private static int CarriedRunningCount(ConversationState c)
@@ -385,6 +386,13 @@ internal sealed partial class AgentHub
     /// <summary>Claude 的背景工作結束（task_notification）：摘要（背景子代理的是它的回報）與輸出檔的尾端就是結果</summary>
     private void OnCarriedTaskEnded(ConversationState c, CarriedSession carried, AgentTaskLifecycleEvent task)
     {
+        // 子代理自己開的背景指令：結果 CLI 已經交給那個子代理（它還在原本的程序裡接著做），主對話要等的是子代理的回報。
+        // 常派背景子代理的對話以前會一直為了這種中間指令把代理隱藏叫起來
+        if (task.FromSubagent)
+        {
+            Journal("carry.subagentTask", c, new JObject { ["from"] = carried.AccountId, ["taskId"] = task.TaskId, ["status"] = task.Status, ["summary"] = BackgroundJournalRules.Clip(task.Summary) });
+            return;
+        }
         var tool = carried.Work.Tools.FirstOrDefault(t => t.StopId == task.TaskId);
         // 不在清單裡的（沒對到工具的背景工作）：清單的數量比對到工具的多才可能是它
         if (tool == null && !carried.Labels.ContainsKey(task.TaskId) && carried.Work.Count <= carried.Work.Tools.Count)
@@ -562,6 +570,11 @@ internal sealed partial class AgentHub
             return;
         carried.Retired = true;
         c.Carried.Remove(carried);
+        // 程序放開在代理主機上的（app 更新的交棒途中帳戶被移除…）：那個程序沒有人要了；正在接回的由 ReattachCarriedAsync 收掉
+        ForgetHandoffResults(c, carried);
+        if (carried.Detached is { } detached && !carried.Attaching)
+            DiscardDetached(detached);
+        carried.Detached = null;
         bool results = false;
         // 從清單消失、一直沒等到結束事件的：只知道結束了
         foreach (var tool in carried.Unreported.ToList())
@@ -651,7 +664,8 @@ internal sealed partial class AgentHub
         foreach (var c in conversations.Values.Where(c => c.Carried.Count > 0 && !c.IsReplica && IsLive(c)).ToList())
         {
             bool reattached = c.Restart.Plan is { Detached: not null };
-            foreach (var carried in c.Carried.Where(k => !k.Retired))
+            // 放開了、由新版接回的（AgentHub.CarriedDetach.cs）不會跟著結束：放開時已經先記好接不回去時的結果
+            foreach (var carried in c.Carried.Where(k => !k.Retired && k.Detached == null))
             {
                 foreach (var tool in carried.Unreported)
                     AddCarriedResult(c, carried, tool.StopId, EndedWithoutDetail(carried, tool));
@@ -665,17 +679,23 @@ internal sealed partial class AgentHub
     /// <summary>留守的程序還在跑的背景工作都記成被中斷；回傳有沒有記下</summary>
     private bool AddLostWork(ConversationState c, CarriedSession carried, string why)
     {
-        if (carried.Work.Count < 1)
-            return false;
         bool added = false;
-        var lost = carried.Work.Tools.Where(t => string.IsNullOrEmpty(t.StopId) || !carried.Reported.Contains(t.StopId)).ToList();
-        foreach (var tool in lost)
-            added |= AddCarriedResult(c, carried, tool.StopId, new CarriedResult(CarriedWorkRules.Label(tool), CarriedOutcome.Lost, Why: why));
+        foreach (var (stopId, result) in LostResults(carried, why))
+            added |= AddCarriedResult(c, carried, stopId, result);
+        return added;
+    }
+
+    /// <summary>留守的程序還在跑的背景工作各自「被中斷」的結果（已經有結果的不算）</summary>
+    private static List<(string? StopId, CarriedResult Result)> LostResults(CarriedSession carried, string why)
+    {
+        if (carried.Work.Count < 1)
+            return [];
+        var lost = carried.Work.Tools.Where(t => string.IsNullOrEmpty(t.StopId) || !carried.Reported.Contains(t.StopId))
+            .Select(t => (t.StopId, new CarriedResult(CarriedWorkRules.Label(t), CarriedOutcome.Lost, Why: why))).ToList();
         // 沒對到工具的背景工作：至少讓代理知道有東西被停了
         if (lost.Count == 0 && carried.Work.Tools.Count == 0)
-            added |= AddCarriedResult(c, carried, null,
-                new CarriedResult(carried.Work.Count > 1 ? $"{carried.Work.Count} 個背景工作" : "背景工作", CarriedOutcome.Lost, Why: why));
-        return added;
+            lost.Add((null, new CarriedResult(carried.Work.Count > 1 ? $"{carried.Work.Count} 個背景工作" : "背景工作", CarriedOutcome.Lost, Why: why)));
+        return lost;
     }
 
     /// <summary>對話被刪、帳戶被移除的對話、app 結束：留守的程序直接關掉（不記結果、不加提示）</summary>
@@ -686,6 +706,9 @@ internal sealed partial class AgentHub
         foreach (var carried in c.Carried.ToList())
         {
             carried.Retired = true;
+            // 對話被刪而程序正放開在代理主機上：沒有人要了（app 結束時留著給新版接回）
+            if (!disposed && carried.Detached is { } detached && !carried.Attaching)
+                DiscardDetached(detached);
             if (!disposed)
                 Journal("carry.end", c, new JObject { ["from"] = carried.AccountId, ["how"] = how, ["left"] = carried.Work.Count > 0 ? carried.Work.Count : null });
             try
@@ -738,7 +761,7 @@ internal sealed partial class AgentHub
     /// <summary>留守的背景工作裡有沒有高風險的操作（部署、推送…；running.json 的 RiskOperation：被 app 結束打斷後不自動接續）</summary>
     private CliRiskMatch? FindCarriedToolRisk(ConversationState c)
     {
-        foreach (var tool in CarriedTools(c))
+        foreach (var tool in CarriedTools(c, stoppedByExit: true))
         {
             if (CliRestartRules.FindRisk(tool.ToolName, tool.ToolKind, tool.Title, tool.Detail, settings.CliRestartRiskExtra, settings.CliRestartRiskDisabled) is { } risk)
                 return risk;
@@ -754,7 +777,7 @@ internal sealed partial class AgentHub
         MarkAccountsDirty();
         UpdateTray();
         // 等背景工作的 running.json：背景工作自己跑完的直接刪（不是跟著程序沒的，不必留著等下次啟動接續）
-        if (endedNormally && !c.Running && c.RunMarkerWaitingBackground && !HasBackgroundWork(c) && !c.RunMarkerStoppedByApp && !c.RunMarkerFrozen && !disposed)
+        if (endedNormally && !c.Running && c.RunMarkerWaitingBackground && !ExitStopsBackgroundWork(c) && !c.RunMarkerStoppedByApp && !c.RunMarkerFrozen && !disposed)
         {
             c.RunMarkerWaitingBackground = false;
             DeleteRunMarker(c);
@@ -772,7 +795,11 @@ internal sealed partial class AgentHub
     /// </summary>
     private bool ContinueAfterCarried(ConversationState c)
     {
-        if (c.CarriedResults.Count == 0 || c.CarriedResults.All(r => r.Quiet))
+        if (c.CarriedResults.Count == 0)
+            return false;
+        // app 更新放開時先記的（接回有結果之前）還不能交（CarriedResultReady）
+        var results = c.CarriedResults.Where(r => CarriedResultReady(c, r)).ToList();
+        if (results.All(r => r.Quiet))
             return false;
         if (disposed || c.Running || c.IsDraft || c.IsReplica || !IsLive(c) || IsRestartInFlight(c) || IsCliUpdateBlocking(c.Meta.Provider))
             return false;
@@ -781,7 +808,6 @@ internal sealed partial class AgentHub
         // 帳戶不能用（被移除、沒登入）：送了只會失敗，留著等使用者處理
         if (accounts.Find(c.Meta.AccountId) == null)
             return false;
-        var results = c.CarriedResults.ToList();
         bool queuePaused = c.Queue.Count > 0;
         var now = BackgroundContinueClock();
         if (queuePaused || !BackgroundWorkRules.CanAutoContinue(c.BackgroundContinueTimes, now))
@@ -796,7 +822,7 @@ internal sealed partial class AgentHub
             SaveConversation(c, saveItems: true);
             return false;
         }
-        c.CarriedResults.Clear();
+        c.CarriedResults.RemoveAll(r => CarriedResultReady(c, r));
         StoreCarriedResults(c);
         c.CarriedNotContinued = 0;
         int continues = BackgroundWorkRules.NoteAutoContinue(c.BackgroundContinueTimes, now);
@@ -843,7 +869,7 @@ internal sealed partial class AgentHub
             return null;
         if (isAnswer || !AccountSwitchRules.ReturnsBeforeSend(text) || c.IsReplica)
             return null;
-        var results = c.CarriedResults.ToList();
+        var results = c.CarriedResults.Where(r => CarriedResultReady(c, r)).ToList();
         var unbriefed = LiveCarried(c).Where(k => !k.Briefed).ToList();
         // 還在跑的（已經有結果、清單還沒更新的不算：Claude 的結束通知比清單早到）
         var running = CarriedTools(c).ToList();
@@ -855,7 +881,7 @@ internal sealed partial class AgentHub
         {
             // 結果那一段也列出還在跑的，不必另外說明
             sb.Append(CarriedWorkRules.ResultsAppendix(results, BackgroundWorkRules.Labels(running)));
-            c.CarriedResults.Clear();
+            c.CarriedResults.RemoveAll(r => CarriedResultReady(c, r));
             StoreCarriedResults(c);
         }
         else
@@ -898,7 +924,7 @@ internal sealed partial class AgentHub
         {
             foreach (var carried in c.Carried.ToList())
             {
-                if (carried.Retired || carried.Draining)
+                if (carried.Retired || carried.Draining || carried.Offline)
                     continue;
                 if (!carried.Session.HasLiveProcess)
                     RetireCarried(c, carried, "processGone", lostWhy: "原本的程序意外結束");

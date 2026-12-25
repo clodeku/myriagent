@@ -1353,7 +1353,8 @@ async function startHub() {
   hubRuns.push(run);
   const hubArgs = ['--data', dataDir, '--environment', 'Development', `--Hub:HttpsPort=${port}`, '--Hub:BindAddress=localhost',
     '--Hub:BelowNormalPriority=false', '--Hub:AdminInbox:PollSeconds=1', '--Hub:Backup:Enabled=false', '--Hub:SelfTest:Enabled=false',
-    `--Hub:Browser:ReconnectGraceMs=${RECONNECT_GRACE_MS}`];
+    `--Hub:Browser:ReconnectGraceMs=${RECONNECT_GRACE_MS}`,
+    '--Hub:Media:MinFreeBytes=1073741824'];   // 正式的下限是 40 GB：開發機的磁碟剩得不多時上傳會回 507，和要驗的事無關
   const logFd = fs.openSync(run.log, 'w');
   run.proc = spawn(hubExe, hubArgs, { cwd: path.dirname(hubExe), env: childEnv(), stdio: ['ignore', logFd, logFd], windowsHide: true });
   run.proc.on('exit', (code) => { run.exit = code; });

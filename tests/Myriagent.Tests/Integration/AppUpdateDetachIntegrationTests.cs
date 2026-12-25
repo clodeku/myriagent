@@ -69,6 +69,107 @@ public sealed class AppUpdateDetachIntegrationTests
             "用 run_command 執行這個指令並等它結束（不要放到背景）：ping -n 31 127.0.0.1。等它結束之後，只回覆 finished 這個字。",
             "finished", "ping -n 31", "我第一則訊息請你執行的指令裡，ping 的 -n 後面是哪個數字？只回覆那個數字", "31");
 
+    // 換帳戶之後留守的程序（AgentHub.CarriedDetach.cs）：背景指令還在原本的程序裡跑時換版，各約 2 輪
+
+    [EnvFact("MYRIAGENT_IT", Reason)]
+    public Task Claude_換到Codex之後_留守的程序還在跑背景指令時換版_新中樞接回_跑完的結果交給Codex()
+        => RunCarriedAsync(AgentProvider.Claude, "haiku",
+            "用 Bash 工具、run_in_background 設成 true，執行 sleep 40 && echo bgdone（只執行這一個指令，不要等它結束、不要查看它），啟動後只回覆 started");
+
+    [EnvFact("MYRIAGENT_IT", Reason)]
+    public Task Codex_換到Claude之後_留守的程序還在跑背景指令時換版_新中樞接回_跑完的結果交給Claude()
+        => RunCarriedAsync(AgentProvider.Codex, "gpt-6-luna",
+            "直接執行這個 PowerShell 指令：`Start-Sleep 40; Write-Output bgdone`（不要用 Start-Process、Start-Job 或任何方式另開程序）。"
+            + "它要跑約 40 秒：執行時只等 1 秒就好，讓它留在終端機裡繼續跑，不要等它結束、也不要再查看它，立刻只回覆 started 這個字。");
+
+    private async Task RunCarriedAsync(AgentProvider from, string model, string prompt)
+    {
+        var sessions = new Sessions();
+        using var hostRoot = new TempDirectory("it-detach-carry");
+        AgentHostClient NewHost() => new(Path.Combine(AppContext.BaseDirectory, AgentHostClient.ExecutableName), hostRoot.Root, hostRoot.Combine("host.log"));
+        using var h = new HubHarness(sessionFactory: sessions.Create);
+        var codex = new AgentAccount { Id = "acc-codex-default", Provider = AgentProvider.Codex, Label = "Codex 本機", SafeMode = true };
+        h.Claude.SafeMode = true;
+        h.Ui.Invoke(() => h.Accounts.Seed(new[] { h.Claude, codex }, AccountStatus.Ready));
+        var (old, next) = from == AgentProvider.Claude ? (h.Claude, codex) : (codex, h.Claude);
+        var first = NewHost();
+        AgentHostClient? second = null;
+        h.Ui.Invoke(() => h.Hub.AttachProcessHost(first));
+
+        try
+        {
+            var id = h.NewConversation(h.Main, old);
+            SetOptions(h, id, model, "low");
+            h.Send(h.Main, id, prompt);
+            await WaitUntilAsync(() => sessions.Count == 1 && sessions[0].Of<AgentTurnCompletedEvent>().Count > 0 && !h.IsRunning(id), "開背景指令的一輪", TurnTimeout);
+            var before = sessions[0];
+            before.Session.HasLiveBackgroundWork.Should().BeTrue("這一輪結束時背景指令還在跑（模型沒照指示、等完了它的話這裡會失敗）");
+            var instance = before.Session.ProcessInstance;
+
+            // 1. 換帳戶：舊程序留守；排空時放開它
+            h.Command(h.Main, "setAccount", new { conversationId = id, accountId = next.Id });
+            SetOptions(h, id, next.Provider == AgentProvider.Claude ? "haiku" : "gpt-6-luna", "low");
+            before.Session.HasLiveProcess.Should().BeTrue("留守");
+            await WaitUntilAsync(() => !h.OnUi(() => h.Hub.BackgroundWorkRunning), "留守的程序放得開：不擋更新", TimeSpan.FromSeconds(20));
+            var preparation = await h.OnUi(() => h.Hub.PrepareForAppUpdateAsync(CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(30));
+            preparation.Ready.Should().BeTrue(preparation.Reason);
+            before.Session.HasLiveProcess.Should().BeFalse("程序交給主機了");
+            h.OnUi(() => h.Hub.DetachedProcessCount).Should().Be(1);
+            ResumeFileStore.Save(AppPaths.Root, h.OnUi(() => h.Hub.BuildAppResume(Token, "0.2.1-aaaaaa1", "0.2.2-bbbbbb2")));
+            var file = ResumeFileStore.Load(AppPaths.Root)!;
+            file.Attached.Should().BeEmpty();
+            file.Carried.Should().ContainSingle(k => k.Id == id && k.AccountId == old.Id);
+
+            // 2. 舊的 app 結束、新版啟動
+            await h.RestartAsync();
+            first.Handoff(TimeSpan.FromMinutes(3)).Should().BeTrue("主機留著放開的程序等新版");
+            second = NewHost();
+            var newHost = second;
+            h.Ui.Invoke(() =>
+            {
+                h.Hub.AttachProcessHost(newHost);
+                h.Hub.ScheduleAppResume(new PendingAppResume(file, ResumeIntentRules.Validate(file, Token, DateTime.UtcNow), "0.2.2", RolledBack: false));
+            });
+            h.Command(h.Main, "ready");
+            await WaitUntilAsync(() => sessions.Count == 2 && sessions[1].Session.HasLiveProcess && sessions[1].Of<AgentProcessStartedEvent>().Count > 0, "新的會話接回留守的程序", TimeSpan.FromSeconds(30));
+            var after = sessions[1];
+            after.Session.ProcessInstance.Should().Be(instance, "同一個程序");
+            after.Session.HasLiveBackgroundWork.Should().BeTrue("背景指令沒有被動到");
+            h.IsRunning(id).Should().BeFalse("不必告訴代理：沒有中斷");
+
+            // 3. 背景指令跑完：結果交給換過去的帳戶的代理，留守的程序收掉
+            await WaitUntilAsync(() => sessions.Count == 3 && sessions[2].Of<AgentTurnCompletedEvent>().Count >= 1 && !h.IsRunning(id), "結果交給新帳戶的代理、它回覆完", TurnTimeout);
+            sessions[2].Of<AgentTurnCompletedEvent>().Last().Event.Outcome.Should().Be(AgentTurnOutcome.Completed);
+            var notice = h.Items(id).Last(i => i.Kind == AgentItemKind.Notice && i.NoticeKind == AgentNoticeKind.BackgroundTask);
+            output.WriteLine($"提示：{notice.Text}");
+            notice.Text.Should().NotContain("停了");
+            h.Conversation(id)!.CarriedResults.Should().BeNull("放開時先記的已經拿掉");
+            await WaitUntilAsync(() => !after.Session.HasLiveProcess, "都結束了：留守的程序收掉", TimeSpan.FromSeconds(20));
+
+            // 4. 新帳戶的代理真的拿到了結果
+            int turns = sessions[2].Of<AgentTurnCompletedEvent>().Count;
+            h.Send(h.Main, id, "剛才結束的背景指令最後印出了哪個英文單字？只回覆那個單字，不要執行任何指令");
+            await WaitUntilAsync(() => sessions[2].Of<AgentTurnCompletedEvent>().Count > turns && !h.IsRunning(id), "問結果的一輪", TurnTimeout);
+            sessions[2].Of<AgentTextCompletedEvent>().Last().Event.Text.Should().Contain("bgdone");
+        }
+        catch (Exception)
+        {
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                output.WriteLine($"── 會話 {i} ──");
+                foreach (var (at, ev) in sessions[i].Of<AgentEvent>().TakeLast(40))
+                    output.WriteLine($"{at:HH:mm:ss.fff} {ev.GetType().Name} {ev}");
+            }
+            WriteLogTail(output);
+            throw;
+        }
+        finally
+        {
+            second?.Dispose();
+            first.Dispose();
+        }
+    }
+
     /// <summary>
     /// Grok 的帳戶同 GrokIntegrationTests：已登入的隔離 GROK_HOME（MYRIAGENT_IT_GROK_HOME，沒設就用探針的 home-a）；
     /// MYRIAGENT_IT_GROK_HOME=default 改用這台系統預設的 ~/.grok（探針的登入過期時用）

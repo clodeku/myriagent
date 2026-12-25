@@ -278,6 +278,32 @@ public class AgentHubCarriedSessionTests
     }
 
     [Fact]
+    public void Claude_子代理自己開的背景指令結束_不當成結果_不叫起代理_子代理的回報照樣交給它()
+    {
+        using var h = Create();
+        var journal = new FakeJournal();
+        h.Ui.Invoke(() => h.Hub.AttachBackgroundJournal(journal));
+        var (id, s1) = IdleWithBackground(h, h.Claude, Sub);
+        // 清單的數量含子代理自己開的指令，工具只列得出主對話的
+        s1.LiveBackgroundTools = [Sub];
+        h.Raise(s1, new AgentBackgroundWorkEvent(2, [Sub], null));
+        Switch(h, id, h.Claude2);
+        int before = h.Items(id).Count;
+
+        h.Raise(s1, new AgentTaskLifecycleEvent("inner", Ended: true, "local_bash", null, "tu-inner", Backgrounded: true, "completed",
+            "Background command \"npm test\" completed (exit code 0)", FromSubagent: true));
+        h.Raise(s1, new AgentBackgroundWorkEvent(1, [Sub], null));
+
+        h.Sessions.Should().ContainSingle("結果是子代理在等的，不必叫起主對話的代理");
+        h.Items(id).Count.Should().Be(before);
+        journal.Of("carry.result").Should().BeEmpty();
+        journal.Of("carry.subagentTask").Single().Value<string>("taskId").Should().Be("inner");
+
+        ClaudeTaskEnded(h, s1, Sub, [], summary: "子代理完成：共三家", report: true);
+        h.Sessions[1].Sent.All.Should().ContainSingle().Subject.Input.Text.Should().Contain("子代理完成：共三家").And.NotContain("npm test");
+    }
+
+    [Fact]
     public async Task Claude_背景子代理的回報_還有別的在跑_結果裡說明_之後的那一個再通知一次()
     {
         using var h = Create();
@@ -619,7 +645,7 @@ public class AgentHubCarriedSessionTests
         var marker = Marker(h, id);
         marker.Should().NotBeNull("背景工作在留守的程序裡：app 結束一樣會停掉它們，要記著");
         marker!.BackgroundTasks.Should().Equal("執行指令：dotnet test 擷取第一批");
-        h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeTrue("留守的程序不跨 app 換版：照放不開的背景工作一直等");
+        h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeTrue("直接開的程序放不開，照放不開的背景工作一直等");
 
         ClaudeTaskEnded(h, s1, Scan, []);
         h.OnUi(() => h.Hub.BackgroundWorkRunning).Should().BeFalse();

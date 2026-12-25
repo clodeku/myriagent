@@ -165,6 +165,37 @@ public class ClaudeSubagentReportTests
         ParseAll(new ClaudeStreamParser(), Notified("toolu_old", "completed", "背景指令跑完")).OfType<AgentSubagentReportEvent>().Should().BeEmpty("不是在等結論的卡片");
     }
 
+    private static string Bash(string id, string? parent) => Line(new
+    {
+        type = "assistant",
+        message = new { id = "msg_" + id, content = new object[] { new { type = "tool_use", id, name = "Bash", input = new { command = "npm test", run_in_background = true } } } },
+        parent_tool_use_id = parent,
+    });
+
+    private static string TaskLine(string subtype, string taskId, string toolUseId) => Line(new
+    {
+        type = "system", subtype, task_id = taskId, tool_use_id = toolUseId, task_type = "local_bash", description = "跑測試", is_backgrounded = true,
+        status = subtype == "task_notification" ? "completed" : null, summary = subtype == "task_notification" ? "Background command \"跑測試\" completed (exit code 0)" : null,
+    });
+
+    [Fact]
+    public void 背景指令_分得出是主對話還是子代理開的_換版接回之後也是()
+    {
+        var before = new ClaudeStreamParser();
+        var started = ParseAll(before, Agent("toolu_A"), Bash("toolu_main", null), TaskLine("task_started", "m1", "toolu_main"),
+                Bash("toolu_sub", "toolu_A"), TaskLine("task_started", "s1", "toolu_sub"), Bash("toolu_sub2", "toolu_A"), TaskLine("task_started", "s2", "toolu_sub2"))
+            .OfType<AgentTaskLifecycleEvent>().ToList();
+        started.Select(t => (t.TaskId, t.FromSubagent)).Should().Equal(("m1", false), ("s1", true), ("s2", true));
+        ParseAll(before, TaskLine("task_notification", "s1", "toolu_sub"), TurnResult).OfType<AgentTaskLifecycleEvent>().Single().FromSubagent.Should().BeTrue();
+
+        var checkpoint = JsonConvert.DeserializeObject<ClaudeParserCheckpoint>(JsonConvert.SerializeObject(before.ExportCheckpoint()))!;
+        checkpoint.SubagentTasks.Should().Equal("s2");
+        var after = ClaudeStreamParser.FromCheckpoint(checkpoint);
+        ParseAll(after, TaskLine("task_notification", "s2", "toolu_sub2"), TaskLine("task_notification", "m1", "toolu_main"))
+            .OfType<AgentTaskLifecycleEvent>().Select(t => (t.TaskId, t.FromSubagent)).Should().Equal(("s2", true), ("m1", false));
+        ClaudeStreamParser.FromCheckpoint(JsonConvert.DeserializeObject<ClaudeParserCheckpoint>("""{"SubagentTasks":null}""")!).BackgroundTaskIds.Should().BeEmpty("舊版寫的沒有這一欄");
+    }
+
     [Fact]
     public void 換版接回之後才結束_過程與結論照樣補得上()
     {

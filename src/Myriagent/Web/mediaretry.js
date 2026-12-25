@@ -94,7 +94,7 @@ const asked = [];
  * 問伺服器一次這個網址為什麼給不出來（只要第一個位元組），寫進回報：img 的 error 事件看不到狀態碼，伺服器與來源電腦的記錄也不一定有。
  * 只問經伺服器轉送的，而且有次數上限；問不成就照沒問的回報
  */
-async function askWhy(url) {
+export async function askWhy(url) {
   const now = Date.now();
   while (asked.length && now - asked[0] > MR.ASK_WINDOW_MS) asked.shift();
   if (!MR.thumbFallbackUrl(url) || asked.length >= MR.ASK_LIMIT) return null;

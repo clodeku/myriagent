@@ -88,6 +88,17 @@ public sealed class ClaudeRefusalAndNotifyTests
         ClaudeEventRules.SameModel(null, null).Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("Claude can't use thinking from another organization\nClaude's earlier thinking was written while you were signed in to another organization, so Claude can't use it now.",
+        "Claude 說明：換到另一個帳戶之後，Claude 之前的思考內容用不到了")]
+    [InlineData("Raised this conversation's auto-compact window from 400k to 453.6k tokens · /context to see why",
+        "Claude 說明：這個對話的自動壓縮上限從 400k 提高到 453.6k tokens（")]
+    [InlineData("Fable 5.2's safeguards stopped the response above · continuing once with that noted",
+        "Claude 說明：Fable 5.2 的安全機制停下了上面那則回覆")]
+    [InlineData("Raised the auto-compact window", "Claude 說明：Raised the auto-compact window")]
+    public void 說明_常見的英文說明換成中文_不認得的照原文(string content, string expected)
+        => ClaudeEventRules.Informational(new JObject { ["content"] = content, ["level"] = "notice" }).Should().StartWith(expected);
+
     [Fact]
     public void 說明_notice_warning_suggestion才顯示()
     {

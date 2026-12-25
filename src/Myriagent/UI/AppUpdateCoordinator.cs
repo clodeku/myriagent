@@ -429,7 +429,7 @@ internal sealed class AppUpdateCoordinator : IAppUpdateCommands, IDisposable
             resumeDeletePending = false;   // 這次排空會用新的 token 覆寫 resume.json，不能再把它刪掉
             WriteResume();
             Publish();
-            var preparing = hub.PrepareForAppUpdateAsync(drainCancel.Token);
+            var preparing = hub.PrepareForAppUpdateAsync(drainCancel.Token, stopsBackground: handover is { SelfRestart: false });
             if (forced)
                 hub.ForceAppUpdate();   // 屏障在 PrepareForAppUpdateAsync 同步的部分就建好了
             var preparation = await preparing;

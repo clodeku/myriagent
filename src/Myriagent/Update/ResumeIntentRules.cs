@@ -133,6 +133,18 @@ internal static class ResumeIntentRules
             c.InterruptedTools = Present(c.InterruptedTools).ToList();
             c.PendingRequests = Present(c.PendingRequests).ToList();
         }
+        raw.Carried = Present(raw.Carried).Where(k => k.State != null && !string.IsNullOrWhiteSpace(k.Id) && !string.IsNullOrWhiteSpace(k.AccountId)).ToList();
+        foreach (var k in raw.Carried)
+        {
+            k.Key ??= string.Empty;
+            k.AccountLabel ??= string.Empty;
+            k.Tools = Present(k.Tools).ToList();
+            k.Starts ??= new();
+            k.Labels ??= new();
+            k.Reported = Present(k.Reported).ToList();
+            k.StoppedByUser = Present(k.StoppedByUser).ToList();
+            k.Cards ??= new();
+        }
         raw.DeferredSends = Present(raw.DeferredSends).Where(id => !string.IsNullOrWhiteSpace(id)).ToList();
         raw.RemoteControl = Present(raw.RemoteControl).Where(id => !string.IsNullOrWhiteSpace(id)).ToList();
 

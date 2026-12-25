@@ -644,6 +644,38 @@ public sealed class BrowserConversationTests
     }
 
     [Fact]
+    public async Task 電腦只有最後上線時間變時_不重讀清單_也不重送標頭()
+    {
+        await using var h = await ConversationHarness.StartAsync();
+        var device = await h.AddDeviceAsync();
+        await h.SeedAsync(device, C1, 1);
+        string Devices(long lastSeen, string name = "辦公室") => $$"""[{"id":"{{device}}","name":"{{name}}","lastSeenAt":{{lastSeen}},"revoked":null}]""";
+        h.Source.Current = h.Source.Current with { DevicesJson = Devices(1) };
+        var (a, _) = await h.ReadyAsync("b1");
+        await h.OpenAsync(a, C1);
+        var full = h.Views.ListFullReads;
+
+        async Task<string[]> AfterAsync(string devices, int count)
+        {
+            h.Source.Current = h.Source.Current with { DevicesJson = devices };
+            h.Gateway.MarkDirty(BrowserParts.Devices);
+            h.Time.Advance(TimeSpan.FromSeconds(1));
+            await h.RunAsync();
+            var messages = await a.TakeAsync(count);
+            await a.AssertNothingAsync("沒有別的");
+            return messages.Select(m => m["type"]!.Value<string>()!).ToArray();
+        }
+
+        // 心跳每 15 秒一次：以前每次都把整張對話表重讀、標頭重送
+        (await AfterAsync(Devices(2), 1)).Should().Equal("devices");
+        (await AfterAsync(Devices(3), 1)).Should().Equal("devices");
+        h.Views.ListFullReads.Should().Be(full);
+
+        (await AfterAsync(Devices(4, "書房"), 3)).Should().Equal(["devices", "header", "composer"], "名稱變了才重讀（這裡的清單內容沒變所以不送：名稱讀自 device_streams）");
+        h.Views.ListFullReads.Should().Be(full + 1);
+    }
+
+    [Fact]
     public async Task 帳戶連結搬到別的帳戶_開著的標頭與清單重送_只有用量變時不送()
     {
         await using var h = await ConversationHarness.StartAsync();

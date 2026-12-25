@@ -143,6 +143,22 @@ public sealed class BrowserDraftRulesTests
     }
 
     [Fact]
+    public void 電腦的名稱_只看名稱與撤銷_上線時間與版本變了不算()
+    {
+        static JObject Device(string id, string name, long lastSeen, bool revoked = false, string version = "0.2.1") => new()
+        {
+            ["id"] = id, ["name"] = name, ["lastSeenAt"] = lastSeen, ["appVersion"] = version, ["online"] = lastSeen % 2 == 0,
+            ["revoked"] = revoked ? new JObject { ["at"] = 1 } : null,
+        };
+        var before = BrowserDraftRules.DeviceNamesOf(new JArray(Device("d1", "甲", 1), Device("d2", "乙", 1)).ToString());
+        BrowserDraftRules.DeviceNamesOf(new JArray(Device("d2", "乙", 8, version: "0.2.2"), Device("d1", "甲", 9)).ToString()).Should().Be(before);
+        BrowserDraftRules.DeviceNamesOf(new JArray(Device("d1", "丙", 1), Device("d2", "乙", 1)).ToString()).Should().NotBe(before, "改名");
+        BrowserDraftRules.DeviceNamesOf(new JArray(Device("d1", "甲", 1, revoked: true), Device("d2", "乙", 1)).ToString()).Should().NotBe(before, "撤銷");
+        BrowserDraftRules.DeviceNamesOf("[]").Should().BeEmpty();
+        BrowserDraftRules.DeviceNamesOf("{").Should().BeEmpty("JSON 不合格");
+    }
+
+    [Fact]
     public void paneId_字串原樣_其他當成沒帶()
     {
         BrowserDraftRules.PaneId("p1").Should().Be("p1");
