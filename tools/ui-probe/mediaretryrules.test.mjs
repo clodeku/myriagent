@@ -106,6 +106,7 @@ test('回報：第一次失敗與重試後仍失敗是兩則（訊息不同，�
 test('原圖一直載入不到：只有經伺服器轉送的原圖有縮圖可以先顯示', () => {
   assert.equal(MR.thumbFallbackUrl('https://agent.example.com/m/AbC_1-2'), 'https://agent.example.com/t/AbC_1-2?s=320');
   assert.equal(MR.thumbFallbackUrl('https://myriagent.local/m/k1'), 'https://myriagent.local/t/k1?s=320', '桌面看其他電腦的對話也是');
+  assert.equal(MR.thumbFallbackUrl('myriagent-agent://myriagent.local/m/k1'), 'myriagent-agent://myriagent.local/t/k1?s=320', 'Mac 版的頁面是自己的協定');
   for (const url of ['https://myriagent.local/media?path=C%3A%5Ca.png', 'https://a.example/t/k1?s=320', 'https://a.example/m/', 'https://a.example/m/a/b', 'data:image/png;base64,AA', '', null])
     assert.equal(MR.thumbFallbackUrl(url), null, String(url));
 });

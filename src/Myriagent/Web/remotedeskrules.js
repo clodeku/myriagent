@@ -58,6 +58,24 @@ export function vkOf(code) {
   return Object.prototype.hasOwnProperty.call(VK, code) ? VK[code] : null;
 }
 
+/** 修飾鍵：Shift、Ctrl、Alt、Windows／⌘ */
+export function isModifierKey(k) {
+  return (k >= 0xa0 && k <= 0xa5) || k === 0x5b || k === 0x5c;
+}
+
+/** 蘋果的鍵盤：瀏覽器給的平台是 Mac、iPhone、iPad */
+export function appleKeyboard(platform) {
+  return /^(Mac|iPhone|iPad)/.test(platform || '');
+}
+
+/**
+ * 這個鍵按下去就要馬上放開：macOS 在按住 ⌘ 的期間不送其他鍵的 keyup（⌘C 只有 ⌘ 的），等它的話那台的 C 會一直按著、
+ * 之後每個按鍵都變成組合鍵（2026-12-26 檢查發現）
+ */
+export function releasesAtOnce(k, metaKey, apple) {
+  return !!apple && !!metaKey && !isModifierKey(k);
+}
+
 /** 送出特殊按鍵（工具列的選單）：label 與依序按下、反序放開的鍵 */
 export const SPECIAL_KEYS = [
   { label: 'Ctrl + Shift + Esc（工作管理員）', keys: [0xa2, 0xa0, 0x1b] },

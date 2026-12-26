@@ -600,7 +600,8 @@ internal sealed class ReplyPrinter(TextWriter stdout, TextWriter stderr, bool js
                 state = "在線，沒有開放（要在那台開「允許其他電腦的代理在這台執行指令」）";
             else
                 state = "在線，可以執行";
-            stdout.WriteLine($"{name}{machine}\t{state}\t{Str(d, "id")}");
+            // 系統影響指令怎麼寫：Mac 預設 zsh，Windows 預設 PowerShell
+            stdout.WriteLine($"{name}{machine}\t{state}\t{(Str(d, "platform") == "mac" ? "Mac" : "Windows")}\t{Str(d, "id")}");
         }
     }
 

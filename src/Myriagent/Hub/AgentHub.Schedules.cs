@@ -309,7 +309,7 @@ internal sealed partial class AgentHub
         var text = item.Title + "\n" + item.Detail;
         if (!ScheduleOriginRules.MayTouch(text))
             return;
-        var hits = ScheduleOriginRules.Parse(text);
+        var hits = ScheduleOriginRules.Parse(text, LocalPathRules.Host);
         if (hits.Count == 0)
             return;
         if (!scheduleTouches.TryGetValue(c.Meta.Id, out var touch) || touch.TurnEnded)
@@ -707,7 +707,7 @@ internal sealed partial class AgentHub
         var last = runs.Count > 0 ? runs[^1] : null;
         // 還沒有自己的紀錄（剛裝好、還沒執行過）：用工作排程器的上次結果
         var lastResult = last != null ? ScheduleResultRules.Classify(last.Code)
-            : t.LastRun != null && ScheduleResultRules.IsFinal(t.LastResult) ? ScheduleResultRules.Classify(t.LastResult) : null;
+            : (t.LastRun != null || t.Ran) && ScheduleResultRules.IsFinal(t.LastResult) ? ScheduleResultRules.Classify(t.LastResult) : null;
         state.Origins.TryGetValue(t.Path, out var originEntry);
         var management = ManagementConversationOf(t.Path);
         var diagnosis = state.Diagnoses.Where(x => x.Path.Equals(t.Path, StringComparison.OrdinalIgnoreCase)).OrderByDescending(x => x.At).FirstOrDefault();
@@ -731,7 +731,8 @@ internal sealed partial class AgentHub
             ["author"] = d?.Author,
             ["description"] = d?.Description,
             ["created"] = d?.Created is { } created ? Ms(created) : null,
-            ["lastRun"] = t.LastRun is { } lr ? Ms(lr) : null,
+            // 系統沒有記時間的（Mac）用 Myriagent 自己觀察到的
+            ["lastRun"] = (t.LastRun ?? last?.At) is { } lr ? Ms(lr) : null,
             ["last"] = lastResult != null ? new JObject { ["code"] = lastResult.Code, ["level"] = lastResult.LevelName, ["text"] = lastResult.Text } : null,
             ["nextRun"] = t.NextRun is { } nr && t.Enabled ? Ms(nr) : null,
             ["missed"] = t.MissedRuns,

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Myriagent.Agents;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -48,7 +49,7 @@ internal static class TranscriptOriginRules
     };
 
     /// <summary>一行裡碰到排程的指令（建立、修改、刪除，看得出名稱的）；不是 JSON、沒有的回空</summary>
-    public static IReadOnlyList<(ScheduleVerb Verb, string Name)> HitsInLine(string line)
+    public static IReadOnlyList<(ScheduleVerb Verb, string Name)> HitsInLine(string line, LocalPathStyle? host = null)
     {
         var result = new List<(ScheduleVerb, string)>();
         if (string.IsNullOrEmpty(line) || !ScheduleOriginRules.MayTouch(line))
@@ -67,7 +68,7 @@ internal static class TranscriptOriginRules
             return result;
         foreach (var text in CommandStrings(root, 0))
         {
-            foreach (var hit in ScheduleOriginRules.Parse(text))
+            foreach (var hit in ScheduleOriginRules.Parse(text, host))
             {
                 if (hit.Name == null || hit.Verb is not (ScheduleVerb.Create or ScheduleVerb.Change or ScheduleVerb.Delete))
                     continue;

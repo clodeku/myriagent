@@ -363,7 +363,7 @@ internal sealed class DeskSession : IDisposable
 
                 current ??= new byte[w * h * 4];
                 var captured = screen.Capture(bounds, w, h, current, force: key);
-                if (captured is DeskCapture.Retry or DeskCapture.Failed or DeskCapture.Locked)
+                if (captured is DeskCapture.Retry or DeskCapture.Failed or DeskCapture.Locked or DeskCapture.NotAllowed)
                 {
                     // 擷取不到。Retry 是擷取的方式換了（大小可能不同）：馬上重來，連續太多次就等一下、也告訴看的一方；
                     // 鎖定、安全桌面：說明原因，每秒再看一次

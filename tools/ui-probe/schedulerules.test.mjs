@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   entriesOf, ledOf, filterEntries, sortEntries, originCounts, summaryOf, badgeCount, historyBars, timelineOf, timelineTicks,
-  lastText, primaryTask, provenanceText, providerKeyOf, pickSelection, quickActions, listActions, isManaged, DEFAULT_ORIGINS,
+  firstRunText, lastText, primaryTask, provenanceText, providerKeyOf, pickSelection, quickActions, listActions, isManaged, DEFAULT_ORIGINS,
   hourTicks, isSoon, soonestPoint, soonText, runStamp, freshRuns,
 } from '../../src/Myriagent/Web/schedulerules.js';
 
@@ -87,6 +87,10 @@ test('lastText、primaryTask、provenanceText、providerKeyOf', () => {
   assert.equal(lastText(e({ state: 'running' })), '執行中');
   assert.equal(lastText(e({ last: { level: 'fail', text: '結束碼 1' } })), '結束碼 1');
   assert.equal(lastText(e({})), '還沒執行過');
+  const at = (ms) => 't' + ms;
+  assert.equal(firstRunText(e({}), at), '還沒執行過');
+  assert.equal(firstRunText(e({ lastRun: 5, last: { level: 'ok', text: '成功' } }), at), '系統記的上次：t5 成功（Myriagent 之後才會逐次記錄）');
+  assert.equal(firstRunText(e({ last: { level: 'fail', text: '結束碼 1' } }), at), '系統記的上次：結束碼 1（沒有時間；Myriagent 之後才會逐次記錄）', 'Mac 的系統不記時間');
   assert.equal(primaryTask(e({ last: { level: 'fail' } })), 'diagnose');
   assert.equal(primaryTask(e({ last: { level: 'ok' } })), 'explain');
   assert.equal(provenanceText(e({ provenance: { source: 'myriagent', title: '筆記庫同步' } })), '筆記庫同步');

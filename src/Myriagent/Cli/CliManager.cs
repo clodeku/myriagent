@@ -1847,13 +1847,16 @@ internal sealed class CliManager : IDisposable
     /// <summary>
     /// 記下 app 的 CLI 程序（工作物件裡、執行檔在這些資料夾底下的）自己開的輔助程序：Codex 的 app-server 會開 codex-code-mode-host.exe，
     /// 它不在 app 的工作物件裡，以前被當成「app 以外的程序」，有 Codex 對話開著時自動更新就一直延後（2026-12-23 實機）。
-    /// 只認這種 CLI 開的：對話裡的代理在終端機另外跑的 CLI 照舊算別人的
+    /// 只認這種 CLI 開的：對話裡的代理在終端機另外跑的 CLI 照舊算別人的。
+    /// Mac 沒有工作物件，app 的程序清單是當下的整棵樹：CLI 一結束，還沒跟著結束的輔助程序就變成別人的，所以連清單裡的一起記
     /// </summary>
     private void RememberHelpers(UpdateRun run, IReadOnlyList<string> roots)
     {
         var app = options.AppProcessIds().Where(pid => CliUpdateRules.IsUnderAny(options.ProcessImagePath(pid), roots)).ToList();
         foreach (var pid in options.ProcessTrees(app).Except(app).Where(pid => CliUpdateRules.IsUnderAny(options.ProcessImagePath(pid), roots)))
             run.Helpers.Add(pid);
+        if (OperatingSystem.IsMacOS())
+            run.Helpers.UnionWith(app);
     }
 
     /// <summary>等 app 自己（工作物件裡，含 node 開的 codex.exe；與它們開的輔助程序）執行檔在這些資料夾底下的程序都結束，最多 wait；回傳還沒結束的 PID</summary>
@@ -1878,7 +1881,7 @@ internal sealed class CliManager : IDisposable
         var app = options.AppProcessIds().ToHashSet();
         var processes = options.AllProcessIds().Where(pid => pid != Environment.ProcessId).Select(pid => (pid, options.ProcessImagePath(pid), app.Contains(pid)));
         var foreign = CliUpdateRules.FindProcessesUnder(processes, roots).Where(p => !p.InAppJob).ToList();
-        if (foreign.Any(p => !run.Helpers.Contains(p.ProcessId)))
+        if (OperatingSystem.IsMacOS() || foreign.Any(p => !run.Helpers.Contains(p.ProcessId)))
             RememberHelpers(run, roots);
         return foreign.Where(p => !run.Helpers.Contains(p.ProcessId)).ToList();
     }

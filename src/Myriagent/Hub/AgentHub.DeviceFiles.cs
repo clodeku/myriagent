@@ -538,7 +538,7 @@ internal sealed partial class AgentHub
         var items = new List<(string Relative, string? Final, long Size, string? Error)>();
         foreach (var raw in relatives)
         {
-            if (DeviceFolderRules.CheckRelative(raw) is not { } relative)
+            if (DeviceFolderRules.CheckRelative(raw, LocalPathRules.StyleOf(root) ?? LocalPathStyle.Windows) is not { } relative)
             {
                 items.Add((raw.Length == 0 ? "?" : raw, null, 0, RemoteListRules.FetchRefused));
                 continue;

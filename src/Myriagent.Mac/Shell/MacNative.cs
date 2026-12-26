@@ -111,6 +111,7 @@ internal static unsafe partial class MacNative
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial void ms_desk_text(string utf8);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial void ms_desk_banner(string? text, delegate* unmanaged<void*, void> disconnect, void* context);
     [LibraryImport(Lib)] public static partial void ms_desk_wake();
+    [LibraryImport(Lib)] public static partial void ms_desk_keep_awake(int on);
 
     /// <summary>原生層配置的 UTF-8 字串：讀成字串並釋放</summary>
     public static string? TakeString(byte* text)

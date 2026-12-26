@@ -135,10 +135,10 @@ static MsSpeaker *gSpeaker;
   if (f) f(c);
 }
 - (void)speechSynthesizer:(AVSpeechSynthesizer *)s didStartSpeechUtterance:(AVSpeechUtterance *)u {
-  dispatch_async(dispatch_get_main_queue(), ^{ SpeechFn f = self.started; self.started = NULL; if (f) f(self.context); });
+  MsAsync(^{ SpeechFn f = self.started; self.started = NULL; if (f) f(self.context); });
 }
-- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didFinishSpeechUtterance:(AVSpeechUtterance *)u { dispatch_async(dispatch_get_main_queue(), ^{ [self done]; }); }
-- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didCancelSpeechUtterance:(AVSpeechUtterance *)u { dispatch_async(dispatch_get_main_queue(), ^{ [self done]; }); }
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didFinishSpeechUtterance:(AVSpeechUtterance *)u { MsAsync(^{ [self done]; }); }
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)s didCancelSpeechUtterance:(AVSpeechUtterance *)u { MsAsync(^{ [self done]; }); }
 @end
 
 static AVSpeechSynthesisVoice *Voice(void) {

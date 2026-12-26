@@ -1930,6 +1930,14 @@ test('touchUnsticks_手指往下拖超過6px才算_往上拖與不是數字的�
   assert.equal(L.touchUnsticks(300, undefined), false);
 });
 
+test('stillPinned_捲動位置沒有比上次在最底時更上面_是內容變長不是使用者往上捲', () => {
+  assert.equal(L.stillPinned(800, 800), true, '內容長了一截，位置沒動');
+  assert.equal(L.stillPinned(800, 799.5), true, '小數的誤差');
+  assert.equal(L.stillPinned(800, 700), false, '使用者往上捲');
+  assert.equal(L.stillPinned(null, 700), false, '沒有確認過在最底');
+  assert.equal(L.stillPinned(800, undefined), false);
+});
+
 test('earlyFlushWanted_看得到又跟著最底的對話才提早套用', () => {
   const pinned = { hidden: false, dragging: false, fresh: false, loaded: true, visible: true, stick: true };
   assert.equal(L.earlyFlushWanted(pinned), true);

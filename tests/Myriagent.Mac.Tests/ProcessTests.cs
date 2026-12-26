@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Myriagent.Agents;
+using Myriagent.Background;
+using Myriagent.Core;
 using Myriagent.Launch;
 using Myriagent.Platform;
 using Myriagent.Remote;
@@ -105,6 +108,75 @@ public sealed class ProcessTests : IDisposable
         Assert.False(Alive(pid));
         Assert.Null(new LaunchProcessStarter().Reattach(known, log, _ => { }));
     }
+
+    [Fact]
+    public async Task 執行列_主程序結束時剩下的子程序一起結束_建置的不收()
+    {
+        var starter = new LaunchProcessStarter();
+        using (var app = starter.RunAttached(new LaunchCommand("/bin/sh", ["-c", "sleep 63 & echo $! > a; sleep 2.5"], temp.Root), _ => { }))
+        {
+            var left = await PidIn("a");
+            await app.Exited.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(await TestFolder.UntilAsync(() => !Alive(left)), "主程式關了，它開的還占著");
+        }
+        using var build = starter.Build(new LaunchCommand("/bin/sh", ["-c", "sleep 64 > /dev/null 2>&1 & echo $! > b; sleep 1.5"], temp.Root), _ => { });
+        var server = await PidIn("b");
+        await build.Exited.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(Alive(server), "編譯伺服器留著");
+        MacProcess.Signal(server, MacProcess.SignalKill);
+    }
+
+    [Fact]
+    public async Task 執行列_輸出檔太大時清空_之後的照樣讀得到()
+    {
+        var log = Path.Combine(temp.Root, "big.log");
+        var last = new ConcurrentQueue<string>();
+        var command = new LaunchCommand("/bin/sh", ["-c", "yes 0123456789012345678901234567890123456789 | head -c 17000000; echo; sleep 2; echo 後來的; sleep 5"], temp.Root);
+        using var process = new LaunchProcessStarter().Run(command, log, line =>
+        {
+            if (!line.StartsWith('0'))
+                last.Enqueue(line);
+        });
+        Assert.True(await TestFolder.UntilAsync(() => last.Contains("後來的"), 20));
+        Assert.InRange(new FileInfo(log).Length, 0, 1_000_000);
+        process.Kill();
+    }
+
+    [Fact]
+    public async Task 上次當掉留下的CLI_啟動時結束_別人的不動()
+    {
+        AppPaths.Override(temp.Dir("data"));
+        try
+        {
+            using var shell = Process.Start("/bin/sh", ["-c", $"sleep 65 > /dev/null 2>&1 & echo $! > {temp.Root}/a; sleep 66 > /dev/null 2>&1 & echo $! > {temp.Root}/b"])!;
+            await shell.WaitForExitAsync(TestContext.Current.CancellationToken);
+            int orphan = await PidIn("a"), reused = await PidIn("b");
+            using var own = Process.Start("/bin/sleep", ["67"])!;
+            ChildProcessJob.TryAssign(own);
+            var file = Path.Combine(AppPaths.Root, "run", "cli-roots.txt");
+            Assert.Contains($"{own.Id} ", File.ReadAllText(file));
+            File.AppendAllLines(file, [$"{orphan} {MacProcess.Read(orphan)!.Value.StartTicks}", $"{reused} 1", "壞掉的一行"]);
+            Assert.Equal(1, ChildProcessJob.EndLeftovers());
+            Assert.True(await TestFolder.UntilAsync(() => !Alive(orphan)));
+            Assert.True(Alive(own.Id), "還有父程序的不是孤兒");
+            Assert.True(Alive(reused), "啟動時間對不上：PID 已經是別的程式");
+            Assert.False(File.Exists(file));
+            Assert.Equal(0, ChildProcessJob.EndLeftovers());
+            own.Kill();
+            MacProcess.Signal(reused, MacProcess.SignalKill);
+        }
+        finally
+        {
+            AppPaths.Override(null);
+        }
+    }
+
+    [Theory]
+    [InlineData("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", true)]
+    [InlineData("/opt/homebrew/Cellar/python@3.13/3.13.1/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python", false)]
+    [InlineData("/Applications/Xcode.app/Contents/Developer/usr/bin/git", false)]
+    [InlineData("/opt/homebrew/bin/node", false)]
+    public void 命令列程式放在app包裡的不算視窗程式(string path, bool app) => Assert.Equal(app, NativeProcessSnapshot.IsAppProgram(path));
 
     private static string State(int pid) => MacTools("/bin/ps", "-o", "stat=", "-p", pid.ToString()).Trim();
 

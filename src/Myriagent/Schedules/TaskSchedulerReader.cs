@@ -19,6 +19,9 @@ internal sealed record ScheduledTaskInfo(
     int MissedRuns,
     string? RepoRoot)
 {
+    /// <summary>執行過，但系統沒有記時間（Mac 的 launchd）：<see cref="LastResult"/> 照樣是上次的結果</summary>
+    public bool Ran { get; init; }
+
     public string Name => Path[(Path.LastIndexOf('\\') + 1)..];
 
     /// <summary>所在的資料夾（「\」或「\資料夾」）</summary>

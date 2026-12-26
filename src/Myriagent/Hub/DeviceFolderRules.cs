@@ -27,20 +27,23 @@ internal static class DeviceFolderRules
 
     /// <summary>
     /// 下載用的相對路徑（<c>a\b\c.txt</c>，斜線換成反斜線）：不是空的、不是根目錄開頭、沒有 <c>.</c>／<c>..</c>、沒有替代資料流與不合法的字元、
-    /// 每一段不以點或空白結尾；合格回整理過的，否則 null
+    /// 每一段不以點或空白結尾；合格回整理過的，否則 null。檔案在 Mac 上（<paramref name="style"/> 是 Posix）時這些字元與結尾都是正常的檔名、照收，
+    /// 存到 Windows 的那一端自己換掉（檔名 <see cref="PeerFileRules.SafeFileName"/>、資料夾 <see cref="CleanSubfolder"/>）
     /// </summary>
-    public static string? CheckRelative(string? relative)
+    public static string? CheckRelative(string? relative, LocalPathStyle style = LocalPathStyle.Windows)
     {
         if (string.IsNullOrWhiteSpace(relative) || relative.Length > MaxRelativeLength)
             return null;
         var normalized = relative.Replace('/', '\\');
-        if (normalized.StartsWith('\\') || Path.IsPathRooted(normalized))
+        var posix = style == LocalPathStyle.Posix;
+        if (normalized.StartsWith('\\') || !posix && Path.IsPathRooted(normalized))
             return null;
         var parts = normalized.Split('\\');
         foreach (var part in parts)
         {
-            if (part.Length == 0 || part is "." or ".." || part.EndsWith('.') || part.EndsWith(' ')
-                || part.Any(c => char.IsControl(c) || Array.IndexOf(InvalidChars, c) >= 0))
+            if (part.Length == 0 || part is "." or ".." || part.Contains('\0'))
+                return null;
+            if (!posix && (part.EndsWith('.') || part.EndsWith(' ') || part.Any(c => char.IsControl(c) || Array.IndexOf(InvalidChars, c) >= 0)))
                 return null;
         }
 

@@ -11,7 +11,7 @@ import { openMenu } from './ui.js';
 import { fixCandidates } from './healthrules.js';
 import {
   ORIGIN_LABEL, ORIGIN_ORDER, DEFAULT_ORIGINS, STATE_FILTERS, AGENT_TASKS, entriesOf, filterEntries, sortEntries, originCounts, summaryOf,
-  historyBars, timelineOf, timelineTicks, lastText, ledOf, primaryTask, provenanceText, providerKeyOf, pickSelection, quickActions, listActions, isManaged,
+  historyBars, timelineOf, timelineTicks, lastText, firstRunText, ledOf, primaryTask, provenanceText, providerKeyOf, pickSelection, quickActions, listActions, isManaged,
   timedOf, timedAsEntry, timedStateText, WHEN_KINDS, whenOf, deviceConversations, timedSaveCommand,
   hourTicks, isSoon, soonestPoint, soonText, freshRuns,
 } from './schedulerules.js';
@@ -19,7 +19,7 @@ import { openDialog, toast } from './ui.js';
 import { deviceOf } from './liverules.js';
 import { track } from './cmdtrack.js';
 import { devicesOf, keyOf } from './schedulerules.js';
-import { SCHEDULER, SYSTEM, TRAY } from './platform.js';
+import { SCHEDULER, SYSTEM, TRAY, isMac } from './platform.js';
 
 const DAY = 24 * 3600000;
 
@@ -398,7 +398,7 @@ function detailOf(e, s, now, dev) {
   const head = h('div', { class: 'sch-d-head' },
     h('span', { class: 'led led-' + led }), h('h2', { text: e.name, title: e.path }), streak,
     h('span', { class: 'sch-badge origin-' + e.origin, text: ORIGIN_LABEL[e.origin] || e.origin }));
-  const meta = h('div', { class: 'sch-d-meta' }, h('span', { text: s.machine || '' }), h('span', { class: 'mono', text: e.path }), e.runAs ? h('span', { text: e.runAs }) : null);
+  const meta = h('div', { class: 'sch-d-meta' }, h('span', { text: s.machine || '' }), h('span', { class: 'mono', text: isMac && !dev ? e.path.replace(/^\\/, '') : e.path }), e.runAs ? h('span', { text: e.runAs }) : null);
 
   // 交給代理
   const first = primaryTask(e);
@@ -474,7 +474,7 @@ function detailOf(e, s, now, dev) {
       h('span', { class: 'mono', text: fmtDateTime(r.at) }),
       h('span', { class: 'lvl-' + r.level, text: r.text }),
       r.gap ? h('span', { class: 'sch-gap', title: '這一次和前一次之間還有預定的執行，Myriagent 沒有觀察到（兩次讀取之間跑了好幾次，或 app 沒開）', text: '中間有沒觀察到的' }) : null)))
-    : h('div', { class: 'sch-sub', text: e.lastRun ? `系統記的上次：${fmtDateTime(e.lastRun)} ${lastText(e)}（Myriagent 之後才會逐次記錄）` : '還沒執行過' });
+    : h('div', { class: 'sch-sub', text: firstRunText(e, fmtDateTime) });
   const runSec = h('section', { class: 'sch-sec' }, h('div', { class: 'sch-sec-h', text: '執行紀錄（Myriagent 觀察到的）' }), runList);
 
   // 來源與變更

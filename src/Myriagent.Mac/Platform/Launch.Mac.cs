@@ -9,7 +9,8 @@ namespace Myriagent.Launch;
 /// <summary>執行列的程序（Windows 的對應在 Launch/LaunchProcess.cs）：建置與 Debug 是 app 的子程序，Release 和 app 脫鉤（輸出寫檔、app 重開後接回）</summary>
 internal sealed class LaunchProcessStarter : ILaunchProcessStarter
 {
-    public ILaunchProcess Build(LaunchCommand command, Action<string> onLine) => MacLaunchProcess.Start(command, null, onLine);
+    // 建置工具留著的編譯伺服器不收
+    public ILaunchProcess Build(LaunchCommand command, Action<string> onLine) => MacLaunchProcess.Start(command, null, onLine, endLeftovers: false);
 
     public ILaunchProcess RunAttached(LaunchCommand command, Action<string> onLine) => MacLaunchProcess.Start(command, null, onLine);
 
@@ -35,17 +36,27 @@ internal sealed class MacProcessGroup(IEnumerable<ProcessStamp> roots)
     /// <summary>還活著的（順便把新的子孫記下來）</summary>
     public List<ProcessStamp> Living()
     {
+        var all = new Dictionary<int, long>();
+        var table = new List<(int Id, int ParentId)>();
+        foreach (var p in MacProcess.ReadAll())
+        {
+            if (p.Zombie || !all.TryAdd(p.Pid, p.StartTicks))
+                continue;
+            table.Add((p.Pid, p.ParentPid));
+        }
         lock (known)
         {
+            // 結束了的先拿掉：PID 會被重複使用，留著的話會把後來拿到同一個 PID 的別的程式（與它的子孫）當成自己的，停止時一起結束掉
+            known.RemoveAll(p => !all.TryGetValue(p.Id, out var start) || start != p.StartTimeUtcTicks);
             foreach (var stamp in known.ToList())
             {
-                foreach (var child in ProcessTreeSnapshot.Capture(stamp.Id).Processes)
+                foreach (var child in ProcessTreeSnapshot.FindDescendants(stamp.Id, stamp.StartTimeUtcTicks, table, pid => all.TryGetValue(pid, out var start) ? start : null))
                 {
                     if (!known.Contains(child))
                         known.Add(child);
                 }
             }
-            return known.Where(p => MacProcess.Read(p.Id) is { Zombie: false } i && i.StartTicks == p.StartTimeUtcTicks).ToList();
+            return known.ToList();
         }
     }
 
@@ -68,6 +79,9 @@ internal sealed class MacProcessGroup(IEnumerable<ProcessStamp> roots)
 
 internal sealed class MacLaunchProcess : ILaunchProcess
 {
+    /// <summary>多久記一次程序樹：主程序結束後要收掉的子程序，父程序沒了就只能靠之前記下的找到</summary>
+    private static readonly TimeSpan WatchInterval = TimeSpan.FromSeconds(1);
+
     private readonly TaskCompletionSource<int> exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource released = new();
     private readonly bool detached;
@@ -83,7 +97,8 @@ internal sealed class MacLaunchProcess : ILaunchProcess
 
     public Task<int> Exited => exited.Task;
 
-    public static MacLaunchProcess Start(LaunchCommand command, string? logPath, Action<string> onLine)
+    /// <param name="endLeftovers">主程序結束時剩下的子程序跟著結束（同 Windows；例：關掉 Electron 視窗後還占著連接埠的 vite）</param>
+    public static MacLaunchProcess Start(LaunchCommand command, string? logPath, Action<string> onLine, bool endLeftovers = true)
     {
         // 中間隔一層殼層等它結束，不直接當 app 的子程序：app 直接的子程序一被暫停，.NET 收子程序的執行緒就一直空轉而且握著鎖
         // （macOS 的 waitid 連暫停的都回報），app 之後開程序、收結束碼全部卡住，直到它繼續執行
@@ -119,7 +134,12 @@ internal sealed class MacLaunchProcess : ILaunchProcess
         }
         _ = Task.Run(async () =>
         {
-            await process.WaitForExitAsync().ConfigureAwait(false);
+            var ended = process.WaitForExitAsync();
+            while (endLeftovers && await Task.WhenAny(ended, Task.Delay(WatchInterval)).ConfigureAwait(false) != ended && !launched.released.IsCancellationRequested)
+                launched.Living();
+            await ended.ConfigureAwait(false);
+            if (endLeftovers && !launched.released.IsCancellationRequested)
+                launched.Kill();
             await Task.WhenAny(Task.WhenAll(readers), Task.Delay(LaunchRules.OutputDrainTimeout)).ConfigureAwait(false);
             launched.exited.TrySetResult(process.ExitCode);
         });
@@ -128,20 +148,27 @@ internal sealed class MacLaunchProcess : ILaunchProcess
 
     public static MacLaunchProcess? Reattach(IReadOnlyList<LaunchProcessRef> processes, string? logPath, Action<string> onLine)
     {
-        var alive = processes.Where(p => MacProcess.Read(p.Pid) is { Zombie: false } i && FileTime(i.StartTicks) == p.Created)
-            .Select(p => new ProcessStamp(p.Pid, MacProcess.Read(p.Pid)!.Value.StartTicks)).ToList();
+        var alive = new List<ProcessStamp>();
+        foreach (var p in processes)
+        {
+            if (MacProcess.Read(p.Pid) is { Zombie: false } i && FileTime(i.StartTicks) == p.Created)
+                alive.Add(new ProcessStamp(p.Pid, i.StartTicks));
+        }
         if (alive.Count == 0)
             return null;
+        var root = alive[0];   // 主程序是第一個（Processes 照記下的順序）；它已經不在的話以還在的最早那一個代替，同 Windows
         var attached = new MacLaunchProcess(alive, detached: true);
         if (logPath != null)
             attached.Tail(logPath, onLine);
         _ = Task.Run(async () =>
         {
             // 不是自己的子程序：等不到結束碼，只知道結束了
-            while (attached.Living().Count > 0 && !attached.released.IsCancellationRequested)
-                await Task.Delay(500).ConfigureAwait(false);
-            if (!attached.released.IsCancellationRequested)
-                attached.exited.TrySetResult(0);
+            while (attached.Living().Contains(root) && !attached.released.IsCancellationRequested)
+                await Task.Delay(WatchInterval).ConfigureAwait(false);
+            if (attached.released.IsCancellationRequested)
+                return;
+            attached.Kill();
+            attached.exited.TrySetResult(0);
         });
         return attached;
     }
@@ -158,10 +185,10 @@ internal sealed class MacLaunchProcess : ILaunchProcess
         splitter.Flush();
     }
 
-    private void Tail(string logPath, Action<string> onLine) => _ = PipeReadThread.Start("launch log", () =>
+    private void Tail(string logPath, Action<string> onLine, long maxLogBytes = LaunchRules.MaxLogFileBytes) => _ = PipeReadThread.Start("launch log", () =>
     {
         var splitter = new LaunchLineSplitter(Encoding.UTF8, onLine);
-        using var stream = new FileStream(logPath, FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = new FileStream(logPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
         var buffer = new byte[8192];
         while (!released.IsCancellationRequested)
         {
@@ -173,6 +200,9 @@ internal sealed class MacLaunchProcess : ILaunchProcess
             }
             if (exited.Task.IsCompleted)
                 break;
+            // 讀完了而且太大：清空（程式以附加的方式寫，接著從開頭寫；清空之前那一瞬間寫的會丟掉，同 Windows）
+            if (stream.Position >= maxLogBytes)
+                stream.SetLength(0);
             Thread.Sleep(100);
         }
         splitter.Flush();

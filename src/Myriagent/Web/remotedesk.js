@@ -8,6 +8,7 @@ import { tempFx } from './fxburst.js';
 import { post, isHub, peerId } from './store.js';
 import { openMenu, toast } from './ui.js';
 import { track } from './cmdtrack.js';
+import { isMac } from './platform.js';
 import * as R from './remotedeskrules.js';
 import { sealSupported, createViewerSeal } from './deskseal.js';
 
@@ -400,8 +401,13 @@ function wireInput(s) {
       if (e.key && e.key.length === 1) for (const ev of R.textEvents(e.key)) input(s, ev);
       return;
     }
-    s.keysDown.add(k);
     input(s, { t: 'kd', k });
+    if (R.releasesAtOnce(k, e.metaKey, isMac || R.appleKeyboard(navigator.platform))) {
+      s.keysDown.delete(k); // ⌘ 比它晚按的：一起放開
+      input(s, { t: 'ku', k });
+      return;
+    }
+    s.keysDown.add(k);
   });
   stage.addEventListener('keyup', (e) => {
     const k = R.vkOf(e.code);

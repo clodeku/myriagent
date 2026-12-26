@@ -177,6 +177,12 @@ export function lastText(e) {
   return e.lastRun ? '' : '還沒執行過';
 }
 
+/** 還沒有 Myriagent 自己的執行紀錄時那一句：Mac 的系統只記上次的結果、不記時間 */
+export function firstRunText(e, fmt) {
+  if (e && e.lastRun) return `系統記的上次：${fmt(e.lastRun)} ${lastText(e)}（Myriagent 之後才會逐次記錄）`;
+  return e && e.last && e.last.text ? `系統記的上次：${e.last.text}（沒有時間；Myriagent 之後才會逐次記錄）` : lastText(e);
+}
+
 /** 交給代理時預設的那一項：最近失敗就是診斷，否則說明 */
 export function primaryTask(e) {
   return lastLevel(e) === 'fail' ? 'diagnose' : 'explain';

@@ -132,7 +132,7 @@ internal sealed class Timer : IDisposable
     private Threading.Timer? timer;
     private int interval = 100;
     private int generation;
-    private bool queued;
+    private int waiting;
 
     public event EventHandler? Tick;
 
@@ -157,21 +157,19 @@ internal sealed class Timer : IDisposable
         if (timer != null)
             return;
         var mine = ++generation;
-        timer = new Threading.Timer(_ => ui.Post(_ =>
+        timer = new Threading.Timer(_ =>
         {
-            // 停掉之後才輪到的、上一輪還沒處理完又排進來的都不算（和 WM_TIMER 一樣不堆積）
-            if (mine != generation || timer == null || queued)
+            // 上一次的還沒輪到就不再排（和 WM_TIMER 一樣不堆積）：主執行緒停了一下之後才不會連著補跑幾十次
+            if (Interlocked.Exchange(ref waiting, 1) == 1)
                 return;
-            queued = true;
-            try
+            ui.Post(_ =>
             {
-                Tick?.Invoke(this, EventArgs.Empty);
-            }
-            finally
-            {
-                queued = false;
-            }
-        }, null), null, interval, interval);
+                Volatile.Write(ref waiting, 0);
+                // 停掉之後才輪到的不算
+                if (mine == generation && timer != null)
+                    Tick?.Invoke(this, EventArgs.Empty);
+            }, null);
+        }, null, interval, interval);
     }
 
     public void Stop()
@@ -260,6 +258,9 @@ internal abstract class Form
     {
         MacNative.ms_window_create(Id, options.ToString(Newtonsoft.Json.Formatting.None));
         IsHandleCreated = true;
+        // 開出來就是最大化的：還原後的大小是存著的那一份，不是現在的外框（不然再結束一次，原本的大小就沒了）
+        if (options["x"] != null)
+            bounds = new Rectangle(options.Value<int>("x"), options.Value<int>("y"), options.Value<int>("w"), options.Value<int>("h"));
         Refresh();
     }
 
@@ -299,8 +300,15 @@ internal abstract class Form
             ShowCore(activate: true);
     }
 
-    /// <summary>關掉視窗（不再問）</summary>
+    /// <summary>由 app 關掉視窗（同 WinForms 的 Close：先經 <see cref="OnCloseRequested"/>，原因是 None）</summary>
     public void Close()
+    {
+        if (!IsDisposed)
+            OnCloseRequested(CloseReason.None);
+    }
+
+    /// <summary>真的關掉</summary>
+    protected void CloseNative()
     {
         if (!IsDisposed)
             MacNative.ms_window_close(Id);
@@ -308,8 +316,8 @@ internal abstract class Form
 
     public void BeginInvoke(Action action) => MacShell.Post(_ => action(), null);
 
-    /// <summary>使用者按了關閉鈕：由視窗決定藏起來還是關掉</summary>
-    protected virtual void OnCloseRequested(CloseReason reason) => Close();
+    /// <summary>使用者按了關閉鈕，或 app 自己要關：由視窗決定藏起來還是關掉</summary>
+    protected virtual void OnCloseRequested(CloseReason reason) => CloseNative();
 
     protected virtual void OnClosed()
     {

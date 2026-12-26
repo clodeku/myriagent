@@ -8,7 +8,7 @@ import { openMenu, openDialog, confirmDialog, choiceDialog, toast, spinner } fro
 import {
   originOf, deviceOf, deviceLine, deviceShortLine, statusLine, composerGate, cardGate, deleteConfirmText, deleteProgramsCheckbox, policyChoices, needsLocalOnlyConfirm, LOCAL_ONLY_CONFIRM_TEXT, loadChunks, LAZY_BATCH, loadRetryDelay, LOAD_RETRY_MS, loadWatchStep,
   attachGate, folderPickerGate, ownerRunning, mediaPolicyNote, peerOf, controllable, peerDraftDevices, peerDraftAccount, clearBoundary,
-  latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, taskHealth, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
+  latestPrompt, promptHistory, promptLine, itemTimeText, itemTimeTitle, dayKey, backgroundLine, backgroundStopMenu, detailTasks, carriedNote, taskHealth, programsView, mergeHeaderLists, missingHeaderLists, HEADER_LISTS_REOPEN_MS, touchUnsticks, stillPinned, touchScrolling, olderPlan, olderPadTarget, olderPadSettle, olderPadAfter, olderBatchNext, olderSnapWanted, olderRush, touchRestIn, itemImageUrls, OLDER_PRELOAD_ITEMS, OLDER_STEP_MS, OLDER_RUSH_MS, OLDER_IMAGE_WAIT_MS, OLDER_RUSH_IMAGE_WAIT_MS,
   remoteAccountMenu, headerAccountId, findAccount, originLink, farItemsWanted, farSpan, trimCut, trimGhosts, retryActionIds, liteItem, TRIM_SHOWN_AT, TRIM_HIDDEN_AT, staleViewStep, staleExpectFrom,
 } from './liverules.js';
 import { track } from './cmdtrack.js';
@@ -2311,9 +2311,12 @@ export class ConvView {
     const top = sc.scrollTop;
     this.atTop = top <= 0; // 到頂的界線光（edgeFx）用：這裡本來就要讀，記下來，滾輪的處理不另外讀
     const dist = sc.scrollHeight - top - sc.clientHeight;
-    this.minimap.setEnd(dist <= NEAR_BOTTOM);
-    if (dist <= NEAR_BOTTOM) this.setStick(true);
-    else if (dist > LEAVE_BOTTOM) { this.setStick(false); this.userScrolled = true; }
+    if (dist > LEAVE_BOTTOM && this.stick && stillPinned(this.bottomTop, top)) this.scrollToBottom(); // 內容自己變了，不是使用者往上捲
+    else {
+      this.minimap.setEnd(dist <= NEAR_BOTTOM);
+      if (dist <= NEAR_BOTTOM) { this.setStick(true); this.bottomTop = top; }
+      else if (dist > LEAVE_BOTTOM) { this.setStick(false); this.userScrolled = true; }
+    }
     // 離畫面遠的項目（自己捲到最底的那一次多半不必：內容長高了，ResizeObserver 會算）。捲動事件在影格的開頭、畫之前送，捲進來的同一格就拿掉
     this.updateFar();
   }
@@ -2401,6 +2404,7 @@ export class ConvView {
   setStick(v) {
     if (this.stick === v) return;
     this.stick = v;
+    this.bottomTop = null; // 上次確認在最底時的捲動位置（onScroll 的 stillPinned）：捲到最底的那一下才記
     if (!v) this.minimap.setEnd(false); // 要往上捲了：框接回捲動時間軸（貼底的時候由 scrollToBottom、pinTo 設）
     this.jumpBtn.hidden = v;
     if (v && this.unseen) { this.unseen = 0; this.jumpLabel.textContent = '最新'; }
@@ -2416,7 +2420,8 @@ export class ConvView {
   scrollToBottom() {
     const sc = this.scroller;
     // 已經在最底就不寫（不會有捲動事件，留著的旗標會吃掉使用者的下一次捲動）
-    const dist = sc.scrollHeight - sc.clientHeight - sc.scrollTop;
+    this.bottomTop = sc.scrollHeight - sc.clientHeight;
+    const dist = this.bottomTop - sc.scrollTop;
     this.minimap.setEnd(true);
     if (dist < 1) return;
     this.autoScrolled = true;
@@ -2441,7 +2446,8 @@ export class ConvView {
     if (!this.stick || !this.visible) return null;
     const sc = this.scroller;
     const h = sc.scrollHeight;
-    return h - sc.clientHeight - sc.scrollTop < 1 ? null : h;
+    this.bottomTop = h - sc.clientHeight;
+    return this.bottomTop - sc.scrollTop < 1 ? null : h;
   }
 
   /** 捲到 pinTarget 給的位置（同 scrollToBottom：記下是自己捲的，那一次捲動事件不必再讀位置） */

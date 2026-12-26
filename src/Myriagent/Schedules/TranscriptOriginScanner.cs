@@ -190,7 +190,7 @@ internal static class TranscriptOriginScanner
         if (!ContainsNeedle(bytes))
             return;
         var line = Encoding.UTF8.GetString(bytes).TrimEnd('\r');
-        foreach (var (verb, name) in TranscriptOriginRules.HitsInLine(line))
+        foreach (var (verb, name) in TranscriptOriginRules.HitsInLine(line, LocalPathRules.Host))
         {
             hits.Add(new TranscriptHit
             {

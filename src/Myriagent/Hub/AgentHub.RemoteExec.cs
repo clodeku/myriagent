@@ -37,6 +37,9 @@ internal sealed partial class AgentHub
         {
             var key = env.Keys.FirstOrDefault(k => string.Equals(k, "PATH", StringComparison.OrdinalIgnoreCase)) ?? "PATH";
             env[key] = RemoteExecHubRules.PrependPath(dir, env.TryGetValue(key, out var path) ? path : null);
+            if (OperatingSystem.IsWindows())
+                env[RemoteExecHubRules.MsysKeepVariable] = RemoteExecHubRules.KeepMacPaths(env.TryGetValue(RemoteExecHubRules.MsysKeepVariable, out var kept) ? kept
+                    : Environment.GetEnvironmentVariable(RemoteExecHubRules.MsysKeepVariable));
         }
     }
 
@@ -137,6 +140,23 @@ internal static class RemoteExecHubRules
         "這個對話自己的 ID 在環境變數 MYRIAGENT_AGENT_CONVERSATION。" +
         "在電腦之間傳檔案：`myriagent-remote push <電腦> <這台的檔案或資料夾…> --to <那台的資料夾>`、`myriagent-remote pull <電腦> <那台的檔案或資料夾…> [--to <這台的資料夾>]`" +
         "（每個檔不超過 1 GB、同名自動改名不覆寫；那台要開「可以操作」，不需要開遠端執行指令）。";
+
+    /// <summary>Git Bash（MSYS2）不要轉換的參數開頭，分號隔開</summary>
+    public const string MsysKeepVariable = "MSYS2_ARG_CONV_EXCL";
+
+    /// <summary>
+    /// 代理在 Git Bash 裡對 Mac 下 myriagent-remote（<c>--cwd /Users/…</c>、push／pull 的路徑）時，MSYS 會把「/」開頭的參數當成自己的路徑、
+    /// 改成 <c>C:/Program Files/Git/Users/…</c> 才交給程式。這幾個開頭在 Windows 上沒有意義，一律原樣交出去；原本就設的留著。
+    /// 「*」是全部都不轉換，不必再加
+    /// </summary>
+    public static string KeepMacPaths(string? existing)
+    {
+        const string mac = "/Users;/Volumes;/Applications;/Library;/private";
+        if (string.IsNullOrWhiteSpace(existing))
+            return mac;
+        var kept = existing.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return kept.Contains("*") ? existing : string.Join(';', kept.Concat(mac.Split(';')).Distinct(StringComparer.Ordinal));
+    }
 
     /// <summary>把 <paramref name="directory"/> 放到 PATH 的最前面（已經在第一個就不重複）</summary>
     public static string PrependPath(string directory, string? path)

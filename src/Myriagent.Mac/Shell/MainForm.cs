@@ -98,11 +98,11 @@ internal sealed class MainForm : Form
             {
                 case ExtraClosingAction.Discard:
                     app.ForgetWindow(this);
-                    Close();
+                    CloseNative();
                     break;
                 case ExtraClosingAction.Keep:
                     app.RememberWindow(this);
-                    Close();
+                    CloseNative();
                     break;
                 case ExtraClosingAction.Exit:
                     _ = app.ExitAsync();
@@ -127,7 +127,7 @@ internal sealed class MainForm : Form
                 _ = app.ExitAsync();
                 break;
             default:
-                Close();
+                CloseNative();
                 break;
         }
     }

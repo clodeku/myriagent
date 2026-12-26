@@ -9,11 +9,16 @@
 extern "C" {
 #endif
 
+#ifdef __OBJC__
+/// 原生層自己用：排到主執行緒依序執行，對話框開著時照樣做（說明在 MacShell.m；不要用 dispatch_async 主佇列）
+void MsAsync(void (^work)(void));
+#endif
+
 /// 外殼的事件（MsEvent 的 kind）；json 是 UTF-8 的 JSON 物件或純文字，看各事件
 typedef enum {
   MS_READY = 1,              // 應用程式啟動完成（applicationDidFinishLaunching）
   MS_REOPEN = 2,             // 使用者點了 Dock 圖示或再開一次 app
-  MS_QUIT_REQUESTED = 3,     // Cmd+Q、Dock 的「結束」：回傳 1 表示現在就可以結束
+  MS_QUIT_REQUESTED = 3,     // Cmd+Q、Dock 的「結束」；value=1 是登出、重新開機、關機（回 0 的話整個登出會被取消）。回傳 1 表示現在就可以結束
   MS_SESSION_END = 4,        // 系統登出、關機、重新開機（來不及等收尾）
   MS_THEME_CHANGED = 5,      // 系統切換深淺色
   MS_ACTIVE_CHANGED = 6,     // app 變成（value=1）或不再是（0）最前面的程式
@@ -180,6 +185,8 @@ void ms_desk_key(uint16_t keyCode, int32_t down, uint64_t flags);
 void ms_desk_text(const char *utf8);
 void ms_desk_banner(const char *text, void (*disconnect)(void *), void *context);
 void ms_desk_wake(void);
+/// 被看的期間螢幕不要自己關、電腦不要睡
+void ms_desk_keep_awake(int32_t on);
 
 #ifdef __cplusplus
 }

@@ -549,7 +549,7 @@ function settingsTabs(list, initial, secs, defaults) {
 
   input.addEventListener('input', renderResults);
   input.addEventListener('keydown', (e) => {
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape' && input.value) { e.preventDefault(); clearSearch(); }
     else if (e.key === 'Enter' && shown.length) { e.preventDefault(); reveal(shown[0]); }
     else if (e.key === 'ArrowDown' && shown.length) { e.preventDefault(); resultList.firstElementChild.focus(); }
@@ -1130,11 +1130,11 @@ function unpairedView() {
   const name = h('input', { type: 'text', class: 'input', maxlength: '60', spellcheck: 'false', placeholder: '留空就用電腦名稱', 'aria-label': '這台在同步裡的名稱', dataset: { field: 'pairName' } });
   name.value = pairName;
   name.addEventListener('input', () => { pairName = name.value; });
-  name.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startPairing(); } });
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); startPairing(); } });
   const server = h('input', { type: 'url', class: 'input', maxlength: '200', spellcheck: 'false', placeholder: 'https://hub.example.com', 'aria-label': 'Hub 網址', dataset: { field: 'pairServer' } });
   server.value = pairServer;
   server.addEventListener('input', () => { pairServer = server.value; });
-  server.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startPairing(); } });
+  server.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); startPairing(); } });
   const serverError = h('p', { class: 'note err', hidden: true, dataset: { field: 'pairServerError' } });
   const node = h('div', { class: 'sync-phase' },
     h('p', { class: 'set-desc', text: '帳戶清單、用量、CLI 版本會同步到你自己架設的 MyriagentHub；登入憑證不會離開這台電腦。' }),
@@ -1553,7 +1553,7 @@ function renameBlock() {
     dirty = false;
   };
   input.addEventListener('input', () => { dirty = true; });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save(); } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); save(); } });
   const btn = syncButton('儲存', 'rename', save);
   const node = h('div', { class: 'sync-group', dataset: { group: 'rename' } },
     groupHead('這台'),

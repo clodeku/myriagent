@@ -83,6 +83,33 @@ public sealed class FilesAndSecretsTests : IDisposable
     }
 
     [Fact]
+    public void 金鑰檔壞掉時說出來_不悄悄換一把()
+    {
+        byte[] entropy = [1];
+        var sealed1 = MacSecrets.Protect([7], entropy);
+        var path = Path.Combine(MacSecrets.Folder, "secrets.key");
+        var key = File.ReadAllBytes(path);
+        AppPaths.Override(temp.Dir("home/other-data"));   // 換資料夾：記在記憶體的那一把不算
+        var other = Path.Combine(MacSecrets.Folder, "secrets.key");
+        Directory.CreateDirectory(MacSecrets.Folder);
+        File.WriteAllBytes(other, key[..8]);
+        Assert.ThrowsAny<CryptographicException>(() => MacSecrets.Protect([7], entropy));
+        Assert.Equal(8, new FileInfo(other).Length);
+        File.WriteAllBytes(other, key);
+        Assert.Equal([7], MacSecrets.Unprotect(sealed1, entropy));
+    }
+
+    [Fact]
+    public void 其他電腦來的檔標成從網路下載_不多出一個檔()
+    {
+        var path = temp.File("home/repo/報表.xlsx");
+        Assert.True(MarkOfTheWeb.Mark(path));
+        Assert.StartsWith("0081;", MacTool.Run("/usr/bin/xattr", "-p", "com.apple.quarantine", path));
+        Assert.Equal([path], Directory.GetFiles(repo));
+        Assert.False(MarkOfTheWeb.Mark(Path.Combine(repo, "沒有.docx")));
+    }
+
+    [Fact]
     public void 裝置金鑰_建立_重新開啟_刪除()
     {
         var name = DeviceKey.NewKeyName();
@@ -123,6 +150,86 @@ public sealed class FilesAndSecretsTests : IDisposable
         Assert.Equal(merged.Distinct(), merged);
         Assert.DoesNotContain("/usr/local/bin", merged);
         Assert.False(MacEnvironment.LaunchedFromShell("/usr/bin:/bin:/usr/sbin:/sbin"));
+    }
+
+    [Fact]
+    public void 登入殼層的PATH_讀到第二個記號就好_不等輸出結束()
+    {
+        using var process = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", $"echo 歡迎; printf '%s/a:/b%s' {MacEnvironment.Marker} {MacEnvironment.Marker}; sleep 20"]) { RedirectStandardOutput = true })!;
+        var clock = Stopwatch.StartNew();
+        Assert.Equal("/a:/b", MacEnvironment.ReadBetweenMarkers(process.StandardOutput, TimeSpan.FromSeconds(8), out var timedOut));
+        Assert.False(timedOut);
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0, 4);
+        Assert.Null(MacEnvironment.ReadBetweenMarkers(process.StandardOutput, TimeSpan.FromMilliseconds(300), out timedOut));
+        Assert.True(timedOut);
+        process.Kill();
+        Assert.Null(MacEnvironment.ReadBetweenMarkers(new StringReader("沒有記號"), TimeSpan.FromSeconds(1), out timedOut));
+        Assert.False(timedOut);
+    }
+
+    [Fact]
+    public void launchd的次數變了就是執行過()
+    {
+        var now = new DateTime(2026, 12, 26, 9, 0, 0);
+        var tracker = new LaunchdRunTracker();
+        Assert.Equal((null, true), tracker.Observe("a", new LaunchdService(12, true), false, now));   // 第一次看到：跑過，不知道什麼時候
+        Assert.Equal((null, true), tracker.Observe("a", new LaunchdService(12, true), false, now.AddMinutes(1)));
+        Assert.Equal((now.AddMinutes(2), true), tracker.Observe("a", new LaunchdService(13, true), false, now.AddMinutes(2)));
+        Assert.Equal((now.AddMinutes(2), true), tracker.Observe("a", new LaunchdService(13, true), false, now.AddMinutes(3)));
+        Assert.Equal((now.AddMinutes(2), true), tracker.Observe("a", new LaunchdService(0, false), false, now.AddMinutes(4)));   // 重新載入
+        Assert.Equal((now.AddMinutes(5), true), tracker.Observe("a", new LaunchdService(1, true), false, now.AddMinutes(5)));
+        Assert.Equal((null, false), tracker.Observe("b", new LaunchdService(0, false), false, now));
+        Assert.Equal((null, false), tracker.Observe("c", null, false, now));
+
+        Assert.Equal(new LaunchdService(12793, true), LaunchdRules.ParseService("gui/501/x = {\n\tstate = not running\n\truns = 12793\n\tlast exit code = 0\n\tspawn type = daemon\n}"));
+        Assert.Equal(new LaunchdService(1, false), LaunchdRules.ParseService("x = {\n\truns = 1\n\tpid = 3\n\tlast exit code = (never exited)\n}"));
+        Assert.Null(LaunchdRules.ParseService(null));
+        // 沒寫的欄位是「每一個」；Day 與 Weekday 都寫是任一個符合；下次執行由這些推算，StartInterval 不知道基準
+        static ScheduleDefinition Job(params (string Key, long Value)[] calendar)
+            => LaunchdRules.ToDefinition(new() { ["StartCalendarInterval"] = calendar.ToDictionary(c => c.Key, c => (object?)c.Value) });
+        var noon = DateTime.Today.AddHours(12);
+        Assert.Equal("每天 03:30", ScheduleTriggerRules.Describe(Job(("Hour", 3), ("Minute", 30)).Triggers));
+        Assert.Equal(DateTime.Today.AddDays(1).AddHours(3.5), LaunchdRules.NextRun(Job(("Hour", 3), ("Minute", 30)), noon));
+        Assert.Equal("每天 03:00 起 每 1 分鐘，持續 1 小時", ScheduleTriggerRules.Describe(Job(("Hour", 3)).Triggers));
+        Assert.Equal(noon.AddMinutes(5), LaunchdRules.NextRun(Job(("Minute", 5)), noon));
+        Assert.Equal(2, Job(("Day", 1), ("Weekday", 1), ("Hour", 3), ("Minute", 0)).Triggers.Count);
+        Assert.True(LaunchdRules.NextRun(Job(("Day", 1), ("Hour", 3), ("Minute", 0)), noon) is { Day: 1, Hour: 3 });
+        var interval = LaunchdRules.ToDefinition(new() { ["StartInterval"] = 300L });
+        Assert.Equal("每 5 分鐘", ScheduleTriggerRules.Describe(interval.Triggers));
+        Assert.Null(LaunchdRules.NextRun(interval, noon));
+        Assert.Equal((0, 78, ScheduleResultRules.Terminated, 139), (LaunchdRules.ResultOf(0), LaunchdRules.ResultOf(78), LaunchdRules.ResultOf(-15), LaunchdRules.ResultOf(-11)));
+    }
+
+    /// <summary>真的 launchd：在暫存的家目錄放一個工作（檔名和名稱不同），啟用、執行、讀、停用，最後卸下</summary>
+    [Fact]
+    public async Task launchd的工作_啟用_執行_讀到結果_停用()
+    {
+        const string label = "app.myriagent.test";
+        var agents = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "LaunchAgents");
+        Assert.SkipUnless(agents.StartsWith("/private/tmp/", StringComparison.Ordinal), agents);
+        Directory.CreateDirectory(agents);
+        File.WriteAllText(Path.Combine(agents, "別的檔名.plist"), $"<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>exit 3</string></array></dict></plist>");
+        IScheduleReader reader = new LaunchdReader();
+        ScheduledTaskInfo Read() => Assert.Single(reader.Scan(TestContext.Current.CancellationToken).Tasks, t => t.Path == "\\" + label);
+        try
+        {
+            reader.SetEnabled("\\" + label, true);
+            reader.SetEnabled("\\" + label, true);   // 已經載入的再按一次不是錯誤
+            var before = Read();
+            Assert.Equal((ScheduledTaskState.Ready, true, false), (before.State, before.Enabled, before.Ran));
+            reader.Run("\\" + label);
+            Assert.True(await TestFolder.UntilAsync(() => Read() is { Ran: true, LastResult: 3 }));
+            Assert.NotNull(Read().LastRun);
+            reader.SetEnabled("\\" + label, false);
+            Assert.Equal((ScheduledTaskState.Disabled, false), (Read().State, Read().Enabled));
+            Assert.Throws<InvalidOperationException>(() => reader.Run("\\" + label));
+        }
+        finally
+        {
+            File.Delete(Path.Combine(agents, "別的檔名.plist"));
+            reader.SetEnabled("\\" + label, false);
+            reader.SetEnabled("\\" + label, true);   // 檔已經刪了，不會再載入：只把「停用」的登記改回來
+        }
     }
 
     [Fact]

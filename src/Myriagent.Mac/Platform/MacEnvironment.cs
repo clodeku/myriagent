@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Myriagent.Core;
 
 namespace Myriagent.Platform;
@@ -6,11 +7,11 @@ namespace Myriagent.Platform;
 /// <summary>
 /// 從 Finder、Dock 或登入項目開的 app 只有系統預設的 PATH（/usr/bin:/bin:/usr/sbin:/sbin），使用者在 .zshrc、.zprofile 加的都沒有：找不到 node、git、
 /// 各家 CLI，代理執行指令也會找不到工具。啟動時讀一次登入 shell 的 PATH 補進這個程序的環境（之後開的 CLI 都沿用）。
-/// 開登入 shell 要零點幾秒到幾秒（看使用者的設定檔）：上一次讀到的存起來先用，背景再讀一次給下次
+/// 開登入 shell 要零點幾秒到幾秒（看使用者的設定檔）：上一次讀到的存起來先用，背景再讀一次、不一樣就換上
 /// </summary>
 internal static class MacEnvironment
 {
-    private const string Marker = "__MYRIAGENT_PATH__";
+    internal const string Marker = "__MYRIAGENT_PATH__";
 
     private static readonly TimeSpan ShellTimeout = TimeSpan.FromSeconds(8);
 
@@ -23,16 +24,16 @@ internal static class MacEnvironment
             Environment.SetEnvironmentVariable("LANG", "en_US.UTF-8");
 
         var current = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        if (LaunchedFromShell(current))
-        {
-            Apply(current, null);
-            return;
-        }
-
         var cached = ReadCache();
-        Apply(current, cached ?? ReadLoginPath());
-        if (cached != null)
-            new Thread(static () => ReadLoginPath()) { IsBackground = true, Name = "LoginPath" }.Start();
+        // 已經有使用者的 PATH：從終端機開的，或換版時沿用上一版的（一路沿用下去會停在第一次開的那天）——原本的順序不動，之後多出來的資料夾接在後面
+        var fromShell = LaunchedFromShell(current);
+        Apply(current, cached ?? (fromShell ? null : ReadLoginPath()), fromShell);
+        if (fromShell || cached != null)
+            new Thread(() =>
+            {
+                if (ReadLoginPath() is { } fresh && fresh != cached)
+                    Apply(current, fresh, fromShell);
+            }) { IsBackground = true, Name = "LoginPath" }.Start();
     }
 
     /// <summary>
@@ -67,8 +68,10 @@ internal static class MacEnvironment
             .Concat(known.Where(exists)).Concat(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]).Distinct(StringComparer.Ordinal));
     }
 
-    private static void Apply(string current, string? login)
-        => Environment.SetEnvironmentVariable("PATH", Merge(current, login, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Directory.Exists));
+    private static void Apply(string current, string? login, bool currentFirst)
+        => Environment.SetEnvironmentVariable("PATH", currentFirst
+            ? Merge(current + ":" + login, null, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Directory.Exists)
+            : Merge(current, login, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Directory.Exists));
 
     private static string? ReadCache()
     {
@@ -79,6 +82,35 @@ internal static class MacEnvironment
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// 讀到第二個記號為止，回中間的內容。不等輸出結束：設定檔在背景開的程式（ssh-agent、同步工具）握著同一條輸出不放，等結尾會等到逾時、把已經印出來的丟掉
+    /// </summary>
+    internal static string? ReadBetweenMarkers(TextReader reader, TimeSpan timeout, out bool timedOut)
+    {
+        var text = new StringBuilder();
+        var buffer = new char[4096];
+        var clock = Stopwatch.StartNew();
+        timedOut = false;
+        while (true)
+        {
+            var read = reader.ReadAsync(buffer, 0, buffer.Length);
+            var left = timeout - clock.Elapsed;
+            if (left <= TimeSpan.Zero || !read.Wait(left))
+            {
+                timedOut = true;
+                return null;
+            }
+            if (read.Result == 0)
+                return null;
+            text.Append(buffer, 0, read.Result);
+            var all = text.ToString();
+            var from = all.IndexOf(Marker, StringComparison.Ordinal);
+            var to = all.LastIndexOf(Marker, StringComparison.Ordinal);
+            if (from >= 0 && to > from)
+                return all[(from + Marker.Length)..to].Trim();
         }
     }
 
@@ -95,19 +127,15 @@ internal static class MacEnvironment
             process.StandardInput.Close();
             process.ErrorDataReceived += static (_, _) => { };
             process.BeginErrorReadLine();
-            var output = process.StandardOutput.ReadToEndAsync();
-            if (!output.Wait(ShellTimeout))
+            if (ReadBetweenMarkers(process.StandardOutput, ShellTimeout, out var timedOut) is not { } path)
             {
-                process.Kill(entireProcessTree: true);
-                Log.Warn($"{shell} 在 {ShellTimeout.TotalSeconds:0} 秒內沒有回報 PATH（設定檔可能在等輸入），先用常見的安裝位置");
+                if (timedOut)
+                {
+                    process.Kill(entireProcessTree: true);
+                    Log.Warn($"{shell} 在 {ShellTimeout.TotalSeconds:0} 秒內沒有回報 PATH（設定檔可能在等輸入），先用常見的安裝位置");
+                }
                 return null;
             }
-            var text = output.Result;
-            var from = text.IndexOf(Marker, StringComparison.Ordinal);
-            var to = text.LastIndexOf(Marker, StringComparison.Ordinal);
-            if (from < 0 || to <= from)
-                return null;
-            var path = text[(from + Marker.Length)..to].Trim();
             // fish 的 $PATH 以空白隔開
             if (!path.Contains(':') && path.Contains(" /", StringComparison.Ordinal))
                 path = path.Replace(" /", ":/", StringComparison.Ordinal);

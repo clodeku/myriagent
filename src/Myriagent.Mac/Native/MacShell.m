@@ -6,6 +6,7 @@
 #import <UserNotifications/UserNotifications.h>
 #import <Carbon/Carbon.h>
 #include <dlfcn.h>
+#include <os/lock.h>
 #import <objc/message.h>
 
 static MsEventFn gEvent;
@@ -50,6 +51,53 @@ static double NumOf(NSDictionary *o, NSString *key, double fallback) { id v = o[
 
 void ms_free(void *memory) { free(memory); }
 
+// ───────────────────────────── 主執行緒的工作佇列 ─────────────────────────────
+
+/// 一次最多連續做多久，之後讓出來給畫面與鍵盤滑鼠
+static const CFTimeInterval kWorkSlice = 0.008;
+
+static os_unfair_lock gWorkLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableArray<dispatch_block_t> *gWork;
+static CFRunLoopSourceRef gWorkSource;
+
+static void SignalWork(void) {
+  CFRunLoopSourceSignal(gWorkSource);
+  CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+static void RunWork(void *info) {
+  CFAbsoluteTime until = CFAbsoluteTimeGetCurrent() + kWorkSlice;
+  for (;;) {
+    os_unfair_lock_lock(&gWorkLock);
+    dispatch_block_t work = gWork.firstObject;
+    if (work) [gWork removeObjectAtIndex:0];
+    BOOL more = gWork.count > 0;
+    os_unfair_lock_unlock(&gWorkLock);
+    if (!work) return;
+    // 這一件可能開對話框、自己跑一圈主迴圈：剩下的要在那一圈裡接著做
+    if (more) SignalWork();
+    @autoreleasepool { work(); }
+    if (!more || CFAbsoluteTimeGetCurrent() >= until) return;
+  }
+}
+
+/// 排到主執行緒依序執行（任何執行緒都可以叫）。不用 dispatch_async(主佇列)：主佇列的工作裡開了對話框（runModal 自己跑一圈主迴圈）時，
+/// 系統不會再執行主佇列後面的工作，對話框開著的期間整個 app 的更新都停住。這裡以主迴圈的來源觸發，巢狀的那一圈照樣接著做
+void MsAsync(dispatch_block_t work) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    gWork = [NSMutableArray array];
+    CFRunLoopSourceContext context = {0};
+    context.perform = RunWork;
+    gWorkSource = CFRunLoopSourceCreate(NULL, 0, &context);
+    CFRunLoopAddSource(CFRunLoopGetMain(), gWorkSource, kCFRunLoopCommonModes);
+  });
+  os_unfair_lock_lock(&gWorkLock);
+  [gWork addObject:[work copy]];
+  os_unfair_lock_unlock(&gWorkLock);
+  SignalWork();
+}
+
 // ───────────────────────────── 座標：主螢幕左上角為原點 ─────────────────────────────
 
 static CGFloat PrimaryHeight(void) { NSScreen *s = NSScreen.screens.firstObject; return s ? NSMaxY(s.frame) : 0; }
@@ -73,15 +121,22 @@ static NSRect FlipFromCocoa(NSRect r) { return NSMakeRect(r.origin.x, PrimaryHei
 @end
 @implementation MsWebView
 - (void)offerPaths:(NSPasteboard *)pasteboard {
-  NSArray<NSURL *> *urls = [pasteboard readObjectsForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+  [self offerFiles:[pasteboard readObjectsForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}] then:nil];
+}
+- (void)offerFiles:(NSArray<NSURL *> *)urls then:(void (^)(void))done {
   NSMutableArray *list = [NSMutableArray array];
   for (NSURL *u in urls) {
     NSURL *file = u.filePathURL ?: u;   // 檔案參照網址（file:///.file/id=…）換成真的路徑
-    if (file.path.length) [list addObject:@{@"name" : [file.path.lastPathComponent precomposedStringWithCanonicalMapping], @"path" : file.path}];
+    if (!file.path.length) continue;
+    NSDictionary *info = [file resourceValuesForKeys:@[ NSURLIsDirectoryKey, NSURLFileSizeKey ] error:nil];
+    [list addObject:@{
+      @"name" : [file.path.lastPathComponent precomposedStringWithCanonicalMapping], @"path" : file.path, @"dir" : @([info[NSURLIsDirectoryKey] boolValue]),
+      @"size" : info[NSURLFileSizeKey] ?: NSNull.null
+    }];
   }
   NSData *json = [NSJSONSerialization dataWithJSONObject:list options:0 error:nil];
   [self evaluateJavaScript:[NSString stringWithFormat:@"window.__msPaths&&window.__msPaths(%@)", [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]]
-         completionHandler:nil];
+         completionHandler:^(id value, NSError *error) { if (done) done(); }];
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
   [self offerPaths:sender.draggingPasteboard];
@@ -103,6 +158,7 @@ static NSRect FlipFromCocoa(NSRect r) { return NSMakeRect(r.origin.x, PrimaryHei
 @property BOOL flushing;
 @property BOOL popout;
 @property(copy) NSString *startUrl;
+@property BOOL hideAfterFullScreen;
 @end
 
 static NSMutableDictionary<NSNumber *, MsWindow *> *gWindows;
@@ -118,17 +174,29 @@ static int32_t StateOf(NSWindow *w) {
   return s;
 }
 
-/// 墊片：讓網頁看到和 WebView2 一樣的 window.chrome.webview（Web/transport.js 不必分平台）
+/// 墊片：讓網頁看到和 WebView2 一樣的 window.chrome.webview（Web/transport.js 不必分平台）。
+/// 檔案的路徑：網頁的 File 沒有路徑，原生層在拖放、貼上、選檔時先給一份（__msPaths：拖進來或選的檔案與資料夾）。檔案一到網頁（drop、change 事件、
+/// 走訪拖進來的資料夾）就對好、記在那個 File 上——之後才上傳的（排隊中的）不會被後來拖進來的同名檔蓋掉。資料夾裡的檔以相對路徑（第一段是資料夾名稱）接出來
 static NSString *const kShim =
-    @"(()=>{const h=window.webkit.messageHandlers.myriagent,ls=[];let dropped=[];"
+    @"(()=>{const h=window.webkit.messageHandlers.myriagent,ls=[],known=[],pathOf=new WeakMap();"
+     "const nfc=(s)=>String(s||'').normalize('NFC');"
+     "const under=(rel)=>{const p=rel.split('/').filter(Boolean),d=known.find((k)=>k.dir&&k.name===nfc(p[0]));return d&&p.length>1?d.path+'/'+p.slice(1).join('/'):null;};"
+     "const find=(f)=>{if(!f)return null;if(pathOf.has(f))return pathOf.get(f);if(f.webkitRelativePath)return under(f.webkitRelativePath);"
+     "const n=nfc(f.name),same=known.filter((k)=>!k.dir&&k.name===n),k=same.find((x)=>x.size===f.size)||same.find((x)=>x.size==null);return k?k.path:null;};"
+     "const bind=(files)=>{for(const f of Array.from(files||[])){const p=find(f);if(p)pathOf.set(f,p);}};"
+     "window.addEventListener('drop',(e)=>bind(e.dataTransfer&&e.dataTransfer.files),true);"
+     "window.addEventListener('paste',(e)=>bind(e.clipboardData&&e.clipboardData.files),true);"
+     "window.addEventListener('change',(e)=>{if(e.target&&e.target.type==='file')bind(e.target.files);},true);"
+     "const FE=window.FileSystemFileEntry;if(FE){const read=FE.prototype.file;FE.prototype.file=function(ok,bad){const rel=this.fullPath;"
+     "return read.call(this,(f)=>{const p=rel.split('/').filter(Boolean).length>1?under(rel):find(f);if(p)pathOf.set(f,p);ok(f);},bad);};}"
      "const send=(m,files)=>h.postMessage(JSON.stringify(files?{m,files}:{m}));"
      "const wv={postMessage(m){send(m);},"
      "postMessageWithAdditionalObjects(m,objects){"
-     "const paths=Array.from(objects||[]).map((f)=>{const n=String(f&&f.name||'').normalize('NFC');const i=dropped.findIndex((d)=>d.name===n);return i<0?null:dropped[i].path;});"
+     "const paths=Array.from(objects||[]).map(find);"
      "if(!paths.length||paths.some((p)=>!p))throw new TypeError('additional File object is not a file on the disk');send(m,paths);},"
      "addEventListener(t,f){if(t==='message')ls.push(f);},"
      "removeEventListener(t,f){const i=ls.indexOf(f);if(i>=0)ls.splice(i,1);}};"
-     "window.__msPaths=(list)=>{dropped=list;};"
+     "window.__msPaths=(list)=>{known.unshift(...list);known.length=Math.min(known.length,5000);};"
      "window.__msRecv=(list)=>{for(const data of list){for(const f of ls.slice()){try{f({data});}catch(e){setTimeout(()=>{throw e;});}}}};"
      "window.chrome=Object.assign(window.chrome||{},{webview:wv});"
      "document.documentElement&&document.documentElement.setAttribute('data-platform','mac');"
@@ -163,9 +231,11 @@ static int64_t gNextTask = 1;
 @end
 
 void ms_scheme_reply(int64_t requestId, int32_t status, const char *headers, const void *data, int64_t length, int32_t finished) {
+  // C# 的執行緒沒有自己的 autorelease pool：沒有這一層，每一段的資料都留到執行緒結束
+  @autoreleasepool {
   NSDictionary *head = status ? Json(headers) : nil;
   NSData *body = data && length > 0 ? [NSData dataWithBytes:data length:(NSUInteger)length] : nil;
-  dispatch_async(dispatch_get_main_queue(), ^{
+  MsAsync(^{
     id<WKURLSchemeTask> task = gTasks[@(requestId)];
     if (!task) return;   // 已經取消：再呼叫 task 會丟例外
     @try {
@@ -182,6 +252,7 @@ void ms_scheme_reply(int64_t requestId, int32_t status, const char *headers, con
       [gTasks removeObjectForKey:@(requestId)];
     }
   });
+  }
 }
 
 @implementation MsWindow
@@ -209,7 +280,13 @@ void ms_scheme_reply(int64_t requestId, int32_t status, const char *headers, con
 - (void)windowDidBecomeKey:(NSNotification *)n { [self report]; }
 - (void)windowDidResignKey:(NSNotification *)n { [self report]; }
 - (void)windowDidEnterFullScreen:(NSNotification *)n { [self report]; }
-- (void)windowDidExitFullScreen:(NSNotification *)n { [self report]; }
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+  if (self.hideAfterFullScreen) {
+    self.hideAfterFullScreen = NO;
+    [self orderOut:nil];
+  }
+  [self report];
+}
 - (void)windowDidChangeOcclusionState:(NSNotification *)n { [self report]; }
 - (void)windowDidMove:(NSNotification *)n { Emit(MS_WINDOW_FRAME, self.msId, nil, 0); }
 - (void)windowDidEndLiveResize:(NSNotification *)n { Emit(MS_WINDOW_FRAME, self.msId, nil, 0); }
@@ -261,7 +338,11 @@ void ms_scheme_reply(int64_t requestId, int32_t status, const char *headers, con
   NSOpenPanel *panel = [NSOpenPanel openPanel];
   panel.allowsMultipleSelection = p.allowsMultipleSelection;
   panel.canChooseDirectories = p.allowsDirectories;
-  done([panel runModal] == NSModalResponseOK ? panel.URLs : nil);
+  panel.canChooseFiles = !p.allowsDirectories;   // 選資料夾的那一種（webkitdirectory）只收資料夾，同 Windows
+  if ([panel runModal] != NSModalResponseOK) { done(nil); return; }
+  NSArray<NSURL *> *urls = panel.URLs;
+  // 路徑先到網頁（墊片），網頁才收到選好的檔
+  [self.web offerFiles:urls then:^{ done(urls); }];
 }
 
 - (void)flush {
@@ -355,6 +436,7 @@ void ms_window_create(int64_t id_, const char *options) {
 void ms_window_show(int64_t id_, int32_t activate) {
   MsWindow *w = Win(id_);
   if (!w) return;
+  w.hideAfterFullScreen = NO;
   if (activate) {
     [NSApp activateIgnoringOtherApps:YES];
     if (w.isMiniaturized) [w deminiaturize:nil];
@@ -366,7 +448,17 @@ void ms_window_show(int64_t id_, int32_t activate) {
   }
   [w report];
 }
-void ms_window_hide(int64_t id_) { MsWindow *w = Win(id_); [w orderOut:nil]; [w report]; }
+void ms_window_hide(int64_t id_) {
+  MsWindow *w = Win(id_);
+  if (w.isVisible && (w.styleMask & NSWindowStyleMaskFullScreen)) {
+    // 全螢幕的視窗直接藏起來會留下一個空的黑色空間：先離開全螢幕，離開了再藏
+    w.hideAfterFullScreen = YES;
+    [w toggleFullScreen:nil];
+    return;
+  }
+  [w orderOut:nil];
+  [w report];
+}
 void ms_window_close(int64_t id_) { [Win(id_) close]; }
 void ms_window_minimize(int64_t id_) { [Win(id_) miniaturize:nil]; }
 void ms_window_restore(int64_t id_) { MsWindow *w = Win(id_); if (w.isMiniaturized) [w deminiaturize:nil]; }
@@ -396,7 +488,11 @@ int64_t ms_window_at(double x, double y) {
   if (!w) return 0;
   return [w isKindOfClass:MsWindow.class] ? ((MsWindow *)w).msId : -1;
 }
-void ms_web_load(int64_t id_, const char *url) { [Win(id_).web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:Str(url)]]]; }
+void ms_web_load(int64_t id_, const char *url) {
+  MsWindow *w = Win(id_);
+  w.startUrl = Str(url);   // 重新載入（顯示程序結束之後）用
+  [w.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:w.startUrl]]];
+}
 void ms_web_reload(int64_t id_) {
   MsWindow *w = Win(id_);
   if (!w) return;
@@ -412,7 +508,7 @@ void ms_web_post(int64_t id_, const char *json) {
   [w.pending addObject:text];
   if (w.flushing) return;
   w.flushing = YES;
-  dispatch_async(dispatch_get_main_queue(), ^{ [w flush]; });
+  MsAsync(^{ [w flush]; });
 }
 void ms_web_eval(int64_t id_, const char *script, void (*done)(void *, const char *), void *context) {
   MsWindow *w = Win(id_);
@@ -519,13 +615,31 @@ static void RefreshUnseen(void) {
   Emit(MS_SCREEN_UNSEEN, 0, nil, now);
 }
 
+static CFAbsoluteTime gPowerOffAt;
+
+/// 這次的結束是不是登出、重新開機、關機：系統送來的結束事件帶著原因；沒帶的看系統是不是剛說過要關（選單與快速鍵的結束沒有事件，不算）
+static BOOL SessionEnding(void) {
+  NSAppleEventDescriptor *e = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+  if (!e || e.eventID != kAEQuitApplication) return NO;
+  NSAppleEventDescriptor *why = [e attributeDescriptorForKeyword:kAEQuitReason];
+  switch (why.typeCodeValue ?: why.enumCodeValue) {
+    case kAEQuitAll: case kAEShutDown: case kAERestart: case kAEReallyLogOut:
+      return YES;
+    default:
+      return gPowerOffAt > 0 && CFAbsoluteTimeGetCurrent() - gPowerOffAt < 60;
+  }
+}
+
 @implementation MsApp
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
   NSNotificationCenter *wc = NSWorkspace.sharedWorkspace.notificationCenter;
   for (NSNotificationName name in @[ NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceSessionDidBecomeActiveNotification ])
     [wc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) { RefreshUnseen(); }];
   [wc addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) { Emit(MS_WAKE, 0, nil, 0); RefreshUnseen(); }];
-  [wc addObserverForName:NSWorkspaceWillPowerOffNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) { Emit(MS_SESSION_END, 0, nil, 0); }];
+  [wc addObserverForName:NSWorkspaceWillPowerOffNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
+    gPowerOffAt = CFAbsoluteTimeGetCurrent();
+    Emit(MS_SESSION_END, 0, nil, 0);
+  }];
   NSDistributedNotificationCenter *dc = NSDistributedNotificationCenter.defaultCenter;
   for (NSString *name in @[ @"com.apple.screenIsLocked", @"com.apple.screenIsUnlocked" ])
     [dc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) {
@@ -541,7 +655,7 @@ static void RefreshUnseen(void) {
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)visible { Emit(MS_REOPEN, 0, nil, visible); return NO; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return NO; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
-  return Emit(MS_QUIT_REQUESTED, 0, nil, 0) == 1 ? NSTerminateNow : NSTerminateCancel;
+  return Emit(MS_QUIT_REQUESTED, 0, nil, SessionEnding()) == 1 ? NSTerminateNow : NSTerminateCancel;
 }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)a { return YES; }
 - (void)menuPick:(NSMenuItem *)item { Emit(MS_MENU, 0, item.representedObject, 0); }
@@ -557,7 +671,7 @@ static void RefreshUnseen(void) {
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)c didReceiveNotificationResponse:(UNNotificationResponse *)r withCompletionHandler:(void (^)(void))done {
   NSString *key = r.notification.request.identifier;
-  dispatch_async(dispatch_get_main_queue(), ^{ Emit(MS_NOTIFICATION_CLICK, 0, key, 0); });
+  MsAsync(^{ Emit(MS_NOTIFICATION_CLICK, 0, key, 0); });
   done();
 }
 @end
@@ -640,7 +754,7 @@ void ms_stop(void) {
   [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
 }
 void ms_post(void (*fn)(void *), void *context) {
-  dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool { fn(context); } });
+  @autoreleasepool { MsAsync(^{ fn(context); }); }
 }
 int32_t ms_is_main_thread(void) { return NSThread.isMainThread; }
 int32_t ms_is_dark(void) {

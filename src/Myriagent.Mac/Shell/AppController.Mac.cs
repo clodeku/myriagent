@@ -5,6 +5,7 @@ using Myriagent.RemoteDesk;
 using Myriagent.Schedules;
 using Myriagent.Sync;
 using Myriagent.SystemStatus;
+using Myriagent.Update;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.UI;
@@ -20,11 +21,17 @@ internal sealed partial class AppController : IDisposable
     /// <summary>myriagent-remote、myriagent-schedule 的腳本在哪個資料夾（放進對話 CLI 的 PATH）：app 包的 Contents/Resources/bin</summary>
     private static string ToolDirectory => Myriagent.Platform.MacTools.Folder;
 
-    /// <summary>通知的 id → 對話（點了回到那個對話；沒有對話的只開主視窗）</summary>
-    private readonly Dictionary<string, string?> notifications = new(StringComparer.Ordinal);
+    /// <summary>對話的通知以這個開頭、後面是對話的 id：app 重開之後點以前的通知也認得出是哪個對話</summary>
+    private const string ConversationNotice = "c-";
+
     private int nextNotification;
     private readonly Dictionary<string, Action> menuActions = new(StringComparer.Ordinal);
     private bool trayCreated;
+
+    /// <summary>被要求結束（kill、系統關機）時最多花多久收尾，超過就直接結束</summary>
+    private static readonly TimeSpan SignalExitLimit = TimeSpan.FromSeconds(10);
+
+    private readonly List<System.Runtime.InteropServices.PosixSignalRegistration> signals = new();
 
     private static void InstallUiContext() => SynchronizationContext.SetSynchronizationContext(UiContext);
 
@@ -47,9 +54,15 @@ internal sealed partial class AppController : IDisposable
     private void CreateTray()
     {
         MacShell.AppEvent += OnAppEvent;
-        // Cmd+Q、Dock 的「結束」、系統登出：走 app 自己的結束流程（收尾代理程序），收尾好了才真的離開
-        MacShell.QuitRequested = () =>
+        // Cmd+Q、Dock 的「結束」：走 app 自己的結束流程（收尾代理程序），收尾好了才真的離開。登出、重新開機、關機一定要馬上答應——
+        // 回「還不行」的話 macOS 整個取消登出；來不及等代理收尾，存檔就結束（同 Windows 的 WM_ENDSESSION），下次啟動照樣接續
+        MacShell.QuitRequested = sessionEnding =>
         {
+            if (sessionEnding)
+            {
+                ExitForSystem("系統登出或關機");
+                return true;
+            }
             if (!Exiting)
                 BeginInvoke(() => _ = ExitAsync());
             return false;
@@ -78,7 +91,7 @@ internal sealed partial class AppController : IDisposable
                 ShowMain();
                 break;
             case MacNative.NotificationClick when text != null:
-                ShowConversation(notifications.GetValueOrDefault(text));
+                ShowConversation(text.StartsWith(ConversationNotice, StringComparison.Ordinal) ? text[ConversationNotice.Length..] : null);
                 break;
             case MacNative.ThemeChanged when Settings.Theme == "system" && !Exiting:
                 ApplyTheme(Settings.Theme);
@@ -90,7 +103,13 @@ internal sealed partial class AppController : IDisposable
                 AgentWebView.SetScreenUnseen(value != 0);
                 break;
             case MacNative.SessionEnd:
-                // 登出、關機：來不及等代理收尾，先把設定與執行中的對話存好（被系統結束時下次啟動照樣接續）
+                // 系統說要登出、關機（使用者或別的程式還可能取消）：先把視窗位置、設定與執行中的對話存好；確定要結束時會再要求 app 結束
+                if (Exiting)
+                    break;
+                if (mainForm.Visible)
+                    Settings.Window = mainForm.CapturePlacement();
+                foreach (var window in extraWindows.ToList())
+                    RememberWindow(window);
                 Settings.Save();
                 Hub.SaveRunningConversations();
                 break;
@@ -175,8 +194,7 @@ internal sealed partial class AppController : IDisposable
         lastTrayNotice = notice;
         lastNotifiedConversation = notice.ConversationId;
         // 同一個對話的通知互相取代，不堆一整排
-        var id = notice.ConversationId == null ? $"app-{nextNotification++ % 8}" : "c-" + notice.ConversationId;
-        notifications[id] = notice.ConversationId;
+        var id = notice.ConversationId == null ? $"app-{nextNotification++ % 8}" : ConversationNotice + notice.ConversationId;
         MacNative.ms_notify(id, notice.Title, notice.Message.Length == 0 ? " " : notice.Message);
     }
 
@@ -199,6 +217,42 @@ internal sealed partial class AppController : IDisposable
     {
         // 事件都由原生外殼經 OnAppEvent 送來（CreateTray 掛上）；這裡只讀一次目前的狀態
         AgentWebView.SetScreenUnseen(MacNative.ms_screen_unseen() != 0);
+        // kill、「活動監視器」的結束、關機時的最後通知：系統的預設是馬上結束，CLI 會留下來繼續跑（同 Windows 的工作管理員：存檔、收掉 CLI 就結束）
+        foreach (var signal in new[] { System.Runtime.InteropServices.PosixSignal.SIGTERM, System.Runtime.InteropServices.PosixSignal.SIGINT, System.Runtime.InteropServices.PosixSignal.SIGHUP })
+        {
+            signals.Add(System.Runtime.InteropServices.PosixSignalRegistration.Create(signal, context =>
+            {
+                context.Cancel = true;
+                var reason = $"收到 {context.Signal}";
+                new Thread(static () =>
+                {
+                    Thread.Sleep(SignalExitLimit);
+                    Myriagent.Platform.MacProcess.Signal(Environment.ProcessId, Myriagent.Platform.MacProcess.SignalKill);
+                }) { IsBackground = true, Name = "SignalExit" }.Start();
+                BeginInvoke(() =>
+                {
+                    // 已經在結束（代理正在收尾）就讓它做完，最多等上面那段時間；開著對話框時主迴圈停不下來，所以存好檔直接結束程序
+                    if (Exiting)
+                        return;
+                    ExitForSystem(reason);
+                    Environment.Exit(0);
+                });
+            }));
+        }
+    }
+
+    /// <summary>系統要這個程序結束：不問、不等代理收尾，存檔並結束 CLI</summary>
+    private void ExitForSystem(string reason)
+    {
+        Log.Info($"{reason}：存檔並結束");
+        if (!Exiting)
+        {
+            if (mainForm.Visible)
+                Settings.Window = mainForm.CapturePlacement();
+            ExitImmediately();
+            InstanceHandover.ClearRunning(AppPaths.Root);
+        }
+        Log.Flush();
     }
 
     private static void DetachPowerEvents()
@@ -208,7 +262,7 @@ internal sealed partial class AppController : IDisposable
     private void DisposePlatform()
     {
         MacShell.AppEvent -= OnAppEvent;
-        MacShell.QuitRequested = () => true;
+        MacShell.QuitRequested = _ => true;
         HideTray();
     }
 

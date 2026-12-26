@@ -16,6 +16,7 @@ int32_t ms_desk_permissions(int32_t request) {
 }
 
 char *ms_desk_screens(void) {
+  @autoreleasepool {
   NSMutableArray *list = [NSMutableArray array];
   CGFloat height = NSMaxY(NSScreen.screens.firstObject.frame);
   for (NSScreen *s in NSScreen.screens) {
@@ -30,16 +31,27 @@ char *ms_desk_screens(void) {
   memcpy(out, d.bytes, d.length);
   out[d.length] = 0;
   return out;
+  }
 }
 
 @interface MsCapture : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(strong) SCStream *stream;
+@property CGDirectDisplayID display;
 @end
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static CVPixelBufferRef gFrame;
 static BOOL gFresh, gFailed;
 static MsCapture *gCapture;
 static dispatch_queue_t gQueue;
+static _Atomic(CGWindowID) gBannerWindow;
+
+/// 整個螢幕，但不含自己的提示列（視窗的 sharingType 在 macOS 15 之後管不到 ScreenCaptureKit）
+static SCContentFilter *FilterFor(SCDisplay *display, SCShareableContent *content) {
+  NSMutableArray<SCWindow *> *hidden = [NSMutableArray array];
+  CGWindowID banner = gBannerWindow;
+  for (SCWindow *w in content.windows) if (banner && w.windowID == banner) [hidden addObject:w];
+  return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:hidden];
+}
 
 @implementation MsCapture
 - (void)stream:(SCStream *)s didOutputSampleBuffer:(CMSampleBufferRef)b ofType:(SCStreamOutputType)t {
@@ -75,14 +87,16 @@ int32_t ms_desk_start(uint32_t displayId, int32_t width, int32_t height) {
     if (!CGPreflightScreenCaptureAccess()) return 0;
     if (!gQueue) gQueue = dispatch_queue_create("desk", DISPATCH_QUEUE_SERIAL);
     __block SCDisplay *display = nil;
+    __block SCShareableContent *available = nil;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *e) {
       for (SCDisplay *d in content.displays) if (d.displayID == displayId) display = d;
       if (!display) display = content.displays.firstObject;
+      available = content;
       dispatch_semaphore_signal(done);
     }];
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0 || !display) return 0;
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    SCContentFilter *filter = FilterFor(display, available);
     SCStreamConfiguration *cfg = [SCStreamConfiguration new];
     cfg.width = width;
     cfg.height = height;
@@ -91,6 +105,7 @@ int32_t ms_desk_start(uint32_t displayId, int32_t width, int32_t height) {
     cfg.showsCursor = NO;   // 游標另外送，看的一方疊上去
     cfg.queueDepth = 3;
     MsCapture *c = [MsCapture new];
+    c.display = display.displayID;
     c.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:c];
     if (![c.stream addStreamOutput:c type:SCStreamOutputTypeScreen sampleHandlerQueue:gQueue error:nil]) return 0;
     __block BOOL ok = NO;
@@ -125,11 +140,16 @@ int32_t ms_desk_cursor(double *x, double *y, int64_t *shape) {
     CFRelease(e);
     *x = p.x;
     *y = p.y;
-    // 形狀以內容認（每次讀到的都是新的物件）
+    // 形狀以內容認（每次讀到的都是新的物件）。NSData 的 hash 只看開頭 80 個位元組——TIFF 的開頭是檔頭與透明的第一列，每種游標都一樣，要自己把整份算進去
     NSCursor *c = NSCursor.currentSystemCursor;
     NSData *d = c.image.TIFFRepresentation;
-    *shape = d ? (int64_t)(d.hash ^ (NSUInteger)(c.hotSpot.x * 31 + c.hotSpot.y)) & 0x1FFFFFFFFFFFFF : 0;
-    return d != nil;
+    if (!d) { *shape = 0; return 0; }
+    uint64_t hash = 14695981039346656037ULL;
+    const uint8_t *bytes = d.bytes;
+    for (NSUInteger i = 0; i < d.length; i++) hash = (hash ^ bytes[i]) * 1099511628211ULL;
+    hash ^= (uint64_t)(int64_t)(c.hotSpot.x * 31 + c.hotSpot.y);
+    *shape = (int64_t)(hash & 0x1FFFFFFFFFFFFF);
+    return 1;
   }
 }
 void *ms_desk_cursor_image(double *hotX, double *hotY, int32_t *width, int32_t *height, int64_t *length) {
@@ -160,7 +180,15 @@ void ms_desk_mouse(int32_t kind, double x, double y, int32_t button, int32_t cli
   CGPoint p = CGPointMake(x, y);
   CGMouseButton b = button == 2 ? kCGMouseButtonRight : button == 1 ? kCGMouseButtonCenter : kCGMouseButtonLeft;
   if (kind == 3) {
-    e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int32_t)dy, (int32_t)dx);
+    // 觸控板慢慢捲時一次不到一個像素：零頭留到下一次，不然怎麼捲都不動
+    static double restX, restY;
+    restX = (dx * restX < 0 ? 0 : restX) + dx;
+    restY = (dy * restY < 0 ? 0 : restY) + dy;
+    int32_t px = (int32_t)restX, py = (int32_t)restY;
+    restX -= px;
+    restY -= py;
+    if (!px && !py) return;
+    e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, py, px);
   } else {
     CGEventType t = kind == 1 ? (b == kCGMouseButtonLeft ? kCGEventLeftMouseDown : b == kCGMouseButtonRight ? kCGEventRightMouseDown : kCGEventOtherMouseDown)
                     : kind == 2 ? (b == kCGMouseButtonLeft ? kCGEventLeftMouseUp : b == kCGMouseButtonRight ? kCGEventRightMouseUp : kCGEventOtherMouseUp)
@@ -200,6 +228,15 @@ void ms_desk_wake(void) {
   IOPMAssertionID id_ = 0;
   IOPMAssertionDeclareUserActivity(CFSTR("remote desktop"), kIOPMUserActiveLocal, &id_);
 }
+void ms_desk_keep_awake(int32_t on) {
+  static IOPMAssertionID held = kIOPMNullAssertionID;
+  if (on && held == kIOPMNullAssertionID) {
+    if (IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep, kIOPMAssertionLevelOn, CFSTR("remote desktop"), &held) != kIOReturnSuccess) held = kIOPMNullAssertionID;
+  } else if (!on && held != kIOPMNullAssertionID) {
+    IOPMAssertionRelease(held);
+    held = kIOPMNullAssertionID;
+  }
+}
 
 // ───────────────────────────── 提示列 ─────────────────────────────
 
@@ -212,9 +249,20 @@ void ms_desk_wake(void) {
 @end
 static MsBanner *gBanner;
 
+/// 提示列比擷取晚出現（或換了一個）：把它從擷取的內容拿掉
+static void HideBannerFromCapture(void) {
+  MsCapture *c = gCapture;
+  if (!c || !CGPreflightScreenCaptureAccess()) return;
+  [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *e) {
+    for (SCDisplay *d in content.displays)
+      if (d.displayID == c.display) [c.stream updateContentFilter:FilterFor(d, content) completionHandler:nil];
+  }];
+}
+
 void ms_desk_banner(const char *text, void (*disconnect)(void *), void *context) {
   [gBanner orderOut:nil];
   gBanner = nil;
+  gBannerWindow = 0;
   if (!text) return;
   NSTextField *label = [NSTextField labelWithString:[NSString stringWithUTF8String:text] ?: @""];
   label.textColor = NSColor.whiteColor;
@@ -227,7 +275,7 @@ void ms_desk_banner(const char *text, void (*disconnect)(void *), void *context)
   b.level = NSStatusWindowLevel;
   b.opaque = NO;
   b.backgroundColor = NSColor.clearColor;
-  b.sharingType = NSWindowSharingNone;   // 不出現在傳出去的畫面
+  b.sharingType = NSWindowSharingNone;   // 不出現在傳出去的畫面（macOS 15 之後另外靠 FilterFor）
   b.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
   b.disconnect = disconnect;
   b.context = context;
@@ -245,4 +293,6 @@ void ms_desk_banner(const char *text, void (*disconnect)(void *), void *context)
   b.contentView = v;
   [b orderFrontRegardless];
   gBanner = b;
+  gBannerWindow = (CGWindowID)b.windowNumber;
+  HideBannerFromCapture();
 }

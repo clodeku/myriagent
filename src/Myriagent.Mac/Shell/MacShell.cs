@@ -18,8 +18,8 @@ internal static unsafe class MacShell
     /// <summary>和視窗無關的事件（kind、文字、值）；回傳值只有「要求結束」用</summary>
     public static event Action<int, string?, long>? AppEvent;
 
-    /// <summary>使用者要求結束（Cmd+Q、Dock 的「結束」、系統登出）：回 true 表示現在就可以結束</summary>
-    public static Func<bool>? QuitRequested { get; set; }
+    /// <summary>使用者要求結束（Cmd+Q、Dock 的「結束」）；參數 true＝登出、重新開機、關機。回 true 表示現在就可以結束</summary>
+    public static Func<bool, bool>? QuitRequested { get; set; }
 
     public static void Initialize()
     {
@@ -55,7 +55,7 @@ internal static unsafe class MacShell
                 return 0;
             }
             if (kind == MacNative.QuitRequested)
-                return QuitRequested?.Invoke() == true ? 1 : 0;
+                return QuitRequested?.Invoke(value != 0) == true ? 1 : 0;
             AppEvent?.Invoke(kind, text, value);
         }
         catch (Exception ex)
@@ -140,6 +140,9 @@ internal readonly record struct MacResourceRequest(long Id, string Url, string? 
     /// <summary>一次送多少（大檔分段送，記憶體裡不放整個影片）</summary>
     private const int ChunkBytes = 512 * 1024;
 
+    /// <summary>讀在前面、主執行緒還沒交給網頁的最多幾段：主執行緒忙的時候不要把整個影片都讀進記憶體</summary>
+    private const int MaxChunksInFlight = 4;
+
     public void NotFound() => Reply(404, "Content-Type: text/plain", null);
 
     /// <param name="headers">以 \r\n 分隔的標頭（和 WebView2 用同一份）</param>
@@ -161,19 +164,27 @@ internal readonly record struct MacResourceRequest(long Id, string Url, string? 
         using (content)
         {
             var buffer = new byte[ChunkBytes];
+            // 主執行緒自己讀的（內嵌的網頁檔，都很小）不能等自己
+            using var room = MacNative.ms_is_main_thread() != 0 ? null : new SemaphoreSlim(MaxChunksInFlight);
             try
             {
                 int read;
                 while (!Cancelled.IsCancellationRequested && (read = content.Read(buffer, 0, buffer.Length)) > 0)
                 {
+                    room?.Wait();
                     fixed (byte* data = buffer)
                         MacNative.ms_scheme_reply(Id, 0, null, data, read, 0);
+                    if (room != null)
+                        MacShell.Post(static state => ((SemaphoreSlim)state!).Release(), room);
                 }
             }
             catch (IOException ex)
             {
                 Log.Warn($"讀取網頁資源失敗：{ex.Message}");
             }
+            // 名額全部收回來＝排著的 Release 都做完了，才能放掉它
+            for (var i = 0; room != null && i < MaxChunksInFlight; i++)
+                room.Wait();
         }
         if (!Cancelled.IsCancellationRequested)
             MacNative.ms_scheme_reply(Id, 0, null, null, 0, 1);

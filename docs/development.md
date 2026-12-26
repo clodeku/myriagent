@@ -90,7 +90,10 @@ app 有 Windows 與 Mac 兩種版本，**改功能、修錯誤一律兩個版本
 - **新增 Windows 專屬的程式時**：能共用的規則留在共用的檔；一整個檔都是 Windows 的，在 `Myriagent.Mac.csproj` 加一行 `Compile Remove`，並在 `Platform/` 或 `Shell/` 寫同名同介面的 Mac 實作；一個檔裡只有一段是，用 `#if !MACOS`；只差一個判斷就用 `OperatingSystem.IsWindows()`。Mac 上做不到的功能要讓畫面說得出來，不能按了沒反應。
 - **路徑**：可能是 `C:\…` 或 `/Users/…`，判斷一律經 `LocalPathRules`；在電腦之間傳的相對路徑一律反斜線，收到的那一台轉成自己的。
 - **畫面上的字與按鍵**：檔案總管／Finder、Ctrl／⌘ 這類隨平台不同的，C# 經 `Core/OsText.cs`、網頁經 `Web/platform.js`。
-- **網頁**要同時能在 Chromium（Windows、Android）與 WebKit（Mac、iPhone）執行：沒把握的 CSS 與 API 先查支援度，不支援的要有退路。
+- **網頁**要同時能在 Chromium（Windows、Android）與 WebKit（Mac、iPhone）執行：沒把握的 CSS 與 API 先查支援度，不支援的要有退路。`user-select` 一律連同 `-webkit-user-select` 一起寫；判斷輸入法還在選字時 `isComposing` 之外也看 `keyCode === 229`。
+- **Mac 外殼的主執行緒工作一律經 `MsAsync`**（`Native/MacShell.m`）：對話框是主佇列上的一個工作在跑巢狀迴圈，`dispatch_async` 到主佇列的東西在它關掉之前都不會執行。
+- **Mac 的程序沒有工作物件**：開著的 CLI 記在 `<資料根目錄>/run/cli-roots.txt`，app 當掉之後的下次啟動先結束留下來的（`ChildProcessJob.EndLeftovers`）；登出、關機與 SIGTERM 不問確認、存檔後馬上結束。
+- **排程頁在 Mac 讀 launchd**：它不記上次執行的時間，以 `launchctl print` 的 `runs` 變了推出來；下次執行從 `StartCalendarInterval` 推算。
 - **協定**：功能旗標 `mac1` 表示那台是 Mac；發佈的 manifest 多 `platform`（沒有＝Windows），見 [sync-protocol.md](sync-protocol.md) 14.24 與第 15 節。
 
 ## 設計重點

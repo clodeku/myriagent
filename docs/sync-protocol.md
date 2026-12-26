@@ -1177,7 +1177,7 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 - **宣告**：Mac 的桌面在 `Hello.features` 帶 `mac1`（`SyncEngine.Releases.cs`），伺服器一律登記（`HubApplication`），協商出來的就是「這台是 Mac」。只更新的連線（1.4）也留著它：太舊的 Mac 要拿得到 Mac 的套件。沒有協商出 `mac1` 的一律當成 Windows。
 - **路徑**：線上的路徑照那台自己的寫法（Windows `C:\repo\x`、Mac `/Users/me/x`），收的一方不改寫、不以自己的規則判斷；要拆檔名、上層資料夾、比「在不在底下」時依寫法選規則（`LocalPathRules`，網頁是 `Web/platform.js`）。**相對路徑**（檔案傳輸的子資料夾、檔案抽屜）線上一律用反斜線，各台自己換成本機的。
 - **更新的通知**：`latestApp` 與 `ServerNotice{kind:"appRelease"}` 只送給有那個平台套件的電腦（15 節）。
-- **遠端執行指令**（14.11）：`shell` 多收 `zsh`、`bash`、`sh`，Mac 預設 `zsh`；`myriagent-remote list` 標出哪幾台是 Mac。高風險指令的判斷另有 Mac 的樣式（`sudo`、`diskutil`、`launchctl bootout`…）。
+- **遠端執行指令**（14.11）：`shell` 多收 `zsh`、`bash`、`sh`，Mac 預設 `zsh`；`myriagent-remote list` 有一欄寫那台是 Windows 還是 Mac（名稱、狀態、系統、id）。Windows 的代理從 Git Bash 下指令時，`/Users/…` 這種參數會被 MSYS 改成 `C:/Program Files/Git/Users/…`：對話的 CLI 帶 `MSYS2_ARG_CONV_EXCL`，把配對的 Mac 上常見的開頭排除（`AgentHub.RemoteExec.cs`）。高風險指令的判斷另有 Mac 的樣式（`sudo`、`diskutil`、`launchctl bootout`…）。
 - **Mac 上沒有的**：鎖定畫面的遠端桌面操作（14.16 的 `secure`）、網路芳鄰（檔案傳輸只列本機與掛上的磁碟）。
 
 ## 15. app 下載端點（app 自我更新 U2）

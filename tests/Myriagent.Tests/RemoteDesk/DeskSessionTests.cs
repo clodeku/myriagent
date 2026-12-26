@@ -402,6 +402,7 @@ public sealed class DeskSessionTests
         DeskScreenRules.StatusText(DeskCapture.Retry, DeskScreenRules.RetryStatusAfter - 1).Should().BeNull();
         DeskScreenRules.StatusText(DeskCapture.Retry, DeskScreenRules.RetryStatusAfter).Should().Be(DeskScreenRules.RetryText);
         DeskScreenRules.StatusText(DeskCapture.Ok, 99).Should().BeNull();
+        DeskScreenRules.StatusText(DeskCapture.NotAllowed, 0).Should().Be(DeskScreenRules.NotAllowedText).And.Contain("系統設定", "Mac 沒給螢幕錄製的權限");
         // 這台的鎖定畫面支援（2026-11-17）：沒裝就說怎麼裝，裝了但連不上說正在重試
         DeskScreenRules.StatusText(DeskCapture.Locked, 0, DeskServiceState.NotInstalled).Should().Be(DeskScreenRules.LockedNoServiceText)
             .And.Contain("安裝…").And.Contain("多電腦同步");

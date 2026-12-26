@@ -74,12 +74,12 @@ public sealed class MyriagentRemoteCliTests
         var printer = new ReplyPrinter(stdout, new StringWriter(), json: false);
         printer.Handle("{\"t\":\"devices\",\"self\":\"d_a\",\"live\":true,\"devices\":[" +
                        "{\"id\":\"d_a\",\"name\":\"DESK\",\"self\":true,\"online\":true,\"exec\":true,\"allowExec\":false}," +
-                       "{\"id\":\"d_b\",\"name\":\"LAPTOP\",\"machineName\":\"LT-01\",\"self\":false,\"online\":true,\"exec\":true,\"allowExec\":true}," +
+                       "{\"id\":\"d_b\",\"name\":\"LAPTOP\",\"machineName\":\"LT-01\",\"self\":false,\"online\":true,\"exec\":true,\"allowExec\":true,\"platform\":\"mac\"}," +
                        "{\"id\":\"d_c\",\"name\":\"OLD\",\"self\":false,\"online\":true,\"exec\":false,\"allowExec\":false}," +
                        "{\"id\":\"d_d\",\"name\":\"OFF\",\"self\":false,\"online\":false,\"exec\":true,\"allowExec\":true}]}").Should().Be(0);
         printer.Listed.Should().BeTrue();
         var lines = stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToList();
-        lines.Should().Equal("DESK\t這台\td_a", "LAPTOP（LT-01）\t在線，可以執行\td_b", "OLD\t在線，版本太舊（要先更新那台）\td_c", "OFF\t離線\td_d");
+        lines.Should().Equal("DESK\t這台\tWindows\td_a", "LAPTOP（LT-01）\t在線，可以執行\tMac\td_b", "OLD\t在線，版本太舊（要先更新那台）\tWindows\td_c", "OFF\t離線\tWindows\td_d");
     }
 
     [Fact]

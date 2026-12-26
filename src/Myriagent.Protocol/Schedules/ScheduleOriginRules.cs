@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Myriagent.Agents;
 
 namespace Myriagent.Schedules;
 
@@ -71,14 +72,21 @@ internal static class ScheduleOriginRules
     public static bool Mutates(ScheduleVerb verb) => verb is ScheduleVerb.Create or ScheduleVerb.Change or ScheduleVerb.Delete
         or ScheduleVerb.Enable or ScheduleVerb.Disable or ScheduleVerb.Unknown;
 
-    public static IReadOnlyList<ScheduleCommandHit> Parse(string? text)
+    /// <summary>
+    /// 看出文字裡對排程做的事。<paramref name="host"/> 有給時只認那種電腦自己的排程（Mac 的 launchd、Windows 的工作排程器）：
+    /// 代理常從這台以 ssh 操作另一種電腦，那些不是這台的排程，算進來會把這台剛好變動的排程記到不相干的對話
+    /// </summary>
+    public static IReadOnlyList<ScheduleCommandHit> Parse(string? text, LocalPathStyle? host = null)
     {
         var hits = new List<ScheduleCommandHit>();
         if (string.IsNullOrEmpty(text) || !MayTouch(text))
             return hits;
         // 接續到下一行的指令（PowerShell 的反引號、cmd 的 ^、bash 的反斜線）先接成一行
         text = LineContinuation.Replace(text, " ");
-        ParseLaunchd(text, hits);
+        if (host != LocalPathStyle.Windows)
+            ParseLaunchd(text, hits);
+        if (host == LocalPathStyle.Posix)
+            return Resolved(hits, Variables(BracedVariable.Replace(text, "$$${n}")));
         // ${Name} 寫成 $Name（大括號會被切成記號）
         text = BracedVariable.Replace(text, "$$${n}");
         var vars = Variables(text);
@@ -96,10 +104,13 @@ internal static class ScheduleOriginRules
             if (Com.IsMatch(statement) && statement.Contains("Register", StringComparison.OrdinalIgnoreCase))
                 hits.Add(new ScheduleCommandHit(ScheduleVerb.Unknown, null));
         }
-        // 名稱是變數的：代入同一段文字裡指定的值（腳本裡常見 $TaskName = 'X'）；不可能是工作名稱的字丟掉
-        return hits.Select(h => h.Name != null && Resolve(h.Name, vars) is var resolved ? h with { Name = ValidName(resolved) ? resolved : null } : h)
-            .Distinct().ToList();
+        return Resolved(hits, vars);
     }
+
+    /// <summary>名稱是變數的：代入同一段文字裡指定的值（腳本裡常見 $TaskName = 'X'）；不可能是工作名稱的字丟掉</summary>
+    private static List<ScheduleCommandHit> Resolved(List<ScheduleCommandHit> hits, Dictionary<string, string> vars)
+        => hits.Select(h => h.Name != null && Resolve(h.Name, vars) is var resolved ? h with { Name = ValidName(resolved) ? resolved : null } : h)
+            .Distinct().ToList();
 
     private static void ParseLaunchd(string text, List<ScheduleCommandHit> hits)
     {

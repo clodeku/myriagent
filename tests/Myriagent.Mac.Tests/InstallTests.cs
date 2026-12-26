@@ -1,3 +1,5 @@
+using Myriagent.Core;
+using Myriagent.Schedules;
 using Myriagent.Update;
 using Xunit;
 
@@ -37,6 +39,40 @@ public sealed class InstallTests : IDisposable
         Assert.Equal(["Contents"], Directory.EnumerateFileSystemEntries(layout.Current).Select(Path.GetFileName));
         Assert.Single(Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(layout.Current)!, "*", new EnumerationOptions { AttributesToSkip = 0 }), p => p.EndsWith(".app", StringComparison.Ordinal));
         Assert.True(File.Exists(Path.Combine(layout.VersionDirectory(one), "Contents/MacOS/Myriagent")), "舊版的副本留著才退得回去");
+    }
+
+    [Fact]
+    public void 換到一半當掉留下的_下次換版清掉()
+    {
+        Assert.SkipUnless(layout.Current.StartsWith("/private/tmp/", StringComparison.Ordinal), layout.Current);
+        var parent = Path.GetDirectoryName(layout.Current)!;
+        var left = Directory.CreateDirectory(Path.Combine(parent, $".{Path.GetFileNameWithoutExtension(layout.Current)}.new-99999.app")).FullName;
+        CurrentVersion.Create(layout, Version("0.2.3-ccccccc"));
+        Assert.False(Directory.Exists(left));
+        Assert.True(CurrentVersion.CanReplace(layout));
+        Assert.False(CurrentVersion.CanWrite("/usr/bin"));
+    }
+
+    [Fact]
+    public void 手動裝回以前的版本_記成目前的版本_副本沒有隔離標記()
+    {
+        Assert.SkipUnless(layout.Current.StartsWith("/private/tmp/", StringComparison.Ordinal), layout.Current);
+        const string one = "0.2.1-aaaaaaa", two = "0.2.2-bbbbbbb";
+        Assert.True(ReleaseIdentity.TryParseRelease(one, out var first));
+        Assert.True(ReleaseIdentity.TryParseRelease(two, out var second));
+        CurrentVersion.Create(layout, Version(one));
+        Directory.Delete(layout.VersionDirectory(one), recursive: true);   // 使用者拖進來的：還沒有副本
+        Assert.True(MarkOfTheWeb.Mark(Path.Combine(layout.Current, "Contents/MacOS/Myriagent")));
+        CurrentVersion.AdoptCurrent(layout, first!);
+        Assert.Equal(one, UpdaterStateStore.Load(layout).Current);
+        Assert.DoesNotContain(MarkOfTheWeb.AttributeName, MacTool.Run("/usr/bin/xattr", "-r", layout.VersionDirectory(one)));
+
+        CurrentVersion.Retarget(layout, Version(two));
+        CurrentVersion.AdoptCurrent(layout, second!);
+        Assert.Equal((two, one), (UpdaterStateStore.Load(layout).Current, UpdaterStateStore.Load(layout).Previous));
+        CurrentVersion.Retarget(layout, layout.VersionDirectory(one));
+        CurrentVersion.AdoptCurrent(layout, first!);
+        Assert.Equal((one, two), (UpdaterStateStore.Load(layout).Current, UpdaterStateStore.Load(layout).Previous));
     }
 
     [Theory]

@@ -29,6 +29,9 @@ internal enum DeskCapture
 
     /// <summary>擷取的方式換了（DXGI 改成 GDI、重建桌面複製）：重新問 <see cref="IDeskScreen.OutputSize"/> 再擷取一次</summary>
     Retry,
+
+    /// <summary>那台的作業系統還沒允許 app 擷取畫面（Mac 的「螢幕錄製」）：要那台的人去設定裡允許</summary>
+    NotAllowed,
 }
 
 /// <summary>滑鼠游標：位置是虛擬桌面的像素；<see cref="ShapeId"/> 變了才需要新的圖</summary>
@@ -163,12 +166,15 @@ internal static class DeskScreenRules
             _ => SecureDesktopText,
         },
         DeskCapture.Retry when retries >= RetryStatusAfter => RetryText,
+        DeskCapture.NotAllowed => NotAllowedText,
         _ => null,
     };
 
     /// <summary>怎麼裝鎖定畫面支援（給看的一方；設定頁的那一區在「多電腦同步」）</summary>
     public const string InstallHint = "要能從遠端看鎖定畫面、輸入 PIN 或密碼解鎖：在那台電腦解除鎖定後，到「設定」→「多電腦同步」→「遠端桌面的鎖定畫面支援」按「安裝…」，"
         + "並在那台同意 Windows 的系統管理員確認（每台只要做一次）";
+
+    public const string NotAllowedText = "那台 Mac 還沒有允許這個 app 錄製螢幕，所以看不到畫面。請在那台到「系統設定」→「隱私權與安全性」→「螢幕與系統錄音」打開它（允許之後系統會要求重新開啟這個 app）";
 
     public const string LockedNoServiceText = "那台電腦目前鎖定中，而且還沒安裝「鎖定畫面支援」，所以遠端看不到也操作不了鎖定畫面。" + InstallHint + "。現在要有人在那台解除鎖定，解除之後這裡會自動恢復";
 

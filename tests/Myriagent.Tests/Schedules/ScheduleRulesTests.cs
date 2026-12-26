@@ -202,6 +202,11 @@ public sealed class ScheduleRulesTests
             Kind = ScheduleTriggerKind.MonthlyDayOfWeek, Start = start, WeeksOfMonth = new[] { 1 }, LastWeekOfMonth = true, DaysOfWeek = new[] { DayOfWeek.Friday },
         }).Should().Be("每月第一個與最後一個週五 02:30");
         ScheduleTriggerRules.Describe(new ScheduleTrigger { Kind = ScheduleTriggerKind.Once, Start = start }).Should().Be("一次：2026/10/1 02:30");
+        // Mac 的 StartInterval：沒有開始時間、間隔以秒計
+        ScheduleTriggerRules.Describe(new ScheduleTrigger { Kind = ScheduleTriggerKind.Once, RepeatInterval = TimeSpan.FromSeconds(20) }).Should().Be("每 20 秒");
+        ScheduleTriggerRules.Describe(new ScheduleTrigger { Kind = ScheduleTriggerKind.Once, RepeatInterval = TimeSpan.FromSeconds(90) }).Should().Be("每 90 秒");
+        ScheduleTriggerRules.Describe(new ScheduleTrigger { Kind = ScheduleTriggerKind.Once, RepeatInterval = TimeSpan.FromSeconds(300) }).Should().Be("每 5 分鐘");
+        ScheduleTriggerRules.Describe(new ScheduleTrigger { Kind = ScheduleTriggerKind.Once }).Should().Be("一次");
         ScheduleTriggerRules.Describe(new ScheduleTrigger { Kind = ScheduleTriggerKind.SessionStateChange, StateChange = "SessionUnlock" }).Should().Be("解除鎖定時");
         ScheduleTriggerRules.Describe(new ScheduleTrigger { Kind = ScheduleTriggerKind.Logon, UserId = @"DEMO-PC-3\User" }).Should().Be("User 登入時");
     }

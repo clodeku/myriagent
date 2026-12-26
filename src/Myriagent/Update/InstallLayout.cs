@@ -112,7 +112,7 @@ internal sealed class InstallLayout
         const string shared = "/Applications/";
         if (BundleOf(AppContext.BaseDirectory) is { } running && (running == shared + name || running == home))
             return running;
-        return Directory.Exists(home) && !Directory.Exists(shared + name) ? home : shared + name;
+        return !Directory.Exists(shared + name) && (Directory.Exists(home) || !CurrentVersion.CanWrite(shared)) ? home : shared + name;
     }
 #else
     public string Current => Path.Combine(Root, "current");

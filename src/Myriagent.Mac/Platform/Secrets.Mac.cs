@@ -32,14 +32,32 @@ namespace Myriagent.Platform
             File.Move(temp, path, overwrite: true);
         }
 
+        private static readonly object KeyGate = new();
+        private static (string Path, byte[] Key)? loaded;
+
+        /// <summary>金鑰：第一次用的時候建立。檔案在、內容卻不對（被截斷、改掉）時不能悄悄換一把——以前存的全部就解不開了，要說出來</summary>
         private static byte[] Key()
         {
             var path = Path.Combine(Folder, "secrets.key");
-            if (File.Exists(path) && File.ReadAllBytes(path) is { Length: KeyBytes } existing)
-                return existing;
-            var key = RandomNumberGenerator.GetBytes(KeyBytes);
-            WritePrivate(path, key);
-            return key;
+            lock (KeyGate)
+            {
+                if (loaded is { } known && known.Path == path && File.Exists(path))
+                    return known.Key;
+                byte[] key;
+                if (File.Exists(path))
+                {
+                    key = File.ReadAllBytes(path);
+                    if (key.Length != KeyBytes)
+                        throw new CryptographicException($"金鑰檔的內容不對（{path}）");
+                }
+                else
+                {
+                    key = RandomNumberGenerator.GetBytes(KeyBytes);
+                    WritePrivate(path, key);
+                }
+                loaded = (path, key);
+                return key;
+            }
         }
 
         public static byte[] Protect(byte[] plain, byte[] entropy)

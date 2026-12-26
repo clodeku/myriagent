@@ -237,6 +237,14 @@ internal sealed class AppUpdateManager : IDisposable
                 SetProblem(AppUpdatePhase.Blocked, RuntimeRules.RemovedDetail(removed), release);
                 return (false, null);
             }
+#if MACOS
+            // 別的（管理者）帳號裝在「應用程式」的：這個帳號換不了，下載了也裝不起來
+            if (!CurrentVersion.CanReplace(layout))
+            {
+                SetProblem(AppUpdatePhase.Blocked, $"這個帳號沒有權限更新 {layout.Current}：請用裝它的管理者帳號更新，或把它搬到自己的「應用程式」資料夾（~/Applications）", release);
+                return (false, null);
+            }
+#endif
             await StageAsync(offer, manifest, ct);
             return (false, null);
         }

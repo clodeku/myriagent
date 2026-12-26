@@ -46,8 +46,9 @@ internal static class ScheduleTriggerRules
 
     private static string DescribeOnce(ScheduleTrigger t)
     {
+        // 沒有開始時間的重複（Mac 的 StartInterval：載入之後每隔多久一次）
         if (t.Start is not { } start)
-            return "一次";
+            return t.RepeatInterval is { } every ? IntervalText(every).TrimStart() : "一次";
         if (t.RepeatInterval is { } interval)
         {
             var head = $"{start:M/d HH:mm} 起{IntervalText(interval)}";
@@ -133,6 +134,9 @@ internal static class ScheduleTriggerRules
     /// <summary>重複間隔：「每 15 分鐘」「每小時」「每 2 小時」（開頭帶一個空白，接在時間後面）</summary>
     internal static string IntervalText(TimeSpan interval)
     {
+        // Windows 的間隔以分鐘計；launchd 可以是任何秒數
+        if (interval.TotalMinutes < 60 && interval.Seconds != 0)
+            return $" 每 {(int)interval.TotalSeconds} 秒";
         if (interval.TotalMinutes < 60)
             return $" 每 {(int)Math.Max(1, interval.TotalMinutes)} 分鐘";
         if (interval == TimeSpan.FromHours(1))

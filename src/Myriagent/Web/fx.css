@@ -470,7 +470,7 @@
 .code.has-ln > .code-head { grid-column: 1 / -1; }
 .code-gutter {
   grid-column: 1; padding: 10px 8px 10px 12px; font: calc(var(--fs-chat) - 1.5px)/1.58 var(--mono); white-space: pre; text-align: right;
-  color: var(--text-3); user-select: none; border-right: 1px solid var(--hud-line); box-shadow: inset 2px 0 0 color-mix(in srgb, var(--acc) 35%, transparent);
+  color: var(--text-3); -webkit-user-select: none; user-select: none; border-right: 1px solid var(--hud-line); box-shadow: inset 2px 0 0 color-mix(in srgb, var(--acc) 35%, transparent);
 }
 .code.has-ln pre { box-shadow: none; }
 
@@ -1922,7 +1922,7 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 
 /* 程式碼框的行準星（hoverfx.js 的 .fx-cline）：滑鼠那一行一條淡淡的帳戶色橫帶、左緣一道亮線、右邊寫第幾行；只以 transform 上下移 */
 .fx-cline {
-  position: absolute; left: 0; right: 0; top: 0; z-index: 1; pointer-events: none; user-select: none; opacity: 0;
+  position: absolute; left: 0; right: 0; top: 0; z-index: 1; pointer-events: none; -webkit-user-select: none; user-select: none; opacity: 0;
   background: linear-gradient(90deg, color-mix(in srgb, var(--acc) 15%, transparent), color-mix(in srgb, var(--acc) 6%, transparent) 38%);
   box-shadow: inset 2px 0 0 var(--acc);
   transition: opacity 120ms ease, transform 70ms var(--ease-out);

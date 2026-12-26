@@ -109,7 +109,8 @@ export function thumbFallbackUrl(url) {
   let u;
   try { u = new URL(url); } catch { return null; }
   const m = /^\/m\/([A-Za-z0-9_-]+)$/.exec(u.pathname);
-  return m && /^https?:$/.test(u.protocol) ? u.origin + '/t/' + m[1] + '?s=320' : null;
+  // Mac 版的頁面是自己的協定（myriagent-agent:），那種網址的 origin 是字串 "null"：自己組開頭
+  return m && /^(https?|myriagent-agent):$/.test(u.protocol) ? u.protocol + '//' + u.host + '/t/' + m[1] + '?s=320' : null;
 }
 
 /** 問伺服器為什麼給不出來（describeReply）最多幾次、多久之內：一個對話可能幾十張圖一起失敗 */

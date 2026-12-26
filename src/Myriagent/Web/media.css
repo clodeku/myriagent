@@ -12,7 +12,7 @@
   .drawer { position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; max-width: calc(100% - 40px); box-shadow: -14px 0 36px rgba(0, 0, 0, .32); }
   .drawer.open { animation-name: drawer-over; animation-duration: 240ms; }
 }
-.drawer.resizing { user-select: none; }
+.drawer.resizing { -webkit-user-select: none; user-select: none; }
 .dr-resize { position: absolute; left: -3px; top: 0; bottom: 0; z-index: 3; width: 6px; cursor: col-resize; transition: background-color 120ms; }
 .dr-resize:hover, .drawer.resizing .dr-resize { background: color-mix(in srgb, var(--focus) 65%, transparent); }
 .dr-head { display: flex; align-items: center; gap: 1px; height: 38px; flex: none; padding: 0 6px 0 12px; border-bottom: 1px solid var(--border); }
@@ -115,7 +115,7 @@
 /* 圖片的排版大小由 viewer.js 設成符合視窗的大小、倍率只用 transform；**不要加 will-change、translate3d、translateZ**：一加就是合成圖層，
    手機上大圖的那一層會吃掉幾百 MB 的顯示記憶體、瀏覽器程序被系統結束（viewer.js 檔頭；live-probe 的 hubMobileLightboxLight 把關） */
 .lb-img {
-  position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; user-select: none; -webkit-user-drag: none;
+  position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; -webkit-user-select: none; user-select: none; -webkit-user-drag: none;
   box-shadow: 0 12px 44px rgba(0, 0, 0, .5);
 }
 /* 放大之後不畫陰影：陰影跟著 transform 一起放大（模糊半徑乘上倍率），每一格都要重算一大片模糊；放大後圖片邊緣多半在畫面外 */

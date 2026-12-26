@@ -64,4 +64,13 @@ ssh 進去的工作階段沒有畫面：視窗程式一定要經 `launchctl asus
 - **WebKit 不把倍速不是 1 的動畫交給合成器**：改由主執行緒每一格推進、那一塊每一格重畫（電腦狀態面板開著時三個程序合計 37% 的一顆核心，改掉後 14%）。要依負載變快變慢的動畫照 `monitor.js` 的 `setRate`：在 WebKit 改長度、照比例改目前的時間，倍速留在 1。iPhone 的瀏覽器版也是 WebKit。量法：`ps -o time=` 量 app 與它的 `com.apple.WebKit` 程序前後差多少。
 - **WebKit 的影片沒播之前是全黑的**：沒有第一格畫面，要在網址後面加 `#t=0.001`（`framedvideo.js`）。
 - **從 Finder 打開的 app 工作目錄是 `/`、由別的程序開的可能是讀不到的資料夾**：CLI 會回「Can't read the current directory」，所以啟動時把工作目錄定在資料根目錄（`MacEnvironment.SettleWorkingDirectory`）。
+- **對話框開著時主佇列不動**：`runModal` 若是從 `dispatch_async(dispatch_get_main_queue())` 的工作裡叫的，關掉之前主佇列的其他工作都不執行。回主執行緒一律經 `MsAsync`。驗法：確認框開著時以 `drive.mjs eval` 按核准，畫面要照常更新。
+- **登出、關機時 `applicationShouldTerminate` 回 Cancel 會讓整台登不出去**：以結束事件的 `why?` 屬性認（`rlgo`、`rrst`、`rsdn`…），是的話馬上存檔、答應結束。
+- **選檔與選資料夾要自己做**（`runOpenPanelWithParameters`）：`webkitdirectory` 看 `allowsDirectories`；網頁拿不到路徑，路徑先經墊片交過去才回覆選好的檔。
+- **全螢幕中直接藏起視窗會留下一整片黑的空間**：先退出全螢幕、退完才藏。螢幕鎖著時進不了全螢幕（最小的視窗程式也一樣），這項只有解鎖時驗得到。
+- **ScreenCaptureKit 不看視窗的 `sharingType`**（macOS 15 起）：不想被擷取的視窗要列進 `excludingWindows`。
+- **`NSData.hash` 只看開頭 80 個位元組**：拿它認圖片內容，每一張都一樣。
+- **`launchctl kickstart` 之後 `list` 的結束碼、`print` 的 `runs` 才會變**，都沒有時間；`StartCalendarInterval` 沒寫的欄位是「每一個」——只寫 `Hour` 的那一小時每分鐘都跑。
+- **讀子程序的輸出要先開始讀再等它結束**，等不到要有上限：殼層的登入設定檔可能開了背景程式，管線一直不關（`ReadBetweenMarkers` 讀到第二個記號就好）。
+- **模擬系統送來的事件**（登出、結束、選檔）：測試用的 app 包沒有開強化執行環境，可以用 `DYLD_INSERT_LIBRARIES` 注入一小段程式對自己送 Apple event、換掉 `NSOpenPanel` 的 `runModal`；經 `osascript` 從外面送會跳出自動化的權限詢問。
 - **`/usr/bin/git`、`/usr/bin/python3` 可能只是空殼**：沒裝開發者工具時一執行就跳出安裝視窗，找工具時要先確認（`xcode-select -p`）。

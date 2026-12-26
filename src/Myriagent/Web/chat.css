@@ -403,7 +403,7 @@
   background: var(--bg-pane); border: 1px solid var(--border-2); border-radius: 12px; box-shadow: 0 18px 48px rgba(0, 0, 0, .45); }
 .qc.full { border-radius: 0; resize: none; }
 .qc-head { flex: none; display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--border-2);
-  background: var(--bg-raised); cursor: grab; user-select: none; touch-action: none; }
+  background: var(--bg-raised); cursor: grab; -webkit-user-select: none; user-select: none; touch-action: none; }
 .qc.full .qc-head { cursor: default; }
 .qc-ic { width: 15px; height: 15px; color: var(--text-2); }
 .qc-title { font-weight: 600; color: var(--text-hi); white-space: nowrap; }
@@ -431,7 +431,7 @@
 /* ───── 思考 ───── */
 .think-sum {
   display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; margin-left: -6px; border-radius: 6px;
-  list-style: none; cursor: pointer; user-select: none; color: var(--text-2); font-size: calc(var(--fs-chat) - 1px);
+  list-style: none; cursor: pointer; -webkit-user-select: none; user-select: none; color: var(--text-2); font-size: calc(var(--fs-chat) - 1px);
 }
 .think-sum::-webkit-details-marker { display: none; }
 .think-sum:hover { background: var(--bg-hover); color: var(--text-hi); }
@@ -517,7 +517,7 @@
   border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sunken); font: calc(var(--fs-chat) - 2px)/1.55 var(--mono);
 }
 .dl { display: flex; white-space: pre; }
-.dl-s { width: 24px; flex: none; text-align: center; color: var(--text-3); user-select: none; }
+.dl-s { width: 24px; flex: none; text-align: center; color: var(--text-3); -webkit-user-select: none; user-select: none; }
 .dl-t { padding-right: 14px; color: var(--text); }
 .dl.add { background: var(--diff-add); }
 .dl.add .dl-s { color: var(--green); }
@@ -962,7 +962,7 @@
 .cbtn.mic-cancel:hover { background: var(--bg-hover); color: var(--text-hi); }
 .cbtn.mic { position: relative; color: var(--text-2); -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } /* 長按打開診斷記錄，不跳系統選單 */
 /* 語音輸入的診斷記錄（voicemsg.js 的 openDiag） */
-.voice-diag { max-height: 45vh; overflow: auto; margin: 8px 0 0; padding: 8px; border-radius: 6px; background: var(--bg-sunken, rgba(0,0,0,.25)); font: 11px/1.5 var(--mono, ui-monospace, monospace); white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
+.voice-diag { max-height: 45vh; overflow: auto; margin: 8px 0 0; padding: 8px; border-radius: 6px; background: var(--bg-sunken, rgba(0,0,0,.25)); font: 11px/1.5 var(--mono, ui-monospace, monospace); white-space: pre-wrap; word-break: break-all; -webkit-user-select: text; user-select: text; -webkit-user-select: text; }
 .voice-diag-modes { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
 .voice-diag-modes .btn[aria-pressed="true"] { border-color: var(--acc); color: var(--acc); }
 .cbtn.mic.sending { opacity: .55; }
@@ -1202,7 +1202,7 @@
 .codex-runtime-title span { border-radius: 1em; padding: 3px 10px; background: var(--hover, #8882); font-size: 12px; }
 .codex-runtime { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 18px; line-height: 1.55; margin: 0; }
 .codex-runtime dt { opacity: .75; }
-.codex-runtime dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.codex-runtime dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
 .codex-objective { resize: vertical; min-height: 105px; }
 .codex-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .codex-note { font-size: 12px; line-height: 1.6; opacity: .72; margin: 0; overflow-wrap: anywhere; }
@@ -1230,6 +1230,6 @@
 .items .turn-folded { display: none; }
 .codex-thread-rows { display: grid; gap: 8px; margin: 8px 0; }
 .codex-turn-row { display: flex; flex-direction: column; align-items: start; text-align: start; white-space: normal; }
-.codex-thread-rows pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; user-select: text; }
+.codex-thread-rows pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; -webkit-user-select: text; user-select: text; }
 .turn-fold { align-self: flex-start; color: var(--text-2); background: transparent; border: 0; padding: 4px 8px; font: inherit; font-size: 12px; cursor: pointer; }
 .turn-fold:hover, .turn-fold:focus-visible { color: var(--link); text-decoration: underline; }

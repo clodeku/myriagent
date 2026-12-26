@@ -77,9 +77,11 @@ namespace Myriagent.Update
                 throw new DirectoryNotFoundException($"要換到的版本不存在：{target}");
             var parent = Path.GetDirectoryName(layout.Current)!;
             Directory.CreateDirectory(parent);
-            var fresh = Path.Combine(parent, $".{Path.GetFileNameWithoutExtension(layout.Current)}.new-{Environment.ProcessId}.app");
-            if (Directory.Exists(fresh))
-                Directory.Delete(fresh, recursive: true);
+            var prefix = $".{Path.GetFileNameWithoutExtension(layout.Current)}.new-";
+            // 上次換到一半就當掉、斷電留下的（看不見、幾百 MB）
+            foreach (var left in Directory.EnumerateDirectories(parent, prefix + "*.app").ToList())
+                Directory.Delete(left, recursive: true);
+            var fresh = Path.Combine(parent, $"{prefix}{Environment.ProcessId}.app");
             Clone(target, fresh);
             // 版本資料夾根目錄的發佈清單不屬於 app 包：留著的話包裡有沒簽到的檔，簽章就不合格
             foreach (var name in ReleasePackageRules.ReservedRootFiles)
@@ -104,6 +106,22 @@ namespace Myriagent.Update
 
         public static void Create(InstallLayout layout, string target) => Retarget(layout, target);
 
+        [LibraryImport("libSystem.dylib", StringMarshalling = StringMarshalling.Utf8)]
+        private static partial int access(string path, int mode);
+
+        /// <summary>這個使用者能不能在這個資料夾裡建立、互換 app 包（/Applications 只有管理者寫得了）</summary>
+        public static bool CanWrite(string directory) => access(directory, 2) == 0;
+
+        /// <summary>換得了「應用程式」裡的那一包</summary>
+        public static bool CanReplace(InstallLayout layout) => Path.GetDirectoryName(layout.Current) is { } parent && (!Directory.Exists(parent) || CanWrite(parent));
+
+        /// <summary>使用者已經允許執行這一份：複製出來的（安裝好的、之後退回用的）不要再問一次</summary>
+        internal static void ClearQuarantine(string bundle)
+        {
+            using var process = Process.Start(new ProcessStartInfo("/usr/bin/xattr") { ArgumentList = { "-dr", "com.apple.quarantine", bundle }, UseShellExecute = false, RedirectStandardError = true });
+            process?.WaitForExit(10000);
+        }
+
         public static bool Exists(InstallLayout layout) => GetTarget(layout) != null;
 
         /// <summary>整個資料夾複製（同一個 APFS 磁碟區是 clone；不同磁碟區退回逐檔複製，保留執行權限）</summary>
@@ -124,19 +142,32 @@ namespace Myriagent.Update
 
         /// <summary>
         /// 使用者自己把 app 拖進「應用程式」之後第一次執行：把這一包記成已安裝的這一版（之後的自動更新要能退回它）。
-        /// 只在從「應用程式」的位置執行、包裡的版本就是自己時做
+        /// 只在從「應用程式」的位置執行、包裡的版本就是自己時做；換版剛啟動的新版不做（通過健康閘門之後由換版幫手記）
         /// </summary>
         public static void Adopt(InstallLayout layout, ReleaseIdentity identity)
         {
             if (identity.IsDev || ReleaseOf(layout.Current) != identity.Release
-                || !string.Equals(InstallLayout.BundleOf(AppContext.BaseDirectory), layout.Current, StringComparison.Ordinal) || File.Exists(layout.Executable(identity.Release)))
+                || !string.Equals(InstallLayout.BundleOf(AppContext.BaseDirectory), layout.Current, StringComparison.Ordinal))
                 return;
-            Directory.CreateDirectory(layout.VersionsDirectory);
-            var partial = layout.PartialVersionDirectory(identity.Release);
-            if (Directory.Exists(partial))
-                Directory.Delete(partial, recursive: true);
-            Clone(layout.Current, partial);
-            Directory.Move(partial, layout.VersionDirectory(identity.Release));
+            AdoptCurrent(layout, identity);
+        }
+
+        /// <summary><see cref="Adopt"/> 確認過位置之後的部分。副本已經有的（手動裝回以前自動更新過的版本）照樣要改記目前的版本，不然閃退保護與清舊版會認錯</summary>
+        internal static void AdoptCurrent(InstallLayout layout, ReleaseIdentity identity)
+        {
+            var copied = File.Exists(layout.Executable(identity.Release));
+            if (copied && UpdaterStateStore.Load(layout).Current == identity.Release)
+                return;
+            if (!copied)
+            {
+                Directory.CreateDirectory(layout.VersionsDirectory);
+                var partial = layout.PartialVersionDirectory(identity.Release);
+                if (Directory.Exists(partial))
+                    Directory.Delete(partial, recursive: true);
+                Clone(layout.Current, partial);
+                ClearQuarantine(partial);
+                Directory.Move(partial, layout.VersionDirectory(identity.Release));
+            }
             UpdaterStateStore.Update(layout, s =>
             {
                 if (s.Current != identity.Release)
@@ -167,11 +198,12 @@ namespace Myriagent.Update
                 if (Directory.Exists(partial))
                     Directory.Delete(partial, recursive: true);
                 CurrentVersion.Clone(bundle, partial);
+                CurrentVersion.ClearQuarantine(partial);
                 Directory.Move(partial, target);
             }
             var previous = CurrentVersion.ReleaseOf(layout.Current);
             CurrentVersion.Retarget(layout, target);
-            ClearQuarantine(layout.Current);
+            CurrentVersion.ClearQuarantine(layout.Current);
             UpdaterStateStore.Update(layout, s =>
             {
                 if (previous != null && previous != identity.Release)
@@ -184,13 +216,6 @@ namespace Myriagent.Update
         }
 
         public static string InstallPackage(string sourceDirectory, InstallLayout layout, ReleaseIdentity identity, bool registerShell) => Install(sourceDirectory, layout, identity, registerShell);
-
-        /// <summary>使用者已經允許執行這一份：安裝好的那一份不要再問一次</summary>
-        private static void ClearQuarantine(string bundle)
-        {
-            using var process = Process.Start(new ProcessStartInfo("/usr/bin/xattr") { ArgumentList = { "-dr", "com.apple.quarantine", bundle }, UseShellExecute = false, RedirectStandardError = true });
-            process?.WaitForExit(10000);
-        }
 
         public static void WriteSetupError(string sourceDirectory, string message) => Log.Error($"安裝失敗：{message}");
 

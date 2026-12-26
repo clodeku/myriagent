@@ -283,7 +283,7 @@ internal sealed partial class AgentHub
                 var source = LocalPathRules.JoinRelative(root, rel);
                 status($"下載 {++index}/{files.Count}：{name}\\{rel}");
                 items.Add(r.Value<string>("url") is { Length: > 0 } url
-                    ? await PullOneAsync(source, url, r.Value<string>("name"), to, CliFileRules.PullSubfolder(name, rel), status, ct)
+                    ? await PullOneAsync(source, url, r.Value<string>("name"), to, DeviceFolderRules.CleanSubfolder(CliFileRules.PullSubfolder(name, rel)) ?? name, status, ct)
                     : new CliFileOutcome(source, null, r.Value<string>("error") ?? "那台不給這個檔"));
             }
         }

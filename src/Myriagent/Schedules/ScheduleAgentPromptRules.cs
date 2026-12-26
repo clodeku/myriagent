@@ -116,6 +116,8 @@ internal static class ScheduleAgentPromptRules
             var r = ScheduleResultRules.Classify(b.Task.LastResult);
             if (b.Task.LastRun is { } at)
                 sb.Append("\n## 上次執行\n\n- ").Append(at.ToString("M/d HH:mm", CultureInfo.InvariantCulture)).Append("：").Append(r.Text).Append('\n');
+            else if (b.Task.Ran)
+                sb.Append("\n## 上次執行\n\n- 時間不明（系統沒有記）：").Append(r.Text).Append('\n');
             return;
         }
         sb.Append("\n## 最近的執行（Myriagent 觀察到的，新的在前）\n\n");

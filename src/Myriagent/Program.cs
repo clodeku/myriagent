@@ -48,7 +48,8 @@ internal static class Program
         // 使用者自己把 app 拖進「應用程式」的：記成已安裝的這一版，之後才能自動更新與退回
         try
         {
-            CurrentVersion.Adopt(layout, AppVersionInfo.Current);
+            if (options.AfterUpdateToken == null)
+                CurrentVersion.Adopt(layout, AppVersionInfo.Current);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -105,6 +106,10 @@ internal static class Program
                 return 3;
             }
         }
+#if MACOS
+        if (Agents.ChildProcessJob.EndLeftovers() is > 0 and var leftovers)
+            Log.Warn($"上次的 app 沒有正常結束，留下 {leftovers} 個還在執行的 CLI 程序：已結束（被中斷的對話照常接續）");
+#endif
         // 記下自己（版本與執行檔）：之後開的較新版本據此請這一份交棒
         InstanceHandover.MarkRunning(root, self);
 

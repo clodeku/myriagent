@@ -56,6 +56,8 @@ internal static class RemoteExecRiskRules
         (Power, R($@"{B}(shutdown|psshutdown|tsshutdn|logoff)(\.exe)?{E}")),
         (Power, R($@"{B}(restart|stop)-computer{E}")),
         (Power, R(@"setsuspendstate|exitwindowsex|initiatesystemshutdown")),
+        (Power, R($@"{B}pmset\s+(sleepnow|(-[abcu]\s+)?(schedule|repeat)){E}")),
+        (Power, R(@"tell\s+app(lication)?\s+[^\n]{0,80}?\b(shut\s*down|restart|log\s*out|sleep)\b")),
         (Power, R($@"{B}(stop-process|spps|kill|taskkill(\.exe)?)\b[^\n;|&]*{B}(csrss|wininit|winlogon|lsass|smss|services|svchost|dwm)(\.exe)?{E}")),
 
         (Disk, R($@"{B}format(\.com)?\s+['""]?[a-z]:")),

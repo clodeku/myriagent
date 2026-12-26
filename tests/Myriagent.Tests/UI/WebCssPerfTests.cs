@@ -168,6 +168,24 @@ public class WebCssPerfTests
         BareSiblingSelectors(css).Should().BeEmpty();
     }
 
+    /// <summary>
+    /// Mac 版（WebKit）只認帶前綴的 user-select（2026-12-26：沒有前綴的寫法整個沒作用，拖曳分頁、點按鈕會把介面的字選起來）：
+    /// 寫 user-select 時一律連同 -webkit-user-select
+    /// </summary>
+    [Fact]
+    public void user_select一律帶WebKit的前綴()
+    {
+        foreach (var file in Directory.GetFiles(Path.Combine(MyriagentHubExe.RepoRoot(), "src", "Myriagent", "Web"), "*.css"))
+        {
+            var code = Comment.Replace(File.ReadAllText(file), " ");
+            foreach (Match body in Regex.Matches(code, @"\{([^{}]*)\}"))
+            {
+                if (Regex.IsMatch(body.Groups[1].Value, @"(?<![\w-])user-select\s*:"))
+                    body.Groups[1].Value.Should().Contain("-webkit-user-select", $"{Path.GetFileName(file)}：{body.Groups[1].Value.Trim()}");
+            }
+        }
+    }
+
     [Fact]
     public void 網頁的CSS沒有左邊只有標籤的兄弟選擇器()
     {

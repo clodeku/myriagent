@@ -117,6 +117,28 @@ public sealed class AgentHubSchedulesTests
         other.Last("init")!["settings"]!["scheduleAutoDiagnose"]!.Type.Should().Be(JTokenType.Null, "設定頁不顯示");
     }
 
+    /// <summary>2026-12-26：Mac 的 launchd 不記上次執行的時間，以前每個都寫「還沒執行過」</summary>
+    [Fact]
+    public async Task 系統沒有記時間的_照樣有上次的結果_觀察到之後有時間()
+    {
+        var (h, reader) = Create(Job(@"\tw.x.job", 3) with { Ran = true }, Job(@"\tw.x.never", 0));
+        using var dispose = h;
+        var s = await ScanAsync(h, reader);
+        var job = Entry(s, @"\tw.x.job");
+        job["last"]!.Value<string>("text").Should().Be("結束碼 3");
+        job["lastRun"]!.Type.Should().Be(JTokenType.Null);
+        ((JArray)job["runs"]!).Should().BeEmpty("不知道是什麼時候的不記");
+        Entry(s, @"\tw.x.never")["last"]!.Type.Should().Be(JTokenType.Null, "真的還沒執行過");
+
+        reader.SetTasks(Job(@"\tw.x.job", 0, Now.AddMinutes(-1)) with { Ran = true });
+        job = Entry(await ScanAsync(h, reader), @"\tw.x.job");
+        ((JArray)job["runs"]!).Should().ContainSingle();
+        // app 重開後讀取器不記得時間：用 Myriagent 記下的
+        reader.SetTasks(Job(@"\tw.x.job", 0) with { Ran = true });
+        job = Entry(await ScanAsync(h, reader), @"\tw.x.job");
+        job["lastRun"]!.Type.Should().NotBe(JTokenType.Null);
+    }
+
     [Fact]
     public async Task 讀取_分類_第一次只建基準()
     {

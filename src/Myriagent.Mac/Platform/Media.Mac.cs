@@ -123,8 +123,22 @@ namespace Myriagent.RemoteDesk
         private int clicks;
         private (int X, int Y) lastDownAt;
         private int permissions = -1;
+        private long permissionsAt;
 
-        private int Permissions => permissions >= 0 ? permissions : permissions = MacNative.ms_desk_permissions(1);
+        /// <summary>第一次問的時候請系統跳出詢問；還有沒允許的就每 3 秒重看一次——使用者在連線中允許了「輔助使用」，不必重新連線就能操作</summary>
+        private int Permissions
+        {
+            get
+            {
+                var now = Environment.TickCount64;
+                if (permissions < 0 || (permissions != 3 && now - permissionsAt > 3000))
+                {
+                    permissions = MacNative.ms_desk_permissions(permissions < 0 ? 1 : 0);
+                    permissionsAt = now;
+                }
+                return permissions;
+            }
+        }
 
         public string? ViewOnlyNote => (Permissions & 2) == 0 ? "這台 Mac 還沒有允許「輔助使用」，目前只能看、不能操作（系統設定 → 隱私權與安全性 → 輔助使用）" : null;
 
@@ -155,10 +169,9 @@ namespace Myriagent.RemoteDesk
                     return DeskCapture.Locked;
             }
             if ((Permissions & 1) == 0)
-            {
-                permissions = MacNative.ms_desk_permissions(0);
-                return DeskCapture.Failed;
-            }
+                return DeskCapture.NotAllowed;
+            // 看的期間螢幕自己關掉的話，畫面就停在關掉之前的那一張（也叫不醒：看的一方不一定會動滑鼠）
+            MacNative.ms_desk_keep_awake(1);
             if (active != (bounds, width, height))
             {
                 var display = Displays().FirstOrDefault(d => d.Info.Bounds == bounds);
@@ -268,6 +281,7 @@ namespace Myriagent.RemoteDesk
         public void CaptureEnded()
         {
             active = null;
+            MacNative.ms_desk_keep_awake(0);
             MacNative.ms_desk_stop();
         }
 

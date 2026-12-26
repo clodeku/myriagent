@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Myriagent.Background;
+using Myriagent.Core;
 using Myriagent.Platform;
 
 namespace Myriagent.Agents;
@@ -24,12 +25,15 @@ internal sealed partial class ProcessTreeIo
 
 /// <summary>
 /// app 開的 CLI 程序（Windows 是工作物件，Mac 沒有對應的東西）：記下開過的根，「在不在裡面」看它是不是其中一個還活著的根或它的子孫。
-/// app 當掉時 CLI 的 stdin 會關閉，四家 CLI 都會自己結束，不必另外收
+/// Windows 的 app 當掉時系統會結束工作物件裡的程序；Mac 上 CLI 的 stdin 雖然關了，它還是會把正在做的那一輪做完（可能好幾分鐘），
+/// 下次啟動又接續同一個對話，就有兩個 CLI 同時改同一批檔案。所以根另外記在檔案裡，啟動時先把上次留下的結束（<see cref="EndLeftovers"/>）
 /// </summary>
 internal static class ChildProcessJob
 {
     private static readonly object Gate = new();
     private static readonly List<ProcessStamp> Roots = new();
+
+    private static string RootsFile => Path.Combine(AppPaths.Root, "run", "cli-roots.txt");
 
     public static bool IsCreated
     {
@@ -48,6 +52,43 @@ internal static class ChildProcessJob
         {
             Roots.RemoveAll(r => MacProcess.Read(r.Id) is not { Zombie: false } alive || alive.StartTicks != r.StartTimeUtcTicks);
             Roots.Add(new ProcessStamp(info.Pid, info.StartTicks));
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(RootsFile)!);
+                File.WriteAllLines(RootsFile, Roots.Select(r => $"{r.Id} {r.StartTimeUtcTicks}"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"記不下 CLI 程序：{ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 啟動時（拿到單一實例、載入對話之前）：結束上次的 app 留下的 CLI。只結束記下的根——啟動時間對得上（PID 會重複使用）而且父程序已經不在（變成 1）；
+    /// 它開的程式不動，和 Windows 一樣（代理替使用者開的伺服器不跟著 app 結束）
+    /// </summary>
+    public static int EndLeftovers()
+    {
+        try
+        {
+            if (!File.Exists(RootsFile))
+                return 0;
+            var ended = 0;
+            foreach (var line in File.ReadAllLines(RootsFile))
+            {
+                var parts = line.Split(' ');
+                if (parts.Length == 2 && int.TryParse(parts[0], out var pid) && long.TryParse(parts[1], out var start)
+                    && MacProcess.Read(pid) is { Zombie: false, ParentPid: 1 } info && info.StartTicks == start && MacProcess.Signal(pid, MacProcess.SignalKill))
+                    ended++;
+            }
+            File.Delete(RootsFile);
+            return ended;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"讀不到上次的 CLI 程序：{ex.Message}");
+            return 0;
         }
     }
 

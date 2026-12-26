@@ -11,7 +11,7 @@ namespace Myriagent.Background;
 /// </summary>
 internal sealed class NativeProcessSnapshot : IProcessSnapshotSource
 {
-    private sealed record Entry(string? Marker, bool IsConsole, string? CommandLine, string Name);
+    private sealed record Entry(string Kernel, string? Marker, bool IsConsole, string? CommandLine, string Name);
 
     private readonly Dictionary<(int Pid, long Start), Entry> cache = new();
     private readonly uint user = MacProcess.CurrentUser;
@@ -26,7 +26,8 @@ internal sealed class NativeProcessSnapshot : IProcessSnapshotSource
                 continue;
             var key = (info.Pid, info.StartTicks);
             seen.Add(key);
-            if (!cache.TryGetValue(key, out var entry))
+            // 殼層以 exec 換成別的程式時 PID 與啟動時間都不變、名稱會變：重看一次
+            if (!cache.TryGetValue(key, out var entry) || entry.Kernel != info.Name)
                 cache[key] = entry = Inspect(info);
             rows.Add(new ProcessRow(info.Pid, info.ParentPid, FileTime(info.StartTicks), entry.Name, entry.Marker, entry.Marker == null ? null : entry.IsConsole, entry.CommandLine));
         }
@@ -43,8 +44,15 @@ internal sealed class NativeProcessSnapshot : IProcessSnapshotSource
         var name = NameOf(path is { Length: > 0 } ? Path.GetFileName(path) : info.Name);
         var arguments = MacProcess.ArgumentsOf(info.Pid);
         var marker = arguments is { } a ? BackgroundProgramRules.MarkerOf(string.Join('\0', a.Environment) + "\0") : null;
-        return new Entry(marker, path == null || !path.Contains(".app/Contents/", StringComparison.Ordinal), marker == null ? null : MacProcess.CommandLineOf(info.Pid), name);
+        return new Entry(info.Name, marker, path == null || !IsAppProgram(path), marker == null ? null : MacProcess.CommandLineOf(info.Pid), name);
     }
+
+    /// <summary>
+    /// 有視窗的 app 的執行檔（在 .app 包裡）。Python 的框架版（Homebrew、python.org）與 Xcode 的命令列工具也放在 .app 裡，但它們是命令列程式
+    /// </summary>
+    internal static bool IsAppProgram(string path)
+        => path.Contains(".app/Contents/", StringComparison.Ordinal) && !path.Contains("/Python.app/Contents/", StringComparison.Ordinal)
+           && !path.Contains(".app/Contents/Developer/", StringComparison.Ordinal);
 
     internal static string NameOf(string name)
     {
@@ -112,9 +120,14 @@ internal sealed class NativeProcessVitals : IProcessVitals
                 return result;
             process.ErrorDataReceived += (_, _) => { };
             process.BeginErrorReadLine();
-            var text = process.StandardOutput.ReadToEnd();
-            if (!process.WaitForExit(5000))
+            var reading = process.StandardOutput.ReadToEndAsync();
+            if (!reading.Wait(5000))
+            {
                 process.Kill();
+                Log.Warn("lsof 沒有在 5 秒內回覆，這次不知道哪些程式在監聽連接埠");
+                return result;
+            }
+            var text = reading.Result;
             foreach (var (pid, port) in ParseLsof(text))
             {
                 if (!result.TryGetValue(pid, out var ports))
@@ -123,7 +136,7 @@ internal sealed class NativeProcessVitals : IProcessVitals
                     ((List<int>)ports).Add(port);
             }
         }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or AggregateException)
         {
             Log.Warn($"讀監聽的連接埠失敗：{ex.Message}");
         }

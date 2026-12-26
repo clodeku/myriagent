@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   vkOf, comboEvents, normPoint, buttonOf, wheelUnits, createBatch, textEvents, createAssembler, fit, preferredMaxWidth,
-  touchKind, twoFingerWheel, endText, fpsOf, cursorScale, waitingText, FIRST_FRAME_MS, statusNote,
+  isModifierKey, appleKeyboard, releasesAtOnce, touchKind, twoFingerWheel, endText, fpsOf, cursorScale, waitingText, FIRST_FRAME_MS, statusNote,
   clampZoom, fitView, clampView, zoomAt, panBy, edgePan, twoFingerStep, twoFingerKind, zoomLabel, wantedMaxWidth, ZOOM_MAX, SPECIAL_KEYS, MAX_EVENTS, TAP_SLOP_PX, LONG_PRESS_MS, SEND_GAP_MS,
 } from '../../src/Myriagent/Web/remotedeskrules.js';
 
@@ -24,6 +24,18 @@ test('vkOf：KeyboardEvent.code 換成 Windows 的虛擬鍵碼', () => {
   assert.equal(vkOf('Unidentified'), null);
   assert.equal(vkOf(undefined), null);
   assert.equal(vkOf('toString'), null, '不從原型鏈拿');
+});
+
+test('releasesAtOnce：蘋果的鍵盤按住 ⌘ 時其他鍵收不到放開的事件，按下就一起放開', () => {
+  assert.equal(releasesAtOnce(0x43, true, true), true, '⌘C 的 C');
+  assert.equal(releasesAtOnce(0x43, false, true), false, '沒按 ⌘：照常等放開');
+  assert.equal(releasesAtOnce(0x43, true, false), false, 'Windows 的鍵盤收得到');
+  for (const k of [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c]) {
+    assert.equal(isModifierKey(k), true);
+    assert.equal(releasesAtOnce(k, true, true), false, '修飾鍵自己收得到');
+  }
+  for (const p of ['MacIntel', 'iPhone', 'iPad']) assert.equal(appleKeyboard(p), true, p);
+  for (const p of ['Win32', 'Linux armv81', '', undefined]) assert.equal(appleKeyboard(p), false, String(p));
 });
 
 test('comboEvents：依序按下、反序放開；特殊按鍵都換得出事件', () => {
