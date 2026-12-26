@@ -186,6 +186,8 @@ internal static class RemoteCommandCatalog
         "goalClear", "codexControl", "codexDoctor",
         // 背景工作的詳細、強制停止與請代理檢查：問這台活著的 CLI 程序（標頭的背景工作只有這台的對話有）
         "taskDetail", "taskStop", "taskCheck",
+        // 使用問題記錄（2026-12-27）：讀、匯出、回報與清除這台電腦的記錄檔
+        "problems", "problemExport", "problemReport", "problemClear",
         // 前景的指令與子代理移到背景：以這台活著的 Claude 程序（標頭的 canBackground 只有這台的對話有）
         "backgroundTasks",
         // 臨時對話（2026-11-11）：桌面面板的放開、刪除與朗讀（瀏覽器版放開用 close、刪除用 delete、朗讀由瀏覽器自己念）

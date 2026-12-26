@@ -44,6 +44,7 @@ export async function loadReleases() {
     render(view);
     setMessage('');
     loadHubUpdate();
+    loadHubProblems();
     return true;
   } catch (e) {
     if (mine !== seq) return false;
@@ -115,6 +116,20 @@ async function requestHubUpdate(action) {
     for (const c of controls) c.disabled = false;
   }
   if (action === 'now') await loadHubUpdate();
+}
+
+// ───── 使用問題記錄（docs/problem-log.md）：下載與回報都是一般的連結，按下去伺服器才整理 ─────
+
+async function loadHubProblems() {
+  try {
+    const view = await deps.request('GET', '/api/v1/problems');
+    $('hub-problems').hidden = false;
+    if (Number.isFinite(view?.days)) $('hub-problems-days').textContent = String(view.days);
+    // 自己從原始碼建置的 Hub 不知道要回報到哪裡，只有下載
+    $('hub-problems-report').hidden = view?.canReport !== true;
+  } catch {
+    // 讀不到只是不顯示這一塊
+  }
 }
 
 /** 目前畫出的資料（給端到端測試；還沒載入過是 null） */

@@ -288,6 +288,9 @@ internal sealed class AppSettings
     /// </summary>
     public bool BackgroundWatch { get; set; } = true;
 
+    /// <summary>記錄使用問題（Core/ProblemLog.cs，2026-12-27）：只存在這台電腦、不自動送出；關掉後不再記，已經記下的留著</summary>
+    public bool ProblemLog { get; set; } = true;
+
     /// <summary>Claude 對話閒置超過 1 小時（提示快取過期）、上下文很大時，送出前提醒會整份重算（網頁 claudeoptrules.cacheResumeWarning）</summary>
     public bool ClaudeIdleResumeWarning { get; set; } = true;
 

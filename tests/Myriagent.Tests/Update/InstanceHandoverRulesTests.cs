@@ -136,6 +136,20 @@ public sealed class InstanceHandoverFilesTests : IDisposable
     }
 
     [Fact]
+    public void 上次沒有正常結束_程序不在而且沒有重新開過機才算()
+    {
+        InstanceHandover.EndedAbnormally(temp.Root).Should().BeNull("沒有留下檔案＝正常結束");
+        Directory.CreateDirectory(Path.Combine(temp.Root, "update"));
+        var boot = DateTimeOffset.UtcNow.AddHours(-2);
+        JsonFile.Write(InstanceHandover.RunningPath(temp.Root), new RunningInstanceFile { Pid = int.MaxValue - 7, Release = "0.2.400-aaaaaa1", Executable = @"C:\x\Myriagent.exe", StartedAt = boot.AddMinutes(5).ToUnixTimeMilliseconds() });
+        InstanceHandover.EndedAbnormally(temp.Root, boot)!.Release.Should().Be("0.2.400-aaaaaa1");
+        InstanceHandover.EndedAbnormally(temp.Root, boot.AddMinutes(10)).Should().BeNull("之後電腦重新開過機：多半是關機時來不及收尾");
+
+        InstanceHandover.MarkRunning(temp.Root, Self("0.2.512-b247e78"));
+        InstanceHandover.EndedAbnormally(temp.Root, boot).Should().BeNull("自己寫的不算");
+    }
+
+    [Fact]
     public void 對方還在執行_執行檔相同才算()
     {
         // 一個確定在執行、而且不是自己的程序：自己啟動一個

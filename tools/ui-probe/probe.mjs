@@ -282,6 +282,10 @@ class FakeHost {
     const c = id ? this.conv(id) : null;
     const item = (iid) => (c ? c.items.find((x) => x.id === iid) : null);
     switch (m.cmd) {
+      // 使用問題記錄（settings-probe）：opts.problems 是宿主的 { total, canReport, items }；沒給就是空的
+      case 'problems': this.send(Object.assign({ type: 'problems', total: 0, canReport: false, items: [] }, this.opts.problems)); break;
+      case 'problemClear': this.opts.problems = null; this.send({ type: 'problems', total: 0, canReport: false, items: [] }); break;
+      case 'problemExport': case 'problemReport': break;
       case 'ready': {
         // restoredDrafts：app 更新後還原的草稿對話 [{ id, accountId, text }]。同 AgentHub.OnReady：init 列出 id，
         // 緊接著送它們的 conversation（paneId 為 null、帶輸入框的 draft），網頁的 newConversation 一定比它們晚處理

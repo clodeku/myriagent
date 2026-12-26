@@ -356,6 +356,8 @@ internal sealed partial class AgentHub
 
             case AgentNoticeEvent notice:
                 AddItem(c, new AgentChatItem { Kind = notice.IsError ? AgentItemKind.Error : AgentItemKind.Notice, Text = notice.Message, NoticeKind = notice.IsError ? null : notice.Kind });
+                if (notice.IsError)
+                    RecordTurnProblem(c, notice.Message);
                 break;
 
             case AgentNotifyUserEvent notify:
@@ -616,6 +618,7 @@ internal sealed partial class AgentHub
         {
             case AgentTurnOutcome.Failed:
                 AddItem(c, new AgentChatItem { Kind = AgentItemKind.Error, Text = string.IsNullOrWhiteSpace(turn.ErrorMessage) ? "代理執行失敗" : turn.ErrorMessage! });
+                RecordTurnProblem(c, turn.ErrorMessage);
                 if (accountSwitch?.NoCandidateNotice is { } failedNoCandidate)
                     AddItem(c, new AgentChatItem { Kind = AgentItemKind.Notice, Text = failedNoCandidate });
                 if (overloadRetry is { } scheduledAttempt)

@@ -205,6 +205,17 @@
           </table>
         </div>
       </div>
+
+      <div id="hub-problems" class="card" hidden>
+        <div class="row-head">
+          <h2>使用問題記錄</h2>
+          <div class="row-actions">
+            <a id="hub-problems-report" href="/api/v1/problems/issue" target="_blank" rel="noopener" class="btn sm ghost" hidden>回報問題</a>
+            <a href="/api/v1/problems/report" class="btn sm" download>下載問題記錄</a>
+          </div>
+        </div>
+        <p class="hint">Hub 最近 <span id="hub-problems-days">14</span> 天的警告與錯誤（含網頁版回報的）整理成一個文字檔，讓之後的版本知道要改善哪裡。記錄只存在這台伺服器，不會自動傳出去；網址、信箱、IP、路徑、電腦與協作人的名稱都已經換掉，交給別人之前仍可以先看過一遍。</p>
+      </div>
     </section>
 
     <dialog id="dlg-stepup" class="dialog" aria-labelledby="stepup-title">

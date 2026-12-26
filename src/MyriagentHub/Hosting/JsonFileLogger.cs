@@ -60,6 +60,9 @@ internal sealed class JsonFileLoggerProvider : ILoggerProvider
             json.WriteString("c", category);
             if (eventId.Id != 0)
                 json.WriteNumber("e", eventId.Id);
+            // 警告以上另記版本：問題記錄（Ops/HubProblems.cs）看得出哪一版還會發生
+            if (level >= LogLevel.Warning)
+                json.WriteString("v", BuildInfo.Current.Version);
             json.WriteString("m", message);
             if (exception is not null)
                 json.WriteString("x", exception.ToString());

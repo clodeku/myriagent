@@ -256,6 +256,10 @@ sudo /usr/local/myriagenthub/current/MyriagentHub admin <指令>         # Mac
 | `C:\Services\MyriagentHub\logs\` | 安裝與更新的記錄（`updater-*.log`、`deploy-*.log`） |
 | Windows 事件檢視器 → 應用程式 | 來源 `MyriagentHub` 的啟動、停止與錯誤（Mac 只有上面的記錄檔） |
 
+### 遇到問題時：下載問題記錄
+
+登入 Hub 的網頁，打開版本頁（`https://<你的網域>/#releases`），最下面的「使用問題記錄」可以下載一個文字檔：最近 14 天的警告與錯誤、更新失敗的原因，網址、信箱、IP、路徑、電腦與協作人的名稱都已經換掉。用安裝檔裝的 Hub 另有「回報問題」，會開好 GitHub 的新議題。都不會自動傳出去（見 [problem-log.md](problem-log.md)）。
+
 ### 放安裝檔給人下載（選用）
 
 Hub 可以把 `tools/setup/New-Setup.ps1` 建出來的安裝檔（見 [install.md](install.md) 的「做成一個安裝檔」）放在 `https://<你的網域>/myriagent` 給人下載，不用登入：

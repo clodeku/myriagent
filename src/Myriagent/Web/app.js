@@ -50,6 +50,7 @@ import { REMOTE_ACCOUNTS_CHANGED } from './remoteaccounts.js';
 import * as sched from './schedules.js';
 import { badgeCount as scheduleBadgeCount } from './schedulerules.js';
 import { openSettings, refreshSettings, refreshAppSettings } from './settings.js';
+import { applyProblems } from './problems.js';
 import { cliBadgeState } from './hotupdate.js';
 import { renderAppBanner } from './appupdate.js';
 import { desktopVersionBadge, hubVersionBadge } from './versionrules.js';
@@ -734,6 +735,7 @@ function handle(m) {
       updateVersion();
       break;
     case 'toast': toast(m.text, m.level); break;
+    case 'problems': applyProblems(m); break;
     case 'tokens': state.tokens = m.tokens && typeof m.tokens === 'object' ? m.tokens : null; renderTokens(); break;
     // 儀表板的健康度（只有桌面）：帳戶卡的一行、電腦層級的指示檔、開著的明細對話框
     case 'health': state.health = m.health && typeof m.health === 'object' ? m.health : null; dash.healthChanged(); break;

@@ -58,6 +58,9 @@ internal static class AppPaths
     /// <summary>背景活動日誌（BackgroundJournalFile：yyyy-MM-dd.jsonl，保留 30 天；docs/background-journal.md）</summary>
     public static string BackgroundJournalDirectory => Path.Combine(LogDirectory, "background");
 
+    /// <summary>使用問題記錄（ProblemLog：yyyy-MM.jsonl，保留 90 天；docs/problem-log.md）</summary>
+    public static string ProblemLogDirectory => Path.Combine(LogDirectory, "problems");
+
     /// <summary>重開 CLI 前從逐字稿／rollout 截掉的半行（TranscriptTailRules；保留 7 天）</summary>
     public static string PartialTailDirectory => Path.Combine(Root, "sync", "partial");
 

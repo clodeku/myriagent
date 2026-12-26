@@ -2,6 +2,7 @@ using Myriagent.Accounts;
 using Myriagent.Agents;
 using Myriagent.Cli;
 using Myriagent.Core;
+using Myriagent.Diagnostics;
 using Myriagent.Rendering;
 using Myriagent.Usage;
 using Newtonsoft.Json.Linq;
@@ -497,7 +498,10 @@ internal sealed partial class AgentHub
 
     private void Toast(string text, bool isError = false, IAgentView? view = null, string? level = null)
     {
-        var message = new JObject { ["type"] = "toast", ["text"] = text, ["level"] = level ?? (isError ? "error" : "info") };
+        level ??= isError ? "error" : "info";
+        if (level == "error")
+            RecordProblem(ProblemKinds.Shown, text);
+        var message = new JObject { ["type"] = "toast", ["text"] = text, ["level"] = level };
         if (view != null)
             Post(view, message);
         else
@@ -544,6 +548,7 @@ internal sealed partial class AgentHub
             ["autoResumeAfterQuota"] = settings.AutoResumeAfterQuotaReset,
             ["modelLimitStay"] = settings.StayOnModelLimit,
             ["backgroundWatch"] = settings.BackgroundWatch,
+            ["problemLog"] = settings.ProblemLog,
             ["autoSwitchAccount"] = settings.AutoSwitchAccountOnLimit,
             ["autoSwitchCrossProvider"] = settings.AutoSwitchCrossProviderOnLimit,
             ["shareCrossCliCustomizations"] = settings.ShareCrossCliCustomizations,

@@ -8,7 +8,8 @@
 // （切分頁與代理子分頁、捲到看得見、那一列標一下、焦點到那一列的控制項）、沒有結果的說明（搜尋字不當成 HTML）、Esc 先清搜尋不關對話框；
 // 深淺色的文字對比。截圖 settings-nav-*.png、settings-sub-*.png、settings-search-*.png、settings-narrow-*.png。
 // 第九批（2026-10-26）：選取標示是一條滑過去的亮線（settingsNavIndicator*：對準選取的分頁、換分頁時 transform 轉場、直排在左緣、橫排在下緣）、
-// 搜尋時各分類旁寫命中數、沒有命中的淡掉（settingsSearchTabHits）
+// 搜尋時各分類旁寫命中數、沒有命中的淡掉（settingsSearchTabHits）。
+// 使用問題記錄（2026-12-27，settingsProblems*）：打開設定頁就問宿主、三欄對齊、長的說明截成一行、內容當文字、顯示全部、開關、匯出、回報（canReport 才有）、清除先確認
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -395,7 +396,67 @@ export async function runSettings(ctx, vp) {
     await closeApp(app);
   }
 
-  // ── 單機版（init.edition === 'standalone'）：沒有「多電腦同步」「協作人」兩頁；「版本」那一頁只有版本與怎麼更新，沒有自動更新的開關與按鈕 ──
+  // ── 使用問題記錄（problems.js）：清單、顯示全部、匯出、回報、清除、開關 ──
+  for (const theme of ['dark', 'light']) {
+    const now = Date.now();
+    const items = [
+      { kind: 'crash', label: '當掉', message: '上次的 app 沒有正常結束（當掉或被強制結束）', count: 1, lastAt: now - 60e3 },
+      { kind: 'shown', label: '操作失敗', message: '<img src=x onerror=alert(1)>寫不進「…」：' + '磁碟空間不足 '.repeat(30), count: 12, lastAt: now - 3600e3 },
+      ...Array.from({ length: 6 }, (_, i) => ({ kind: ['error', 'warn', 'web', 'turn', 'slow', 'warn'][i], label: ['錯誤', '警告', '畫面錯誤', '代理失敗', '畫面停住', '警告'][i], message: '問題 ' + i, count: i + 1, lastAt: now - (i + 2) * 86400e3 })),
+    ];
+    const app = await openApp('settings-problems-' + theme, { vp, theme, layout: onePane('c1'), settings: { theme, problemLog: true }, problems: { total: 34, canReport: theme === 'dark', items } });
+    const { page, host } = app;
+    await page.click('#btnSettings');
+    await page.waitForSelector('.dlg-settings .set-nav');
+    await page.click('.dlg-settings .set-tab[data-tab="app"]');
+    await page.waitForSelector('.dlg-settings .prob');
+    const read = () => page.evaluate(() => {
+      const p = Array.from(document.querySelectorAll('.dlg-settings .set-panel')).find((x) => !x.hidden);
+      const rows = Array.from(p.querySelectorAll('.prob'));
+      const x = (sel) => rows.map((r) => Math.round(r.querySelector(sel).getBoundingClientRect().left));
+      const btn = (t) => Array.from(p.querySelectorAll('.prob-actions button')).find((b) => b.textContent.startsWith(t));
+      return {
+        rows: rows.length, heights: rows.map((r) => Math.round(r.getBoundingClientRect().height)), textX: new Set(x('.prob-text')).size,
+        rightX: new Set(rows.map((r) => Math.round(r.querySelector('.prob-when').getBoundingClientRect().left))).size,
+        injected: p.querySelectorAll('.prob img').length, when: rows.length > 1 ? rows[1].querySelector('.prob-when').textContent : '',
+        more: (() => { const m = p.querySelector('.prob-more'); return m.hidden ? null : m.textContent; })(),
+        report: !btn('回報').hidden, clear: !btn('清除').disabled, note: (() => { const n = p.querySelector('.prob-note'); return n.hidden ? null : n.textContent; })(),
+        on: p.querySelector('[data-setting="problemLog"] input').checked,
+      };
+    });
+    const first = await read();
+    await page.evaluate(() => document.querySelector('.dlg-settings .prob-list').scrollIntoView({ block: 'center' }));
+    await shot(page, `settings-problems-${theme}-${tag}`);
+    check('settingsProblemsList_' + theme, first.rows === 5 && first.injected === 0 && first.textX === 1 && first.rightX === 1 && Math.max(...first.heights) < 24
+      && first.when.startsWith('12 次・') && first.more === '顯示全部 8 個' && first.note === null && first.clear && first.on && first.report === (theme === 'dark'), first);
+    const c = {};
+    for (const s of ['.prob-kind', '.prob[data-kind="shown"] .prob-kind', '.prob-text', '.prob-when', '.prob-more']) c[s] = await page.evaluate(contrastOf, '.dlg-settings ' + s);
+    check('settingsProblemsContrast_' + theme, Object.values(c).every((r) => r !== null && r >= 4.5), c);
+    if (theme === 'light') { await closeApp(app); continue; }
+
+    await page.click('.dlg-settings .prob-more');
+    const all = await read();
+    check('settingsProblemsAll', all.rows === 8 && all.more === null && all.note === '另有 26 個較早的問題在匯出的檔案裡。', all);
+    const sent = () => host.received.filter((m) => /^problem/.test(m.cmd) || (m.cmd === 'setting' && m.key === 'problemLog')).map((m) => (m.cmd === 'setting' ? 'setting:' + m.value : m.cmd));
+    await page.click('.dlg-settings .prob-actions button:text-is("匯出")');
+    await page.click('.dlg-settings .prob-actions button:text-is("回報問題…")');
+    await page.click('.dlg-settings [data-setting="problemLog"] .switch');
+    await page.click('.dlg-settings .prob-actions button:text-is("清除")');
+    await page.waitForSelector('.dlg-back:not(.leaving) .btn.danger-solid');
+    const before = sent();
+    await page.click('.dlg-back:not(.leaving) .btn.danger-solid');
+    await until(async () => (await read()).rows === 0);
+    const cleared = await read();
+    check('settingsProblemsActions', before.join() === 'problems,problemExport,problemReport,setting:false' && sent().at(-1) === 'problemClear'
+      && cleared.note === '目前沒有記到問題。' && !cleared.clear && !cleared.on, { before, after: sent(), cleared });
+    // 搜尋找得到
+    await page.fill('.dlg-settings .set-search-input', '當掉');
+    await sleep(100);
+    check('settingsProblemsSearch', (await page.evaluate(searchOf)).items.some((i) => i.label === '記錄使用問題' && i.path.includes('使用問題記錄')), await page.evaluate(searchOf));
+    await closeApp(app);
+  }
+
+  // ── 單機版（init.edition === 'standalone'）：沒有「多電腦同步」「協作人」兩頁；「版本」那一頁只有版本、怎麼更新與使用問題記錄，沒有自動更新的開關與按鈕 ──
   {
     const app = await openApp('settings-standalone', { vp, layout: onePane('c1'), edition: 'standalone' });
     const { page } = app;
@@ -408,12 +469,12 @@ export async function runSettings(ctx, vp) {
     const appPage = await page.evaluate(pageOf);
     const appPanel = await page.evaluate(() => {
       const p = Array.from(document.querySelectorAll('.dlg-settings .set-panel')).find((x) => !x.hidden);
-      return { auto: !!p.querySelector('[data-setting="autoUpdateApp"]'), buttons: p.querySelectorAll('button').length, text: p.textContent, value: (p.querySelector('.set-value') || {}).textContent || '' };
+      return { auto: !!p.querySelector('[data-setting="autoUpdateApp"]'), buttons: p.querySelectorAll('button:not(.prob-more):not(.prob-actions button)').length, problems: !!p.querySelector('[data-setting="problemLog"]'), text: p.textContent, value: (p.querySelector('.set-value') || {}).textContent || '' };
     });
     await shot(page, `settings-standalone-${tag}`);
     check('settingsStandalone', !tabs.includes('sync') && !tabs.includes('collab') && tabs.includes('general') && tabs.includes('cli') && tabs.includes('app')
       && appPage.title === '版本' && appPage.label === '版本' && appPage.out.length === 0
-      && !appPanel.auto && appPanel.buttons === 0 && appPanel.text.includes('不會自動更新') && appPanel.value.includes('0.1.0'),
+      && !appPanel.auto && appPanel.buttons === 0 && appPanel.problems && appPanel.text.includes('不會自動更新') && appPanel.value.includes('0.1.0'),
     { tabs, appPage, appPanel });
     await closeApp(app);
   }

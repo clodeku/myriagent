@@ -50,6 +50,7 @@ Clode Myriagent 是 **Windows 與 Mac** 的桌面程式（同一份 .NET 10 原�
 - 對話裡的代理可以用 `myriagent-remote` 在其他配對的電腦執行主控台指令。被操作的那台要先在本機開啟這個功能，高風險指令還要那台的人在現場同意。
 - 協作人：建立帳號密碼，把指定的對話分享給別人一起用。
 - 自動更新：從這個 repo 的 Releases 下載安裝的 app 與 Hub 會自己更新；用你自己的金鑰簽章、從自己的 Hub 發佈也可以（見 [docs/release.md](docs/release.md)）。
+- 使用問題記錄：app 當掉、出錯、操作失敗時在這台電腦記一筆（路徑、網址、名稱都先換掉），**不會自動傳出去**；遇到問題時可以自己匯出，或一鍵開好 GitHub 的新議題（見 [docs/problem-log.md](docs/problem-log.md)）。
 
 **其他**
 - 排程頁：管理代理替你建立的排程（Windows 工作排程器、Mac 的 launchd），失敗時通知並自動請代理診斷；也能設定定時訊息，代理在對話裡可以用 `myriagent-schedule` 自己建立。
@@ -123,6 +124,7 @@ tools/mac/build-on-mac.sh        # 輸出在 out/mac，把 app 拖進「應用�
 | [docs/usage.md](docs/usage.md) | 使用說明：帳戶、對話、儀表板、排程、同步、遠端操作與設定 |
 | [docs/hub-setup.md](docs/hub-setup.md) | 架設 MyriagentHub（Windows 或 Mac）：網域與憑證、安裝、自動更新、配對、備份、還原、疑難排解 |
 | [docs/release.md](docs/release.md) | 發佈新版：四個安裝檔與 GitHub Releases、用自己的金鑰簽章、從自己的 Hub 發佈 |
+| [docs/problem-log.md](docs/problem-log.md) | 使用問題記錄：記什麼、放在哪裡、怎麼匯出與回報 |
 | [docs/development.md](docs/development.md) | 開發：專案結構、建置與測試、程式風格 |
 | [docs/web-protocol.md](docs/web-protocol.md) | 網頁 ↔ 桌面宿主的訊息協定 |
 | [docs/sync-protocol.md](docs/sync-protocol.md) | 桌面 ↔ MyriagentHub 的同步協定 |

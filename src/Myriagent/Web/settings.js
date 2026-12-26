@@ -18,6 +18,7 @@ import { renderCli, cliCheckButton } from './dashboard.js';
 import { applySettings } from './theme.js';
 import { RESTART_POLICIES, policyOf } from './hotupdate.js';
 import { appSection } from './appupdate.js';
+import { problemSection } from './problems.js';
 import { backfillText } from './liverules.js';
 import { openAuditLog, openTrash } from './synclog.js';
 import { voiceSupported, voiceOn, setVoiceOn, voiceTuning, setVoiceTuning } from './voice.js';
@@ -44,7 +45,7 @@ const TABS = [
   { id: 'defaults', label: '模型設定', icon: 'sparkle', desc: '新對話開始時的模型、權限模式與推理強度，每種代理各自設定；在對話裡改只影響那個對話。', secs: ['defaults'] },
   { id: 'cli', label: 'CLI', icon: 'terminal', desc: '這台電腦的 Claude Code、Codex、Antigravity 與 Grok Build：版本、更新方式與共用的設定。', secs: ['cli', 'cliUpdate', 'cliShare'] },
   { id: 'sync', label: '多電腦同步', icon: 'link', desc: '透過你自己架設的 MyriagentHub 在多台電腦與網頁之間同步帳戶、用量與對話；登入憑證不會離開這台電腦。', secs: ['sync'] },
-  { id: 'app', label: '版本與更新', icon: 'download', desc: 'Clode Myriagent 的版本與自動更新。', standaloneLabel: '版本', standaloneDesc: '目前安裝的版本。', secs: ['app'] },
+  { id: 'app', label: '版本與更新', icon: 'download', desc: 'Clode Myriagent 的版本、自動更新與使用問題記錄。', standaloneLabel: '版本', standaloneDesc: '目前安裝的版本與使用問題記錄。', secs: ['app', 'problems'] },
   // 多人協作（collab.js）：擁有者管理協作人（桌面要已配對）；協作人自己的帳號（改密碼、登出）
   { id: 'collab', label: '協作人', icon: 'user', desc: '建立協作人的帳號密碼，在對話的「⋯」選單把對話分享給他們；協作人從網頁版登入，只看得到分享給他的對話。', secs: ['collab'] },
   { id: 'account', label: '我的帳號', icon: 'shield', desc: '你的協作人帳號：改密碼、登出。', secs: ['account'] },
@@ -171,6 +172,8 @@ export function openSettings(opts = {}) {
   const account = isCollaborator() ? myAccountSection() : null;
   // app 自我更新（版本、自動更新開關、狀態與按鈕）只有桌面宿主有（瀏覽器模式沒有 AppUpdateView）
   const appSec = has('autoUpdateApp') ? appSection(set, row) : null;
+  // 使用問題記錄也只有桌面有（瀏覽器版的錯誤記在伺服器，擁有者在版本頁下載）
+  const problemSec = has('problemLog') ? problemSection(set, row) : null;
 
   const secs = {};
   /** 只有至少一個子節點（null 是不建的列）時才建區塊 */
@@ -199,6 +202,7 @@ export function openSettings(opts = {}) {
     schedDiagSw && row('排程失敗時自動請代理診斷', '排程頁裡代理建立或納入管理的排程開始失敗時，自動在它的管理對話請代理找原因（只診斷、不修改，最後列出建議的修法等你決定）。同一個排程 24 小時內最多一次、每天最多 10 次，帳戶的每週額度剩不到 10% 時只通知不診斷。失敗時的語音與系統通知照上面的開關。', schedDiagSw, 'scheduleAutoDiagnose'),
     bgWatchSw && row('背景工作可疑時自動請代理檢查', '代理放到背景執行的指令，app 約每分鐘看一次它的程序：在監聽連接埠的是伺服器（不會自己結束，不檢查）；程序已經不在了代理卻還在等、程序還在但 45 分鐘以上沒有用處理器也沒有開新的程序、或跑了 4 小時以上的，在對話閒置時自動請那個對話的代理確認，真的壞了就停掉並處理。同一個背景工作最多檢查 3 次、每個對話一天最多 6 次，帳戶的每週額度剩不到 10% 時不檢查。關掉後狀態列照樣標出狀態，「詳細」裡也能手動請代理檢查。', bgWatchSw, 'backgroundWatch'));
   put('app', null, appSec && appSec.node);
+  put('problems', '使用問題記錄', problemSec && problemSec.node);
   put('chat', '輸入',
     row('Enter 送出', enterLocal
       ? '只套用在這台手機或平板（存在這個瀏覽器）。預設關閉：Enter 換行，用送出鈕送出。開啟後 Enter 送出，螢幕鍵盤就不能換行了（接了實體鍵盤時用 Shift+Enter 換行）。'
@@ -251,6 +255,7 @@ export function openSettings(opts = {}) {
       cont.save();
       if (sync) sync.dispose();
       if (collab) collab.dispose();
+      if (problemSec) problemSec.dispose();
       open = null;
     },
   });
@@ -294,6 +299,7 @@ export function openSettings(opts = {}) {
     cont.refresh();
     if (defaults) defaults.refresh();
     if (appSec) appSec.refresh();
+    if (problemSec) problemSec.refresh();
     if (cliGrid) renderCli(cliGrid);
     if (sync) sync.refresh();
   };

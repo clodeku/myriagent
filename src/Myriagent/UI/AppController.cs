@@ -58,6 +58,9 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
     /// <summary>背景活動日誌（logs\background\，docs/background-journal.md）：子代理、背景工作、背景程式與換版排空的經過</summary>
     private readonly BackgroundJournalFile backgroundJournal = new(AppPaths.BackgroundJournalDirectory);
 
+    /// <summary>畫面停住超過 3 秒時記進使用問題記錄</summary>
+    private readonly UiStallWatch stallWatch;
+
     /// <summary>「安裝到這台電腦」之後，結束時要啟動的安裝好的那份（使用者在結束確認框按「否」就清掉）</summary>
     private string? launchAfterExit;
 
@@ -72,7 +75,8 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
 
     /// <param name="startup">從程序啟動起算的計時（實機探針量啟動時間用）</param>
     /// <param name="appStartup">命令列與安裝佈局（app 自我更新用）</param>
-    public AppController(Stopwatch startup, AppStartup appStartup)
+    /// <param name="problems">使用問題記錄（Program 建立，比這裡早接上記錄檔、比這裡晚結束）</param>
+    public AppController(Stopwatch startup, AppStartup appStartup, ProblemLog problems)
     {
         this.appStartup = appStartup;
         // 建立任何控制項之前就裝好 WinForms 同步內容：帳戶初始化的 await 要回到 UI 執行緒（中樞與帳戶狀態只在 UI 執行緒讀寫）
@@ -112,6 +116,9 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         hubRef = Hub;
         // 背景活動日誌：先接上，之後的掛鉤（背景程式、換版、接續）一開始就記得到
         Hub.AttachBackgroundJournal(backgroundJournal);
+        // 使用問題記錄：設定頁的清單、匯出與回報；發佈的安裝檔才有「回報問題」要開到的專案
+        Hub.AttachProblemLog(problems, PublicReleaseSource.Repository);
+        stallWatch = new UiStallWatch(BeginInvoke, problems);
         Hub.JournalApp("app.start", new Newtonsoft.Json.Linq.JObject
         {
             ["release"] = AppVersionInfo.Current.Release,
@@ -1024,6 +1031,7 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         else
             agentHost?.Dispose();
         // 中樞收尾時記的最後幾筆（app.exit）要落盤：換版前最重要
+        stallWatch.Dispose();
         backgroundJournal.Dispose();
         systemMonitor.Dispose();
         voice.Dispose();

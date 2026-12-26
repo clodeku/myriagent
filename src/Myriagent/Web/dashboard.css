@@ -363,6 +363,17 @@ button.cc-conv:hover { background: color-mix(in srgb, var(--tone-auto) 12%, tran
 .cont-text { width: 100%; min-height: 56px; resize: vertical; font: 12.5px/1.6 var(--font); }
 .set-actions { display: flex; justify-content: flex-end; padding-top: 6px; }
 .set-row-block > .set-actions { padding-top: 0; }
+/* 使用問題記錄（problems.js）：種類、說明（一行，太長截掉）、次數與時間三欄對齊 */
+.prob-list { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; margin: 0; padding: 0; list-style: none; }
+.prob { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; font-size: 12px; }
+.prob-kind { justify-self: start; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border-2); font-size: 11px; line-height: 17px; color: var(--text-2); }
+.prob[data-kind="crash"] .prob-kind, .prob[data-kind="error"] .prob-kind { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+.prob[data-kind="slow"] .prob-kind, .prob[data-kind="turn"] .prob-kind, .prob[data-kind="shown"] .prob-kind { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
+.prob-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); user-select: text; -webkit-user-select: text; }
+.prob-when { color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.prob-more { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--link); font: inherit; font-size: 12px; cursor: pointer; }
+.prob-more:hover { text-decoration: underline; }
+.prob-actions { gap: 8px; }
 /* 搜尋結果：哪一頁 › 哪一塊、名稱（命中的字標出來）、說明的節錄 */
 .set-results { display: flex; flex-direction: column; gap: 8px; }
 .set-results-head { font-size: 12px; color: var(--text-2); }

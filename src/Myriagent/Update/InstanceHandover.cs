@@ -33,6 +33,15 @@ internal static class InstanceHandover
         }
     }
 
+    /// <summary>
+    /// 上次的 app 沒有正常結束：留下的 instance.json 指的程序已經不在了（正常結束會刪掉它）。拿到單一實例之後、寫自己的之前叫；
+    /// 程序還在的是正在交棒的舊版，不算；之後電腦重新開過機的也不算（多半是關機時來不及收尾，不是 app 的問題）
+    /// </summary>
+    /// <param name="bootedAt">這次開機的時間（測試給）</param>
+    public static RunningInstanceFile? EndedAbnormally(string dataRoot, DateTimeOffset? bootedAt = null) =>
+        TryRead<RunningInstanceFile>(RunningPath(dataRoot)) is { } file && file.Pid != Environment.ProcessId && !IsAlive(file)
+        && file.StartedAt > (bootedAt ?? DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64)).ToUnixTimeMilliseconds() ? file : null;
+
     /// <summary>結束時（開始結束就刪：結束中的實例不再接交棒）：只刪自己寫的</summary>
     public static void ClearRunning(string dataRoot)
     {

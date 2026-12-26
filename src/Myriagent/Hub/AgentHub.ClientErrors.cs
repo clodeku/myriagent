@@ -20,7 +20,7 @@ internal sealed partial class AgentHub
 
         if (!clientErrorThrottle.ShouldLog(ClientErrorRules.ThrottleKey(report), out var suppressed))
             return;
-        Log.Warn($"網頁回報（{ViewLabel(view)}）{ClientErrorRules.Describe(report)}{LogThrottle.SuppressedNote(suppressed)}");
+        Log.Web($"網頁回報（{ViewLabel(view)}）{ClientErrorRules.Describe(report with { Detail = null })}{LogThrottle.SuppressedNote(suppressed)}", report.Detail);
     }
 
     private static string ViewLabel(IAgentView view) => view.IsPopout ? "彈出視窗" : WindowRules.IsPrimary(view) ? "主視窗" : "其他視窗";

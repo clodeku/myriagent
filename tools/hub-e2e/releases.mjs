@@ -274,6 +274,17 @@ try {
   }, 10000);
   step('重新整理按鈕', !!reloaded && reloaded.message.tone === 'ok' && reloaded.probe?.latest === OLD.release && sameList(reloaded.rows.map((r) => r.release), EXPECTED_ORDER),
     reloaded ? `訊息「${reloaded.message.text}」（${reloaded.message.tone}）、目前提供 ${reloaded.probe?.latest ?? '—'}` : '10 秒內沒有顯示「已重新整理」');
+
+  // ── 使用問題記錄：自己建置的 Hub 只有下載、沒有回報；檔案是遮蔽過的文字 ──
+  await P.waitForSelector('#hub-problems:not([hidden])', { timeout: 10000 });
+  const problemCard = await P.evaluate(() => ({ days: document.getElementById('hub-problems-days').textContent, report: !document.getElementById('hub-problems-report').hidden }));
+  const [problemFile] = await Promise.all([P.waitForEvent('download', { timeout: 15000 }), P.click('#hub-problems a[download]')]);
+  const problemPath = path.join(work, 'downloads', 'problems.txt');
+  await problemFile.saveAs(problemPath);
+  const problemText = fs.readFileSync(problemPath, 'utf8');
+  step('使用問題記錄：下載的文字檔', problemCard.days === '14' && !problemCard.report && /^MyriagentHub-問題記錄-\d{8}-\d{6}\.txt$/.test(problemFile.suggestedFilename())
+    && problemText.includes('Myriagent Hub 使用問題記錄') && !problemText.includes(work),
+  `${problemFile.suggestedFilename()}、${problemText.length} 字；最近 ${problemCard.days} 天`, { card: problemCard, text: problemText.slice(0, 1500) });
   const shot = path.join(work, 'releases.png');
   await P.screenshot({ path: shot, fullPage: true });
   step('截圖', null, shot);

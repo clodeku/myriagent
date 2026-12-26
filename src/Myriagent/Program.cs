@@ -1,4 +1,5 @@
 using Myriagent.Core;
+using Myriagent.Diagnostics;
 using Myriagent.UI;
 using Myriagent.Update;
 
@@ -110,14 +111,20 @@ internal static class Program
         if (Agents.ChildProcessJob.EndLeftovers() is > 0 and var leftovers)
             Log.Warn($"上次的 app 沒有正常結束，留下 {leftovers} 個還在執行的 CLI 程序：已結束（被中斷的對話照常接續）");
 #endif
+        // 使用問題記錄（docs/problem-log.md）：之後的警告與錯誤另外遮蔽、整理成一份，只存在這台
+        using var problems = ProblemLog.CreateDefault(AppVersionInfo.Current.Release, managedRelease == null ? null : layout.Root);
+        Log.Observer = problems.Record;
+        if (InstanceHandover.EndedAbnormally(root) is { } previous)
+            problems.Record(ProblemKinds.Crash, "上次的 app 沒有正常結束（當掉或被強制結束）", $"上次的版本：{previous.Release}");
         // 記下自己（版本與執行檔）：之後開的較新版本據此請這一份交棒
         InstanceHandover.MarkRunning(root, self);
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) => Log.Error("未處理的 UI 例外", e.Exception);
+        Application.ThreadException += (_, e) => Log.Crash("未處理的 UI 例外", e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            Log.Error("未處理的例外", e.ExceptionObject as Exception);
+            Log.Crash("未處理的例外", e.ExceptionObject as Exception);
+            problems.Flush();
             Log.Flush();   // 程序接著就會結束，不能等背景寫檔
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -128,7 +135,7 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         // InstanceSuffix 對預設資料夾回空字串：和單一實例的判斷一致（MYRIAGENT_AGENT_PROBE* 探針都經 MYRIAGENT_AGENT_DATA 指到別的資料夾）
-        using var app = new AppController(startup, new AppStartup(options, layout, managedRelease, UsesDefaultData: instanceSuffix.Length == 0));
+        using var app = new AppController(startup, new AppStartup(options, layout, managedRelease, UsesDefaultData: instanceSuffix.Length == 0), problems);
         // 正在結束（收尾代理程序）時不回應喚醒：新啟動的實例會等這個實例結束（instance 放開 mutex）後接手
         instance.Listen(() => !app.Exiting, () => app.BeginInvoke(app.ShowMain), app.AcceptHandover, () => app.BeginInvoke(app.OpenWindowFromLaunch));
         Application.Run(app);

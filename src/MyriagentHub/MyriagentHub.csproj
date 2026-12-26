@@ -38,6 +38,11 @@
     <AssemblyMetadata Include="MyriagentHubBuild" Value="$(MyriagentHubBuild)" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(ReleaseRepository)' != ''">
+    <!-- 給所有人下載的安裝檔以 -p:ReleaseRepository=擁有者/專案 建置：版本頁的「回報問題」開到那個專案（Ops/HubProblems.cs）；一般建置沒有這筆 -->
+    <AssemblyMetadata Include="ReleaseRepository" Value="$(ReleaseRepository)" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Certes" Version="4.1.0" />
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />

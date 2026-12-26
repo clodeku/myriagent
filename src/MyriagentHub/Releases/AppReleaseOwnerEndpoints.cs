@@ -43,6 +43,7 @@ internal static class AppReleaseOwnerEndpoints
         owner.MapGet("/app/releases/{release}/package", DownloadAsync);
         owner.MapGet("/hub-update", (HubSelfUpdate update) => Results.Ok(update.Read()));
         owner.MapPost("/hub-update", RequestHubUpdateAsync);
+        owner.MapHubProblems();
         return app;
     }
 

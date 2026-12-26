@@ -30,6 +30,7 @@ export const SETTING_KEYWORDS = Object.freeze({
   claudeIdleTokenRefresh: '權杖 token 登入 過期 用量',
   cliRestartPolicy: '更新 重開 換版 安全點 中斷 背景工作',
   autoUpdateApp: '更新 升級 版本 update',
+  problemLog: '問題 記錄 回報 錯誤 當掉 閃退 卡住 bug log 日誌 匯出 隱私 意見 github issue',
   defaultModel: '模型 model 預設',
   defaultPermission: '權限 核准 完全自動 每步詢問 permission',
   fallbackModel: '備援 過載 overloaded fallback',

@@ -391,6 +391,11 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             if (handled)
                 return;
 
+            // 使用問題記錄（AgentHub.Problems.cs）：記下操作的名稱，問題發生時附上最近幾個
+            problemLog?.Step(Str("cmd"));
+            if (HandleProblemCommand(view, Str("cmd")))
+                return;
+
             // 〔桌面遠端操作〕對其他電腦的對話（副本）或其他電腦的帳戶、CLI 下的指令（帶 commandId）交給同步（AgentHub.Peer.cs）
             if (TryHandlePeerUpload(view, command, additionalPaths) || TryHandlePeerFileSave(view, command) || TryHandlePeerXfer(view, command) || TryHandlePeerDraft(view, command)
                 || TryHandleLocalDeviceControl(view, command) || TryForwardPeerCommand(view, command))
@@ -1859,6 +1864,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         if (wasRunning)
             HookTurnCompleted(c, AgentTurnOutcome.Failed, null);
         AddItem(c, new AgentChatItem { Kind = AgentItemKind.Error, Text = message });
+        RecordTurnProblem(c, message);
         SaveConversation(c, saveItems: true);
         UpdateRunningCounts();
         MarkHeaderDirty(c);
@@ -3040,6 +3046,11 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                 break;
             case "backgroundWatch":
                 settings.BackgroundWatch = value.Type == JTokenType.Boolean && value.Value<bool>();
+                break;
+            case "problemLog":
+                settings.ProblemLog = value.Type == JTokenType.Boolean && value.Value<bool>();
+                if (problemLog is { } log)
+                    log.Enabled = settings.ProblemLog;
                 break;
             case "claudeFallbackModel":
             {

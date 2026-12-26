@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Myriagent.Diagnostics;
 
 namespace Myriagent.Core;
 
@@ -12,6 +13,12 @@ internal static class Log
 {
     /// <summary>單一記錄檔的大小上限：超過就改名成 yyyy-MM-dd.1.log（取代上一份）再寫新檔，持續性的錯誤不會讓檔案無限長大</summary>
     public const long MaxFileBytes = 10L * 1024 * 1024;
+
+    /// <summary>
+    /// 每一則警告與錯誤另外交給它（種類見 <see cref="ProblemKinds"/>、訊息、細節）：使用問題記錄（<see cref="ProblemLog"/>）。
+    /// 在呼叫端的執行緒上叫，不能擋、不能丟例外、不能再寫 <see cref="Warn"/>／<see cref="Error"/>。只有 app 自己接（Program），測試與工具沒有
+    /// </summary>
+    internal static Action<string, string, string?>? Observer { get; set; }
 
     private static readonly object Gate = new();
     private static readonly object WriteGate = new();
@@ -28,9 +35,29 @@ internal static class Log
 
     public static void Info(string message) => Write("INFO", message);
 
-    public static void Warn(string message) => Write("WARN", message);
+    public static void Warn(string message)
+    {
+        Write("WARN", message);
+        Observer?.Invoke(ProblemKinds.Warning, message, null);
+    }
 
-    public static void Error(string message, Exception? ex = null) => Write("ERROR", ex == null ? message : $"{message}：{ex}");
+    public static void Error(string message, Exception? ex = null) => Error(ProblemKinds.Error, message, ex);
+
+    /// <summary>沒被接住的例外</summary>
+    public static void Crash(string message, Exception? ex) => Error(ProblemKinds.Crash, message, ex);
+
+    /// <summary>網頁回報的錯誤（clientError）</summary>
+    public static void Web(string message, string? detail = null)
+    {
+        Write("WARN", detail == null ? message : $"{message}｜{detail}");
+        Observer?.Invoke(ProblemKinds.Web, message, detail);
+    }
+
+    private static void Error(string kind, string message, Exception? ex)
+    {
+        Write("ERROR", ex == null ? message : $"{message}：{ex}");
+        Observer?.Invoke(kind, ex == null ? message : $"{message}：{ex.GetType().Name}：{ex.Message}", ex?.ToString());
+    }
 
     private static void Write(string level, string message)
     {
