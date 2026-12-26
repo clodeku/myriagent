@@ -74,7 +74,7 @@ public sealed class SoakTests(ITestOutputHelper output)
             {
                 // 每台都確認過一部分、而且還在送的時候結束（第 k 次在大約 k／3 的位置）
                 var threshold = devices.Min(d => d.Total) * kill / (Kills + 1);
-                await WaitUntilAsync(() => devices.All(d => d.Acked >= threshold), TimeSpan.FromSeconds(60), $"第 {kill} 次結束前的進度");
+                await WaitUntilAsync(() => devices.All(d => d.Acked >= threshold), TimeSpan.FromSeconds(60), () => $"第 {kill} 次結束前的進度");
                 var handshakes = devices.Select(d => d.Handshakes).ToArray();
                 var acked = devices.Select(d => d.Acked).ToArray();
                 var generated = devices.Select(d => d.Generated).ToArray();
@@ -85,7 +85,9 @@ public sealed class SoakTests(ITestOutputHelper output)
                 var killed = clock.Elapsed;
                 server = await HubProcess.StartAsync(dir, port);
                 var ready = clock.Elapsed;
-                await WaitUntilAsync(() => devices.Select((d, i) => d.Handshakes > handshakes[i]).All(x => x), RecoveryLimit - clock.Elapsed, $"第 {kill} 次重啟後裝置恢復");
+                await WaitUntilAsync(() => devices.Select((d, i) => d.Handshakes > handshakes[i]).All(x => x), RecoveryLimit - clock.Elapsed,
+                    () => $"第 {kill} 次重啟後裝置恢復（就緒 {ready.TotalMilliseconds:0} ms；" +
+                        string.Join("、", devices.Select((d, i) => $"交握 {handshakes[i]}→{d.Handshakes}，最後的錯誤：{d.LastError ?? "沒有"}")) + "）");
                 var recovered = clock.Elapsed;
 
                 output.WriteLine($"第 {kill} 次：結束時已確認 [{string.Join(", ", acked)}]／產生 [{string.Join(", ", generated)}]；" +
@@ -143,13 +145,13 @@ public sealed class SoakTests(ITestOutputHelper output)
         return rows;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string what)
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, Func<string> what)
     {
         var clock = Stopwatch.StartNew();
         while (!condition())
         {
             if (clock.Elapsed > timeout)
-                throw new TimeoutException("等不到：" + what);
+                throw new TimeoutException("等不到：" + what());
             await Task.Delay(20);
         }
     }
@@ -189,6 +191,9 @@ public sealed class SoakTests(ITestOutputHelper output)
         public int Handshakes;
 
         public int Batches;
+
+        /// <summary>最近一次連不上、交握失敗或斷線的原因（等不到恢復時寫進失敗訊息）</summary>
+        public volatile string? LastError;
 
         /// <summary>重連時伺服器的期待值超過自己收到的確認：那幾筆已提交、只是確認在結束時沒送到（裝置不重送，所以也不會重複）</summary>
         public long StoredButUnacked;
@@ -243,8 +248,9 @@ public sealed class SoakTests(ITestOutputHelper output)
                 {
                     (client, seen) = await DeviceHubClient.ConnectKestrelAsync(server, Device.Token, cancellationToken);
                 }
-                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
+                    LastError = $"連線：{ex.GetType().Name} {ex.Message}";
                     await Task.Delay(100, cancellationToken);
                     continue;
                 }
@@ -275,9 +281,10 @@ public sealed class SoakTests(ITestOutputHelper output)
                         }
                         await PumpAsync(client, from, cancellationToken);
                     }
-                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
                         // 伺服器被結束（呼叫失敗或連線關閉）：重連
+                        LastError = $"交握或傳送：{ex.GetType().Name} {ex.Message}";
                     }
                 }
             }
