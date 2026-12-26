@@ -35,7 +35,7 @@ public sealed class RemoteExecRulesTests
         var noDevice = Exec();
         noDevice.Remove("deviceId");
         RemoteCommandShapeRules.Check(noDevice).Should().NotBeNull();
-        RemoteCommandShapeRules.Check(Exec(("shell", "bash"))).Should().NotBeNull();
+        RemoteCommandShapeRules.Check(Exec(("shell", "fish"))).Should().NotBeNull();
         RemoteCommandShapeRules.Check(Exec(("timeoutSec", 0))).Should().NotBeNull();
         RemoteCommandShapeRules.Check(Exec(("timeoutSec", 86_401))).Should().NotBeNull();
         RemoteCommandShapeRules.Check(Exec(("timeoutSec", "60"))).Should().NotBeNull("字串不是整數");

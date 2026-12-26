@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using Myriagent.Agents;
+#if !MACOS
 using Microsoft.Web.WebView2.Core;
+#endif
 
 namespace Myriagent.UI;
 
@@ -86,6 +88,7 @@ internal static class ShellRules
 
     // ───────────────────────────── WebView2 程序失敗 ─────────────────────────────
 
+#if !MACOS
     /// <summary>
     /// 程序失敗的處理方式（依 WebView2 文件）：只有瀏覽器程序與主框架渲染程序結束需要復原。
     /// GPU、utility、sandbox helper、外掛、子框架與不明程序結束時 WebView2 會自動重建，重新載入只會丟掉草稿與輸入框裡還沒送出的文字
@@ -97,6 +100,7 @@ internal static class ShellRules
         CoreWebView2ProcessFailedKind.RenderProcessUnresponsive => WebViewRecovery.AskReload,
         _ => WebViewRecovery.None,
     };
+#endif
 
     // ───────────────────────────── 關閉、Windows 登出與關機 ─────────────────────────────
 

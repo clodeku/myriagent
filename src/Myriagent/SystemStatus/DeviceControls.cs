@@ -18,6 +18,7 @@ internal interface IDeviceControls
     bool ScreenOff();
 }
 
+#if !MACOS
 /// <summary>
 /// Windows 的實作：音量是 Core Audio 的 IAudioEndpointVolume（預設的播放裝置、多媒體角色；一般權限就能改，和工作列的音量一樣），
 /// 關螢幕是對所有最上層視窗廣播 WM_SYSCOMMAND／SC_MONITORPOWER（2＝關閉）。都是這個使用者工作階段的設定，不需要系統管理員
@@ -160,3 +161,4 @@ internal sealed class WindowsDeviceControls : IDeviceControls
         int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
     }
 }
+#endif

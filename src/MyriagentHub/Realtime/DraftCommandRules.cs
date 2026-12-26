@@ -99,7 +99,7 @@ internal static class DraftCommandRules
             case SetFolder:
             {
                 var path = ((string)projected["path"]!).Trim();
-                if (!AgentAttachmentRules.IsLocalDrivePath(path))
+                if (!LocalPathRules.IsAnyPath(path))
                     return Invalid;
                 return (draft with { WorkingDirectory = path, CustomFolder = true }, null);
             }

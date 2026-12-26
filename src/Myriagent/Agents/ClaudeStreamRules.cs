@@ -1983,9 +1983,8 @@ internal static partial class ClaudeStreamRules
     /// </summary>
     public static bool IsAutoModeUncheckedOnly(JObject? result)
         => result?.Value<string>("subtype") == "success"
-           && result["errors"] is JArray { Count: > 0 } errors
-           && errors[^1].Type == JTokenType.String
-           && errors[^1].ToString().TrimEnd().EndsWith(AutoModeUncheckedMark, StringComparison.Ordinal);
+           && result["errors"] is JArray { Last: { Type: JTokenType.String } last }
+           && last.ToString().TrimEnd().EndsWith(AutoModeUncheckedMark, StringComparison.Ordinal);
 
     /// <summary>
     /// 自動模式沒辦法檢查、所以沒有執行的動作（result 的 permission_denials 裡帶 auto_mode_unchecked 的；2.1.337 起）：

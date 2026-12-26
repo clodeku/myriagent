@@ -1,6 +1,8 @@
 // 電腦狀態面板的檔案傳輸（sync-protocol 14.15）的純規則：右鍵選單能不能用、路徑列、選取、排程、進度文字、
 // 那台回報的接收進度（deviceStats 的 xfers）。不碰 DOM，tools/ui-probe/devicefilesrules.test.mjs 測
 
+import { isPosixPath } from './platform.js';
+
 /** 同時跑幾個下載、幾個上傳 */
 export const MAX_ACTIVE_DOWNLOADS = 3;
 export const MAX_ACTIVE_UPLOADS = 2;
@@ -53,11 +55,13 @@ export const isNetworkPath = (p) => typeof p === 'string' && p.startsWith(NETWOR
 
 /**
  * 使用者輸入的路徑：去掉前後空白與引號、斜線換成反斜線、「C:」補成「C:\」、資料夾結尾的反斜線去掉（磁碟根目錄除外）；空的回 null。
- * 網路路徑留著開頭的 \\、中間重複的反斜線合成一個；只有 \\ 是「網路」這一層
+ * 網路路徑留著開頭的 \\、中間重複的反斜線合成一個；只有 \\ 是「網路」這一層。Mac 的路徑（/ 開頭）留著斜線
  */
 export function normalizePath(input) {
   if (typeof input !== 'string') return null;
-  let p = input.trim().replace(/^"+|"+$/g, '').trim().replace(/\//g, '\\');
+  let p = input.trim().replace(/^"+|"+$/g, '').trim();
+  if (isPosixPath(p)) return '/' + p.split('/').filter(Boolean).join('/');
+  p = p.replace(/\//g, '\\');
   if (!p) return null;
   if (p.startsWith(NETWORK_ROOT)) return NETWORK_ROOT + p.slice(2).split('\\').filter(Boolean).join('\\');
   if (/^[A-Za-z]:$/.test(p)) p += '\\';
@@ -79,6 +83,10 @@ export function crumbs(path) {
       out.push({ label: part, path: acc });
     }
     return out;
+  }
+  if (p && isPosixPath(p)) {
+    let acc = '';
+    return [{ label: '磁碟', path: '/' }, ...p.split('/').filter(Boolean).map((part) => ({ label: part, path: (acc += '/' + part) }))];
   }
   if (!p || !/^[A-Za-z]:\\/.test(p)) return [];
   const parts = p.slice(3).split('\\').filter(Boolean);
@@ -143,8 +151,8 @@ export function pickTarget({ path, typed, loading, error } = {}) {
   return { enabled: true, path: same ? path : want, check: !same, text: want };
 }
 
-/** 磁碟根目錄（「X:\」） */
-export const isDriveRoot = (p) => typeof p === 'string' && /^[A-Za-z]:\\$/.test(p);
+/** 磁碟根目錄（「X:\」、Mac 的「/」與 /Volumes 底下的磁碟） */
+export const isDriveRoot = (p) => typeof p === 'string' && /^(?:[A-Za-z]:\\|\/|\/Volumes\/[^/]+)$/.test(p);
 
 /** 清單排序：資料夾在前，再依名稱（中文、數字自然排序） */
 export function sortEntries(entries) {

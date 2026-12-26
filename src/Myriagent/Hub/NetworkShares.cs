@@ -32,12 +32,13 @@ internal interface INetworkShares
     long? FreeSpace(string directory);
 }
 
+#if !MACOS
 /// <summary><see cref="INetworkShares"/> 的實作：DNS／LLMNR／NetBIOS 解析、WNet、NetShareEnum、GetDiskFreeSpaceEx</summary>
 internal sealed class NetworkShares : INetworkShares
 {
     public static NetworkShares Instance { get; } = new();
 
-    public string MachineName => Environment.MachineName;
+    public string MachineName => HostName.Value;
 
     public async Task<IReadOnlyList<IPAddress>> ResolveAsync(string host, CancellationToken ct)
     {
@@ -133,7 +134,7 @@ internal sealed class NetworkShares : INetworkShares
                 names.Add(remote[2..]);
         }
 
-        names.RemoveWhere(n => string.Equals(n, Environment.MachineName, StringComparison.OrdinalIgnoreCase));
+        names.RemoveWhere(n => string.Equals(n, HostName.Value, StringComparison.OrdinalIgnoreCase));
         return names.ToList();
     }
 
@@ -252,3 +253,4 @@ internal sealed class NetworkShares : INetworkShares
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetDiskFreeSpaceExW(string directory, out ulong available, out ulong total, out ulong free);
 }
+#endif

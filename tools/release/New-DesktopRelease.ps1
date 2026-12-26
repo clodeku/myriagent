@@ -21,6 +21,9 @@
       3. Prints the three files and their SHA-256. With -Submit (run as Administrator on the hub computer) it calls
          tools/release/Publish-DesktopRelease.ps1, which copies them into DataRoot\admin-inbox\app-release and waits
          for the service's receipt.
+    -Mac also builds the Mac app of the same version on a Mac reachable with ssh (tools/mac/Build-MacApp.ps1: Xcode, no
+    password prompt), signs it with the same key and hands it over after the Windows package: the hub attaches it to the
+    same release. The .dmg for a new Mac is left in out\mac.
     Exit code: 0 success (and, with -Submit, the service accepted the release); otherwise non-zero.
 #>
 [CmdletBinding()]
@@ -28,6 +31,8 @@ param(
     [string]$KeyFile = (Join-Path $env:LOCALAPPDATA 'MyriagentRelease\desktop-release-key.dpapi'),
     [string]$OutDir = '',
     [switch]$Submit,
+    [switch]$Mac,
+    [string]$MacSshHost = 'mac',
     [string]$DataRoot = 'C:\ProgramData\MyriagentHub'
 )
 
@@ -55,6 +60,29 @@ function Read-OutputFile([string]$Path) {
             if ($i -gt 0) { $values[$line.Substring(0, $i)] = $line.Substring($i + 1) }
         }
     }
+    return $values
+}
+
+# check-assembly, package, sign and verify one platform; returns the myriagent-release output values plus folder and platform.
+function New-SignedPackage([string]$PublishDir, [string]$Folder, [string]$Release, [string]$Commit, [string]$Platform) {
+    $platformArgs = @()
+    if ($Platform) { $platformArgs = @('--platform', $Platform) }
+    $tool = @('run', '--project', 'tools/release-tool', '-c', 'Release', '--no-build', '--')
+    $file = $Folder + '-outputs.txt'
+    if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+    if (Test-Path -LiteralPath $Folder) { Remove-Item -LiteralPath $Folder -Recurse -Force }
+    $env:GITHUB_OUTPUT = $file
+    Invoke-Checked 'dotnet' ($tool + @('check-assembly', '--publish-dir', $PublishDir, '--release', $Release, '--commit', $Commit) + $platformArgs)
+    Invoke-Checked 'dotnet' ($tool + @('package', '--publish-dir', $PublishDir, '--release', $Release, '--commit', $Commit, '--out', $Folder) + $platformArgs)
+    $manifest = Join-Path $Folder (Read-OutputFile $file)['manifest_name']
+    Invoke-Checked 'dotnet' ($tool + @('sign', '--manifest', $manifest, '--out', ($manifest -replace '\.json$', '.sig'), '--key-file', $KeyFile))
+    Invoke-Checked 'dotnet' ($tool + @('verify', '--dir', $Folder, '--release', $Release) + $platformArgs)
+    $values = Read-OutputFile $file
+    foreach ($key in @('zip_name', 'zip_sha256', 'manifest_name', 'manifest_sha256', 'sig_name', 'sig_sha256', 'kid')) {
+        if (-not $values.ContainsKey($key) -or -not $values[$key]) { throw ('myriagent-release did not report {0}' -f $key) }
+    }
+    $values['folder'] = $Folder
+    $values['platform'] = $Platform
     return $values
 }
 
@@ -90,36 +118,44 @@ try {
     Write-Step ('build {0}' -f $release)
     Invoke-Checked 'dotnet' @('publish', 'src/Myriagent/Myriagent.csproj', '-c', 'Release', '-r', 'win-x64', '--self-contained', 'false', '-o', $publish,
         ('-p:Version={0}' -f $version), ('-p:SourceRevisionId={0}' -f $commit), '-nodeReuse:false')
-    Invoke-Checked 'dotnet' ($tool + @('check-assembly', '--publish-dir', $publish, '--release', $release, '--commit', $commit))
 
     Write-Step 'package, sign, verify'
-    Invoke-Checked 'dotnet' ($tool + @('package', '--publish-dir', $publish, '--release', $release, '--commit', $commit, '--out', $OutDir))
-    $values = Read-OutputFile $outputFile
-    $manifest = Join-Path $OutDir $values['manifest_name']
-    $sig = Join-Path $OutDir ('myriagent-{0}.manifest.sig' -f $release)
-    Invoke-Checked 'dotnet' ($tool + @('sign', '--manifest', $manifest, '--out', $sig, '--key-file', $KeyFile))
-    Invoke-Checked 'dotnet' ($tool + @('verify', '--dir', $OutDir, '--release', $release))
+    $packages = @(New-SignedPackage $publish $OutDir $release $commit '')
+
+    if ($Mac) {
+        Write-Step ('build {0} for the Mac (on {1})' -f $release, $MacSshHost)
+        $macOut = Join-Path $repo 'out\mac'
+        & (Join-Path $repo 'tools\mac\Build-MacApp.ps1') -RepoDir $repo -Out $macOut -Version $version -Release $release -Commit $commit -SshHost $MacSshHost | Out-Host
+        $packages += (New-SignedPackage (Join-Path $macOut 'app') ($OutDir.TrimEnd('\') + '-mac') $release $commit 'osx-arm64')
+    }
 }
 finally {
     Pop-Location
     $env:GITHUB_OUTPUT = $previousOutput
 }
 
-$values = Read-OutputFile $outputFile
-foreach ($key in @('zip_name', 'zip_sha256', 'manifest_name', 'manifest_sha256', 'sig_name', 'sig_sha256', 'kid')) {
-    if (-not $values.ContainsKey($key) -or -not $values[$key]) { throw ('myriagent-release did not report {0}' -f $key) }
+$submitArgs = @()
+foreach ($p in $packages) {
+    Write-Host ('release {0}{1}, signing kid {2}, files in {3}' -f $release, $(if ($p['platform']) { ' (Mac)' } else { '' }), $p['kid'], $p['folder'])
+    Write-Host ('  {0}  {1}' -f $p['zip_sha256'], $p['zip_name'])
+    Write-Host ('  {0}  {1}' -f $p['manifest_sha256'], $p['manifest_name'])
+    Write-Host ('  {0}  {1}' -f $p['sig_sha256'], $p['sig_name'])
+    $line = @{ ArtifactDir = $p['folder']; Release = $release; ZipSha256 = $p['zip_sha256']; ManifestSha256 = $p['manifest_sha256']; SigSha256 = $p['sig_sha256']; DataRoot = $DataRoot }
+    if ($p['platform']) { $line['Platform'] = $p['platform'] }
+    $submitArgs += $line
 }
-Write-Host ('release {0}, signing kid {1}, files in {2}' -f $release, $values['kid'], $OutDir)
-Write-Host ('  {0}  {1}' -f $values['zip_sha256'], $values['zip_name'])
-Write-Host ('  {0}  {1}' -f $values['manifest_sha256'], $values['manifest_name'])
-Write-Host ('  {0}  {1}' -f $values['sig_sha256'], $values['sig_name'])
-$publishArgs = @('-ArtifactDir', $OutDir, '-Release', $release, '-ZipSha256', $values['zip_sha256'], '-ManifestSha256', $values['manifest_sha256'],
-    '-SigSha256', $values['sig_sha256'], '-DataRoot', $DataRoot)
+if ($Mac) { Write-Host ('the installer for a new Mac is in {0}' -f (Join-Path $repo 'out\mac')) }
 if (-not $Submit) {
-    Write-Host 'To hand it to the hub, copy the folder to the hub computer and run there (as Administrator):'
-    Write-Host ('  powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\Publish-DesktopRelease.ps1 {0}' -f ($publishArgs -join ' '))
+    Write-Host 'To hand it to the hub, copy the folder(s) to the hub computer and run there (as Administrator), the Windows package first:'
+    foreach ($line in $submitArgs) {
+        $text = @('ArtifactDir', 'Release', 'Platform', 'ZipSha256', 'ManifestSha256', 'SigSha256', 'DataRoot') | Where-Object { $line.ContainsKey($_) } | ForEach-Object { '-{0} {1}' -f $_, $line[$_] }
+        Write-Host ('  powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\Publish-DesktopRelease.ps1 {0}' -f ($text -join ' '))
+    }
     exit 0
 }
-Write-Step 'submit to the hub on this computer'
-& (Join-Path $PSScriptRoot 'Publish-DesktopRelease.ps1') @publishArgs
-exit $LASTEXITCODE
+foreach ($line in $submitArgs) {
+    Write-Step 'submit to the hub on this computer'
+    & (Join-Path $PSScriptRoot 'Publish-DesktopRelease.ps1') @line
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+exit 0

@@ -75,6 +75,9 @@ internal static class PeerFileRules
     /// <summary>同 fileFetch 的單檔上限（20 MB）</summary>
     public const long MaxBytes = 20L * 1024 * 1024;
 
+    /// <summary>Windows 的檔名不收的字元（控制字元另外看）：Mac 上存的檔也照這一份，之後才傳得回 Windows、存得進隨身碟</summary>
+    private const string InvalidNameChars = "\"<>|:*?\\/";
+
     /// <summary>沒有檔名時的名稱</summary>
     public const string DefaultName = "下載的檔案";
 
@@ -90,10 +93,9 @@ internal static class PeerFileRules
         var raw = string.IsNullOrWhiteSpace(name) ? DefaultName : name;
         raw = raw.Replace('\\', '/');
         raw = raw[(raw.LastIndexOf('/') + 1)..];
-        var invalid = Path.GetInvalidFileNameChars();
         var builder = new StringBuilder(raw.Length);
         foreach (var ch in raw)
-            builder.Append(char.IsControl(ch) || Array.IndexOf(invalid, ch) >= 0 || char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format ? '_' : ch);
+            builder.Append(char.IsControl(ch) || InvalidNameChars.Contains(ch) || char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format ? '_' : ch);
         var cleaned = builder.ToString().Trim().TrimEnd('.', ' ');
         if (cleaned.Length > 120)
             cleaned = cleaned[..120].TrimEnd('.', ' ');

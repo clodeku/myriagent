@@ -20,7 +20,7 @@ internal sealed record SyncCoordinatorOptions(bool DevTrustEnv, Uri? ServerOverr
     public bool Standalone { get; init; }
 
     public static SyncCoordinatorOptions FromEnvironment(string appVersion) =>
-        FromVariables(Environment.GetEnvironmentVariable, appVersion, Environment.MachineName, Environment.UserName) with { Standalone = AppEdition.IsStandalone };
+        FromVariables(Environment.GetEnvironmentVariable, appVersion, HostName.Value, Environment.UserName) with { Standalone = AppEdition.IsStandalone };
 
     internal static SyncCoordinatorOptions FromVariables(Func<string, string?> env, string appVersion, string? machineName, string? windowsUser)
     {

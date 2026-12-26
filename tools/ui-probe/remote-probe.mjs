@@ -2054,7 +2054,7 @@ async function runDesktopRemoteOnly() {
   const settingsOpened = await waitDialog(page, 'dlg-settings');
   await page.keyboard.press('Escape');
   await sleep(300);
-  check('syncDotStates', dot0.exists && !dot0.visible && states.every((x) => x.ok) && skew.visible && skew.tone === 'warn' && /Windows 時間/.test(skew.title)
+  check('syncDotStates', dot0.exists && !dot0.visible && states.every((x) => x.ok) && skew.visible && skew.tone === 'warn' && /系統時間/.test(skew.title)
     && !gone.visible && back.visible && back.state === 'online' && back.beforeCliBadge && settingsOpened,
     { initial: dot0, states, skew: { tone: skew.tone, title: skew.title }, afterNull: gone.visible, back, settingsOpened });
 

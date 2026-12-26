@@ -1,3 +1,4 @@
+using Myriagent.Agents;
 using System.Globalization;
 using Myriagent.Core;
 using Microsoft.Data.Sqlite;
@@ -960,7 +961,7 @@ internal sealed partial class SyncStore
         var full = System.IO.Path.GetFullPath(Path);
         try
         {
-            return FreeDiskProbeForTest is { } probe ? probe(full) : new DriveInfo(System.IO.Path.GetPathRoot(full)!).AvailableFreeSpace;
+            return FreeDiskProbeForTest is { } probe ? probe(full) : new DriveInfo(LocalPathRules.VolumeQuery(full)).AvailableFreeSpace;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

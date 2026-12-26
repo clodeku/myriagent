@@ -51,7 +51,7 @@ internal sealed class GuardedFile(FileStream stream, string finalPath, long leng
 /// 每個碰檔案系統的階段都在背景執行緒、各自有逾時（<c>timeout</c>，預設 5 秒；網路磁碟機與 SMB 會卡住）；逾時之後才完成的開檔會被關掉。
 /// 不碰中樞、SignalR 與 SQLite，可以從任何執行緒呼叫
 /// </summary>
-internal sealed class RemoteFileGuard
+internal sealed partial class RemoteFileGuard
 {
     /// <summary>
     /// 每個檔案系統階段的逾時。設計 8.7 第 2 步原本是 2 秒；2026-12-23 改成 5 秒：電腦滿載時本機的檔光是排到執行緒就會超過 2 秒，
@@ -59,6 +59,7 @@ internal sealed class RemoteFileGuard
     /// </summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
+#if !MACOS
     private static readonly long MaxFileTime = DateTime.MaxValue.ToFileTimeUtc();
 
     private const uint FileReadAttributes = 0x80;
@@ -79,6 +80,7 @@ internal sealed class RemoteFileGuard
 
     /// <summary>列硬連結名字時的緩衝（字元）：路徑的上限，一次就放得下</summary>
     private const int LinkNameBuffer = 32768;
+#endif
 
     private readonly Func<string, RemoteDriveKind> driveKind;
     private readonly TimeSpan timeout;
@@ -143,7 +145,7 @@ internal sealed class RemoteFileGuard
         if (AgentAttachmentRules.GetClaudeImageMediaType(normalized!) is null)
             return new RemoteFileOpen(null, RemoteFileGuardReasons.Type);
 
-        var (kindDone, kind) = await RunAsync(() => SafeDriveKind(normalized![..3]), null, ct).ConfigureAwait(false);
+        var (kindDone, kind) = await RunAsync(() => SafeDriveKind(RootOf(normalized!)), null, ct).ConfigureAwait(false);
         if (!kindDone)
             return new RemoteFileOpen(null, RemoteFileGuardReasons.Timeout);
         if (kind is not (RemoteDriveKind.Fixed or RemoteDriveKind.Removable))
@@ -184,7 +186,7 @@ internal sealed class RemoteFileGuard
         var reason = RemoteFileGuardRules.CheckSyntax(path, out var normalized);
         if (reason != null && reason != RemoteFileGuardReasons.ShortName)
             return null;
-        var (kindDone, kind) = await RunAsync(() => SafeDriveKind(normalized![..3]), null, ct).ConfigureAwait(false);
+        var (kindDone, kind) = await RunAsync(() => SafeDriveKind(RootOf(normalized!)), null, ct).ConfigureAwait(false);
         if (!kindDone || kind is not (RemoteDriveKind.Fixed or RemoteDriveKind.Removable))
             return null;
         if (reason == null)
@@ -195,6 +197,7 @@ internal sealed class RemoteFileGuard
         return SameDrive(expanded!, normalized!) ? expanded : null;
     }
 
+#if !MACOS
     /// <summary>GetDriveType 的結果 → <see cref="RemoteDriveKind"/>（參數是根目錄「C:\」；網路磁碟機離線時可能卡住，只能在背景執行緒呼叫）</summary>
     public static RemoteDriveKind QueryDriveKind(string root) => GetDriveTypeW(root) switch
     {
@@ -206,6 +209,7 @@ internal sealed class RemoteFileGuard
         6 => RemoteDriveKind.Ram,
         _ => RemoteDriveKind.Unknown,
     };
+#endif
 
     /// <summary>第 1～4 步（開檔或列目錄之前）：回正規化的長檔名路徑與磁碟種類，或拒絕原因</summary>
     private async Task<(string? Path, RemoteDriveKind Kind, string? Reason)> ResolveAsync(string path, RemoteFilePurpose purpose,
@@ -222,7 +226,7 @@ internal sealed class RemoteFileGuard
                 return (null, RemoteDriveKind.Unknown, early);
         }
 
-        var root = normalized![..3];
+        var root = RootOf(normalized!);
         var (kindDone, kind) = await RunAsync(() => SafeDriveKind(root), null, ct).ConfigureAwait(false);
         if (!kindDone)
             return (null, RemoteDriveKind.Unknown, RemoteFileGuardReasons.Timeout);
@@ -232,7 +236,7 @@ internal sealed class RemoteFileGuard
         if (reason == RemoteFileGuardReasons.ShortName)
         {
             // 8.3 短名：不讀檔案系統就不知道對到哪裡，確認是本機磁碟之後展開再重跑字串層（契約:604）
-            var (longDone, longPath) = await RunAsync(() => TryGetLongPath(normalized), null, ct).ConfigureAwait(false);
+            var (longDone, longPath) = await RunAsync(() => TryGetLongPath(normalized!), null, ct).ConfigureAwait(false);
             if (!longDone)
                 return (null, kind, RemoteFileGuardReasons.Timeout);
             if (longPath == null)
@@ -240,16 +244,16 @@ internal sealed class RemoteFileGuard
             reason = RemoteFileGuardRules.CheckSyntax(longPath, out var expanded);
             if (reason != null)
                 return (null, kind, reason);
-            if (!SameDrive(expanded!, normalized))
+            if (!SameDrive(expanded!, normalized!))
                 return (null, kind, RemoteFileGuardReasons.FinalPath);
             normalized = expanded!;
         }
 
-        reason = Check(normalized, purpose, scope, kind, directory);
+        reason = Check(normalized!, purpose, scope, kind, directory);
         if (reason != null)
             return (null, kind, reason);
 
-        var (walkDone, walkReason) = await RunAsync(() => WalkReparsePoints(normalized, directory), null, ct).ConfigureAwait(false);
+        var (walkDone, walkReason) = await RunAsync(() => WalkReparsePoints(normalized!, directory), null, ct).ConfigureAwait(false);
         if (!walkDone)
             return (null, kind, RemoteFileGuardReasons.Timeout);
         return walkReason != null ? (null, kind, walkReason) : (normalized, kind, null);
@@ -307,6 +311,7 @@ internal sealed class RemoteFileGuard
         }
     }
 
+#if !MACOS
     /// <summary>
     /// 第 3 步：從根目錄底下第一層到路徑本身，逐層以 FILE_FLAG_OPEN_REPARSE_POINT 開屬性（不跟進連結、不讓雲端檔案下載）讀標籤；
     /// 不放行的重新解析點回 <see cref="RemoteFileGuardReasons.Reparse"/>。中間層要是資料夾、最後一層依 <paramref name="directory"/> 是資料夾或檔案
@@ -353,6 +358,7 @@ internal sealed class RemoteFileGuard
             return false;
         return (attributes & FileAttributeReparsePoint) == 0 || RemoteFileGuardRules.IsAllowedReparseTag(tag);
     }
+#endif
 
     /// <summary>第 5、6 步：唯讀開檔、取真實路徑重跑字串層、硬連結與大小；不通過就關掉</summary>
     private static RemoteFileOpen OpenAndVerify(string normalized, RemoteFilePurpose purpose, RemoteFileScope scope, RemoteDriveKind kind, long maxBytes)
@@ -387,18 +393,16 @@ internal sealed class RemoteFileGuard
             var reason = RemoteFileGuardRules.CheckString(final, purpose, scope, kind);
             if (reason != null)
                 return new RemoteFileOpen(null, reason);
-            if (!GetFileInformationByHandle(stream.SafeFileHandle, out var info))
+            if (!TryGetInfo(stream.SafeFileHandle, out var info))
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.Unreadable);
-            if ((info.FileAttributes & FileAttributeDirectory) != 0)
+            if (info.IsDirectory)
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.NotFile);
-            if (info.NumberOfLinks > 1 && !RemoteFileGuardRules.AreLinkNamesAllowed(ListLinkNames(final, info.NumberOfLinks), info.NumberOfLinks, final, kind, scope.Folders))
+            if (info.Links > 1 && !RemoteFileGuardRules.AreLinkNamesAllowed(ListLinkNames(final, info.Links), info.Links, final, kind, scope.Folders))
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.HardLink);
-            var length = ((long)info.FileSizeHigh << 32) | info.FileSizeLow;
-            if (length > maxBytes)
+            if (info.Length > maxBytes)
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.TooLarge);
-            var lastWrite = FromFileTime(((long)info.LastWriteTimeHigh << 32) | info.LastWriteTimeLow);
             keep = true;
-            return new RemoteFileOpen(new GuardedFile(stream, final, length, lastWrite), null);
+            return new RemoteFileOpen(new GuardedFile(stream, final, info.Length, info.LastWriteUtc), null);
         }
         finally
         {
@@ -438,19 +442,17 @@ internal sealed class RemoteFileGuard
             if (final == null || !SameDrive(final, normalized) || RemoteFileGuardRules.CheckSyntax(final, out var finalNormalized) != null
                 || !GeneratedMediaRules.IsGenerated(finalNormalized, generatedRoots))
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.FinalPath);
-            if (!GetFileInformationByHandle(stream.SafeFileHandle, out var info))
+            if (!TryGetInfo(stream.SafeFileHandle, out var info))
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.Unreadable);
-            if ((info.FileAttributes & FileAttributeDirectory) != 0)
+            if (info.IsDirectory)
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.NotFile);
-            if (info.NumberOfLinks > 1 && !RemoteFileGuardRules.AreLinkNamesAllowed(ListLinkNames(final, info.NumberOfLinks), info.NumberOfLinks, final,
+            if (info.Links > 1 && !RemoteFileGuardRules.AreLinkNamesAllowed(ListLinkNames(final, info.Links), info.Links, final,
                     RemoteDriveKind.Fixed, folders: null))
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.HardLink);
-            var length = ((long)info.FileSizeHigh << 32) | info.FileSizeLow;
-            if (length > maxBytes)
+            if (info.Length > maxBytes)
                 return new RemoteFileOpen(null, RemoteFileGuardReasons.TooLarge);
-            var lastWrite = FromFileTime(((long)info.LastWriteTimeHigh << 32) | info.LastWriteTimeLow);
             keep = true;
-            return new RemoteFileOpen(new GuardedFile(stream, finalNormalized!, length, lastWrite), null);
+            return new RemoteFileOpen(new GuardedFile(stream, finalNormalized!, info.Length, info.LastWriteUtc), null);
         }
         finally
         {
@@ -459,15 +461,15 @@ internal sealed class RemoteFileGuard
         }
     }
 
+    /// <summary>開檔後看到的：是不是資料夾、硬連結數、長度、修改時間</summary>
+    private readonly record struct OpenedInfo(bool IsDirectory, long Links, long Length, DateTime LastWriteUtc);
+
     /// <summary>資料夾的最後一步：開資料夾（跟進連結）取真實路徑，再跑一次資料夾的字串層</summary>
     private static RemoteDirectoryCheck VerifyDirectory(string normalized, RemoteFileScope scope, RemoteDriveKind kind)
     {
-        using var handle = CreateFileW(LongPrefix + normalized, FileReadAttributes, FileShareAll, IntPtr.Zero, OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
-        if (handle.IsInvalid)
-        {
-            var error = Marshal.GetLastWin32Error();
-            return new RemoteDirectoryCheck(null, error is ErrorFileNotFound or ErrorPathNotFound ? RemoteFileGuardReasons.NotFound : RemoteFileGuardReasons.Unreadable);
-        }
+        using var handle = OpenDirectory(normalized, out var failure);
+        if (failure != null)
+            return new RemoteDirectoryCheck(null, failure);
 
         var final = RemoteFileGuardRules.FromFinalPath(GetFinalPath(handle));
         if (final == null || !SameDrive(final, normalized))
@@ -479,6 +481,7 @@ internal sealed class RemoteFileGuard
         return new RemoteDirectoryCheck(normalizedFinal, null);
     }
 
+#if !MACOS
     /// <summary>GetFinalPathNameByHandle（FILE_NAME_NORMALIZED、VOLUME_NAME_DOS）；失敗回 null</summary>
     internal static string? GetFinalPath(SafeFileHandle handle)
     {
@@ -561,6 +564,28 @@ internal sealed class RemoteFileGuard
         return 0;
     }
 
+    /// <summary>磁碟種類要問的對象：Windows 是「X:\」</summary>
+    private static string RootOf(string normalized) => normalized[..3];
+
+    /// <summary>開資料夾（跟進連結）讀屬性用；開不了時 <paramref name="failure"/> 是拒絕原因</summary>
+    private static SafeFileHandle OpenDirectory(string normalized, out string? failure)
+    {
+        var handle = CreateFileW(LongPrefix + normalized, FileReadAttributes, FileShareAll, IntPtr.Zero, OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
+        failure = !handle.IsInvalid ? null
+            : Marshal.GetLastWin32Error() is ErrorFileNotFound or ErrorPathNotFound ? RemoteFileGuardReasons.NotFound : RemoteFileGuardReasons.Unreadable;
+        return handle;
+    }
+
+    private static bool TryGetInfo(SafeFileHandle handle, out OpenedInfo info)
+    {
+        info = default;
+        if (!GetFileInformationByHandle(handle, out var raw))
+            return false;
+        info = new OpenedInfo((raw.FileAttributes & FileAttributeDirectory) != 0, raw.NumberOfLinks, ((long)raw.FileSizeHigh << 32) | raw.FileSizeLow,
+            FromFileTime(((long)raw.LastWriteTimeHigh << 32) | raw.LastWriteTimeLow));
+        return true;
+    }
+
     private static bool SameDrive(string a, string b) => char.ToUpperInvariant(a[0]) == char.ToUpperInvariant(b[0]);
 
     /// <summary>FILETIME → UTC；超出 DateTime 範圍的值（壞掉的時間戳）夾到邊界，不丟例外</summary>
@@ -630,4 +655,5 @@ internal sealed class RemoteFileGuard
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass, out FILE_ATTRIBUTE_TAG_INFO information, uint bufferSize);
+#endif
 }

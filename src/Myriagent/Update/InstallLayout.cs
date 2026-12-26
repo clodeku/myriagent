@@ -55,10 +55,18 @@ internal sealed class InstallLayout
     public InstallLayout(string root)
     {
         Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+#if MACOS
+        Current = FindCurrent();
+#endif
     }
 
     public static InstallLayout Default
+#if MACOS
+        // app 本身在「應用程式」；這裡只留各版本的副本與更新的狀態
+        => new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Myriagent", "app"));
+#else
         => new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Myriagent"));
+#endif
 
     /// <summary>端到端測試可以改到暫存資料夾；正常一律是 Default</summary>
     public static InstallLayout Resolve() => UpdateEnvironment.E2ERoot is { } root ? new InstallLayout(root) : Default;
@@ -67,9 +75,66 @@ internal sealed class InstallLayout
 
     public string VersionsDirectory => Path.Combine(Root, "versions");
 
-    public string Current => Path.Combine(Root, "current");
+#if MACOS
+    /// <summary>app 包裡放執行檔的位置</summary>
+    public const string ExecutableFolder = "Contents/MacOS";
 
-    public string CurrentExecutable => Path.Combine(Current, "Myriagent.exe");
+    /// <summary>
+    /// app 包裡放 .NET 組件的位置（AppContext.BaseDirectory）：Contents/MacOS 底下只能放程式，組件放在那裡簽章會不合格。
+    /// 執行檔裡記的組件位置由 tools/mac/package.sh 改成 ../Resources/app/Myriagent.dll
+    /// </summary>
+    public const string AssemblyFolder = "Contents/Resources/app";
+
+    /// <summary>
+    /// 「應用程式」裡的 app 包：正在從一個 app 包執行（不是 versions 裡的那幾份、也不在磁碟映像或系統隔離的暫存位置）就是它，
+    /// 否則是 /Applications 底下的（沒有權限寫就是使用者自己的 Applications）。端到端測試放在自己的資料夾
+    /// </summary>
+    public string Current { get; }
+
+    /// <summary>這個資料夾所在的 app 包（…/X.app/Contents/MacOS、…/X.app/Contents/Resources/app → …/X.app）；不在 app 包裡回 null</summary>
+    public static string? BundleOf(string directory)
+    {
+        var dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        foreach (var inner in (ReadOnlySpan<string>)[ExecutableFolder, AssemblyFolder])
+        {
+            if (dir.EndsWith("/" + inner, StringComparison.Ordinal))
+                return dir[..^(inner.Length + 1)];
+        }
+        return null;
+    }
+
+    private string FindCurrent()
+    {
+        var name = UI.ShellRules.AppTitle + ".app";
+        if (UpdateEnvironment.E2ERoot != null)
+            return Path.Combine(Root, name);
+        var home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Applications", name);
+        const string shared = "/Applications/";
+        if (BundleOf(AppContext.BaseDirectory) is { } running && (running == shared + name || running == home))
+            return running;
+        return Directory.Exists(home) && !Directory.Exists(shared + name) ? home : shared + name;
+    }
+#else
+    public string Current => Path.Combine(Root, "current");
+#endif
+
+    /// <summary>一個版本資料夾（或 <see cref="Current"/>）裡的執行檔</summary>
+    public static string ExecutableIn(string directory) =>
+#if MACOS
+        Path.Combine(directory, ExecutableFolder, "Myriagent");
+#else
+        Path.Combine(directory, "Myriagent.exe");
+#endif
+
+    /// <summary>執行中的程式屬於哪個版本資料夾（<paramref name="baseDirectory"/> 是 AppContext.BaseDirectory）：Mac 的執行檔在 app 包的裡面兩層</summary>
+    public static string VersionFolderOf(string baseDirectory) =>
+#if MACOS
+        BundleOf(baseDirectory) ?? baseDirectory;
+#else
+        baseDirectory;
+#endif
+
+    public string CurrentExecutable => ExecutableIn(Current);
 
     public string Staging => Path.Combine(Root, "staging");
 
@@ -84,7 +149,7 @@ internal sealed class InstallLayout
 
     public string PartialVersionDirectory(string release) => Path.Combine(VersionsDirectory, ".partial-" + release);
 
-    public string Executable(string release) => Path.Combine(VersionDirectory(release), "Myriagent.exe");
+    public string Executable(string release) => ExecutableIn(VersionDirectory(release));
 
     public string StagingZip(string release) => Path.Combine(Staging, $"myriagent-{release}.zip.partial");
 

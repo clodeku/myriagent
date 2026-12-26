@@ -17,6 +17,7 @@ internal interface IRuntimeProbe
     bool ReplacementReady => true;
 }
 
+#if !MACOS
 /// <summary>讀登錄判斷執行階段（設計 8.4 第 3 步；不啟動任何程序）</summary>
 internal sealed class RegistryRuntimeProbe : IRuntimeProbe
 {
@@ -95,3 +96,4 @@ internal sealed class RegistryRuntimeProbe : IRuntimeProbe
                 .ToList()
             : new List<string>();
 }
+#endif

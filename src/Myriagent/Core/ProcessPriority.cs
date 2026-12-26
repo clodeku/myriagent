@@ -18,6 +18,9 @@ internal static class ProcessPriority
     /// <summary>這個程序提高到 AboveNormal；做不到（權限、群組原則）回 false、照舊用一般等級</summary>
     public static bool TryRaiseSelf()
     {
+        // Mac 要系統管理員才能提高，而且子程序會跟著沿用；前景的 app 系統本來就優先
+        if (OperatingSystem.IsMacOS())
+            return true;
         try
         {
             using var self = Process.GetCurrentProcess();

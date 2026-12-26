@@ -334,7 +334,7 @@ internal sealed class AdminCommandExecutor(
 
     private async Task<AdminResult> AppReleasesAsync(AdminCommand command, CancellationToken cancellationToken)
     {
-        var list = (await releases.ListAsync(cancellationToken)).Select(AppReleaseView.From).ToList();
+        var list = (await releases.ListAsync(cancellationToken)).Select(r => AppReleaseView.From(r, releases)).ToList();
         if (list.Count == 0)
             return Ok(command, "還沒有收到任何版本", list);
         return Ok(command, $"共 {list.Count} 個版本；目前提供 {releases.Latest?.Release ?? "（沒有可用的版本）"}", list);

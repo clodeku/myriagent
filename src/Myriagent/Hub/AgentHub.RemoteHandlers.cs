@@ -51,7 +51,7 @@ internal sealed partial class AgentHub
     internal TimeSpan RemoteFolderTimeout { get; set; } = RemoteFolderProbe.DefaultTimeout;
 
     /// <summary>遠端選資料夾碰的檔案系統（測試接縫：模擬網路磁碟、卡住的磁碟）</summary>
-    internal IRemoteFolderFileSystem RemoteFolderFileSystem { get; set; } = WindowsRemoteFolderFileSystem.Instance;
+    internal IRemoteFolderFileSystem RemoteFolderFileSystem { get; set; } = RemoteFolderProbe.DefaultFileSystem;
 
     /// <summary>
     /// 同步引擎送來的遠端指令（UI 執行緒；引擎已驗過信封、去重、先記 executing）：以信封的內容建 <see cref="RemoteViewContext"/>，

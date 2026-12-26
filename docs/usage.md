@@ -4,6 +4,8 @@
 
 頂端的檢視鈕可以切換**對話**、**儀表板**與**排程**三頁；右上角的齒輪是**設定**。
 
+Windows 與 Mac 的操作相同。下面以 Windows 的說法寫，Mac 上 Ctrl 換成 ⌘、檔案總管換成 Finder、Windows 排程換成 launchd，資料根目錄在 `~/Library/Application Support/Myriagent/`；Mac 沒有的功能列在 [install.md](install.md) 第 9 節。
+
 ## 1. 帳戶
 
 ### 預設帳戶與新增帳戶
@@ -14,7 +16,7 @@
   - **Claude**：在 app 內開瀏覽器授權。手機或遠端登入時，可以把授權碼貼回網頁。
   - **Codex**：在 app 內完成 ChatGPT 登入，也可以用裝置碼登入（用手機核准）。
   - **Grok**：在 app 內以瀏覽器完成 grok.com 的裝置碼登入。
-  - **Antigravity**：只有一個帳戶，登入存在 Windows 認證管理員；app 會開 `agy` 的視窗讓你登入。
+  - **Antigravity**：只有一個帳戶，登入存在 Windows 認證管理員（Mac 是鑰匙圈）；app 會開 `agy` 的視窗讓你登入。
 - 帳戶卡的「⋯」選單可以改名、改代表色、排序、切換精簡模式、登出，或移除帳戶（可以一併刪除該帳戶的設定資料夾）。
 
 ### 共用設定

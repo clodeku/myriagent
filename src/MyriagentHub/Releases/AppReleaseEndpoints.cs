@@ -25,6 +25,7 @@ internal static class AppReleaseErrorCodes
 /// 權杖不分範圍、不限每台的次數與同時下載數、不寫下載稽核（D21：自用，伺服器與已配對的裝置都可信）。
 /// <list type="bullet">
 /// <item><c>GET /api/v1/device/app/releases/latest</c>：最新的可用版本（<see cref="AppReleaseStore.LatestPayload"/>）；沒有就 204。排空中照常回應（D17）。</item>
+/// <item>兩個端點都收 <c>?platform=osx-arm64</c>：Mac 的套件附在同一個版本上，latest 給有附的版本中最新的；沒帶是 Windows、不認得的回 404。</item>
 /// <item><c>GET /api/v1/device/app/releases/{release}/package</c>：zip 串流，規則見 <see cref="ServePackageAsync"/>。</item>
 /// </list>
 /// </summary>
@@ -41,13 +42,14 @@ internal static class AppReleaseEndpoints
     }
 
     /// <summary>成功的回應跟配對端點一樣以 SyncJson 序列化（裝置 hub 的線上格式：camelCase、省略 null）</summary>
-    private static IResult Latest(AppReleaseStore store) =>
-        store.LatestPayload is { } latest
+    private static IResult Latest(AppReleaseStore store, string? platform) =>
+        !ReleasePlatforms.TryParse(platform, out platform) ? AuthEndpoints.Error(StatusCodes.Status404NotFound, AppReleaseErrorCodes.NotFound)
+        : store.LatestPayloadFor(platform) is { } latest
             ? Results.Text(SyncJson.Serialize(latest), "application/json")
             : Results.NoContent();
 
-    private static Task<IResult> Package(string release, AppReleaseStore store, DrainState drain, ILoggerFactory loggers, CancellationToken cancellationToken) =>
-        ServePackageAsync(release, store, drain, loggers.CreateLogger(typeof(AppReleaseEndpoints)), cancellationToken);
+    private static Task<IResult> Package(string release, string? platform, AppReleaseStore store, DrainState drain, ILoggerFactory loggers, CancellationToken cancellationToken) =>
+        ServePackageAsync(release, platform, store, drain, loggers.CreateLogger(typeof(AppReleaseEndpoints)), cancellationToken);
 
     /// <summary>
     /// 送一版的 zip（裝置端點與擁有者下載〔T9〕共用），依序：
@@ -63,9 +65,9 @@ internal static class AppReleaseEndpoints
     /// <item>交給 <c>Results.File(Stream, …)</c>：串流送出、不讀進記憶體；Range、強 ETag <c>"&lt;zipSha256&gt;"</c>、If-Range 由框架處理；回應結束時（包括中途斷線）由框架關檔。</item>
     /// </list>
     /// </summary>
-    internal static async Task<IResult> ServePackageAsync(string release, AppReleaseStore store, DrainState drain, ILogger log, CancellationToken ct)
+    internal static async Task<IResult> ServePackageAsync(string release, string? platform, AppReleaseStore store, DrainState drain, ILogger log, CancellationToken ct)
     {
-        if (!ReleaseIdentity.TryParseRelease(release, out _))
+        if (!ReleaseIdentity.TryParseRelease(release, out _) || !ReleasePlatforms.TryParse(platform, out platform))
             return AuthEndpoints.Error(StatusCodes.Status404NotFound, AppReleaseErrorCodes.NotFound);
 
         var drainState = drain.Current;
@@ -80,11 +82,15 @@ internal static class AppReleaseEndpoints
             return AuthEndpoints.Error(StatusCodes.Status404NotFound, AppReleaseErrorCodes.NotFound);
         if (record.State != AppReleaseStates.Available)
             return AuthEndpoints.Error(StatusCodes.Status410Gone, AppReleaseErrorCodes.Gone);
+        // Mac 的套件附在同一個版本上：沒有附就是沒有
+        var zipSha256 = platform == null ? record.ZipSha256 : store.MacManifestOf(release)?.ZipSha256;
+        if (zipSha256 is null)
+            return AuthEndpoints.Error(StatusCodes.Status404NotFound, AppReleaseErrorCodes.NotFound);
 
         FileStream zip;
         try
         {
-            zip = new FileStream(store.ZipPathOf(release), FileMode.Open, FileAccess.Read, FileShare.Read, 81920,
+            zip = new FileStream(store.ZipPathOf(release, platform), FileMode.Open, FileAccess.Read, FileShare.Read, 81920,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -107,8 +113,8 @@ internal static class AppReleaseEndpoints
             }
         }
 
-        return Results.File(zip, "application/zip", fileDownloadName: ReleasePackageRules.FileNames(release).Zip, lastModified: null,
-            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{record.ZipSha256}\""), enableRangeProcessing: true);
+        return Results.File(zip, "application/zip", fileDownloadName: ReleasePackageRules.FileNames(release, platform).Zip, lastModified: null,
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{zipSha256}\""), enableRangeProcessing: true);
     }
 
     /// <summary>先設 <c>Retry-After</c>（秒）再執行內層的結果：<see cref="ServePackageAsync"/> 沒有 HttpContext，標頭跟著結果帶出去</summary>

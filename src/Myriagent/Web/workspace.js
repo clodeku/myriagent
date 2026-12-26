@@ -13,6 +13,7 @@ import { markRead } from './readmark.js';
 import { tabDragHold, dropIndexAt, insertMarkX, EXTERNAL_DRAG_MS, sideTabsOn, clampSideWidth, SIDE_TABS_MIN, SIDE_TABS_MAX } from './tabdragrules.js';
 import { shareBadge } from './collabrules.js';
 import { zoomPlan } from './panezoomrules.js';
+import { keyLabel } from './platform.js';
 
 const MAX_PANES = 12;
 const TAB_MIME = 'application/x-myriagent-tab';
@@ -192,9 +193,9 @@ function newPaneId() {
 function createPane(id) {
   const p = { id, tabs: [], active: null, mru: [], insAt: -1, dragGeo: null, tabsSide: 'top', tabsWidth: null, width: 0 };
   p.tabsEl = h('div', { class: 'tabs', role: 'tablist', 'aria-label': '分頁' });
-  p.newBtn = iconButton('plus', '在這個窗格開新對話（Ctrl+N）', () => newConversation(currentAccountOf(p), p.id));
+  p.newBtn = iconButton('plus', keyLabel('在這個窗格開新對話（Ctrl+N）'), () => newConversation(currentAccountOf(p), p.id));
   p.newBtn.classList.add('owner-only'); // 多人協作：協作人不能開新對話
-  p.splitBtn = iconButton('split', '分割窗格（Ctrl+\\）', () => splitPane(p.id));
+  p.splitBtn = iconButton('split', keyLabel('分割窗格（Ctrl+\\）'), () => splitPane(p.id));
   p.closeBtn = iconButton('x', '關閉窗格', () => closePane(p.id));
   // 分頁放上方或左側（2026-11-05 使用者要求）：每個窗格各自記在版面（layout 的 panes[].tabsSide）
   p.sideBtn = iconButton('sidebar', '分頁改到左側', () => toggleTabsSide(p.id), 'strip-side');
@@ -382,7 +383,7 @@ function renderPanes() {
   root.dataset.count = String(panes.length);
   for (const p of panes) {
     p.splitBtn.disabled = panes.length >= MAX_PANES;
-    p.splitBtn.title = panes.length >= MAX_PANES ? `最多 ${MAX_PANES} 個窗格` : '分割窗格（Ctrl+\\）';
+    p.splitBtn.title = panes.length >= MAX_PANES ? `最多 ${MAX_PANES} 個窗格` : keyLabel('分割窗格（Ctrl+\\）');
     p.closeBtn.hidden = panes.length < 2;
     // 多窗格時焦點換到這一格：角框閃一下（看得出打字會進哪一格；fx.css 的 .pane.fx-focus）
     const was = p.el.classList.contains('focused');
@@ -504,7 +505,7 @@ function revealActiveTab(p) {
 
 function createTab(id) {
   const t = h('div', { class: 'tab', role: 'tab', draggable: true, tabIndex: -1 });
-  const x = h('button', { type: 'button', class: 'tab-x', title: '關閉（Ctrl+W）', 'aria-label': '關閉分頁', tabIndex: -1 }, icon('x'));
+  const x = h('button', { type: 'button', class: 'tab-x', title: keyLabel('關閉（Ctrl+W）'), 'aria-label': '關閉分頁', tabIndex: -1 }, icon('x'));
   // 分享給協作人（第十一批）：標題後面一個小人像（collabrules.shareBadge）
   t.append(h('span', { class: 'tab-dot' }), h('span', { class: 'tab-title' }), h('span', { class: 'tab-share', hidden: true }, icon('user')), h('span', { class: 'tab-state' }), x);
   t.addEventListener('click', (e) => { if (e.target.closest('.tab-x')) return; const p = paneOf(t.dataset.key); if (p) activateTab(p.id, t.dataset.key, true); });
@@ -1246,6 +1247,8 @@ export function restore(layout, restoredDrafts, opts = {}) {
     if (!fp.active) fp.active = id;
   }
   renderPanes();
+  // 分頁放左側的：寬度先量好，第一個畫面就是側排（ResizeObserver 剛載入時會晚好幾格才叫，先看到橫排、再整個往右跳）
+  for (const [p, width] of panes.filter((x) => x.tabsSide === 'left').map((x) => [x, x.el.getBoundingClientRect().width])) { p.width = width; applyTabsSide(p); }
   // 還原的草稿由宿主自己送 conversation：不送 open，只記著在等回覆（回覆到達前就關掉分頁時，晚到的回覆照常丟掉）。
   // 只 open 看得到的，其他的切過去才 open（liverules.openPlan；瀏覽器版的草稿與不在清單裡的也現在就送）
   const plan = openPlan(panes, focusedId, { hub: isHub, inList: (id) => state.convMap.has(id) });

@@ -151,13 +151,16 @@ internal sealed partial class DeviceHub(
         var serverFeatures = runtime.ServerFeatures;
         var features = DeviceHubRules.ConnectionFeatures(gate, DeviceFeatureRules.Negotiate(request.Features, serverFeatures));
         // latestApp：最新的可用版本（AppReleaseStore 的記憶體快取；沒有就是 null，線上省略）。只讀一次：回應與 HelloState 是同一個值
-        var latestApp = releases.Latest;
+        var latestApp = releases.LatestFor(PlatformOf(features));
         DeviceSession.SetHello(Context, new HelloState(deviceId, request.NonceD, nonceS, request.ObservedSpkiSha256, request.Outbox, request.BootId, request.AppVersion, request.Policy,
             features, hubSpki, UpdateOnly: gate == HelloGate.UpdateOnly, LatestApp: latestApp));
         var revs = await trust.GetRevsAsync();
         return new HelloResponse(serverTime, nonceS, writer.Instance, hubSig, hubSpki, revs, DeviceHubRules.HelloLimits(eventLog.Limits, features), minAppVersion, identity.Rotation, serverFeatures,
             LatestApp: latestApp);
     }
+
+    /// <summary>這條連線的電腦要哪個平台的 app 版本：宣告了 mac1 的是 Mac，其他是 Windows</summary>
+    private static string? PlatformOf(IReadOnlyList<string>? features) => DeviceFeatureRules.Has(features, DeviceFeatureRules.Mac1) ? ReleasePlatforms.Mac : null;
 
     public async Task<ProveResponse> Prove(ProveRequest? request)
     {
@@ -229,7 +232,7 @@ internal sealed partial class DeviceHub(
             // HUB-1：Hello 之後、加入群組之前開始的排空，或收進來的新版，群組廣播送不到這條連線——加入群組之後再看一次，補送給它。
             // 比 Prove 的回應先到：裝置把交握完成前到的通知先暫存，交握完成才採用（同 Prove 之後馬上到的廣播）
             var drainNow = drain.Current;
-            foreach (var notice in DeviceHubRules.CatchUpNotices(drainNow.Draining, drainNow.RetryAfterSec, hello.LatestApp, releases.Latest))
+            foreach (var notice in DeviceHubRules.CatchUpNotices(drainNow.Draining, drainNow.RetryAfterSec, hello.LatestApp, releases.LatestFor(PlatformOf(hello.Features))))
             {
                 log.LogInformation("補送 Hello 之後的通知給 {DeviceId}：{Kind}", hello.DeviceId, notice.Kind);
                 await Clients.Caller.SendAsync(DeviceHubMethods.ServerNotice, notice);

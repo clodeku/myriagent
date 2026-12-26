@@ -4,8 +4,8 @@ using MyriagentHub.Hosting;
 namespace MyriagentHub.Downloads;
 
 /// <summary>
-/// 目前放著的安裝檔（<see cref="HubPaths.PublicDownloadsDir"/>：說明檔 latest.json 與它寫的那一個 exe）與同時下載的上限。
-/// 檔案由管理員手動放進資料夾（先放 exe、再換 latest.json），服務只讀；沒有說明檔、說明檔不合格、檔案不在或大小不符時當成沒有。
+/// 目前放著的安裝檔（<see cref="HubPaths.PublicDownloadsDir"/>：Windows 的說明檔 latest.json 與它寫的那一個 exe、Mac 的 latest-mac.json 與它寫的那一個 dmg）與同時下載的上限。
+/// 檔案由管理員放進資料夾（先放安裝檔、再換說明檔），服務只讀；沒有說明檔、說明檔不合格、檔案不在或大小不符時當成沒有。
 /// </summary>
 internal sealed class PublicDownloadStore(HubPaths paths)
 {
@@ -14,14 +14,14 @@ internal sealed class PublicDownloadStore(HubPaths paths)
 
     private int active;
 
-    public (PublicDownloadInfo Info, string Path)? Current()
+    public (PublicDownloadInfo Info, string Path)? Current(bool mac = false)
     {
         try
         {
-            var infoFile = new FileInfo(Path.Combine(paths.PublicDownloadsDir, PublicDownloadRules.InfoFileName));
+            var infoFile = new FileInfo(Path.Combine(paths.PublicDownloadsDir, mac ? PublicDownloadRules.MacInfoFileName : PublicDownloadRules.InfoFileName));
             if (!infoFile.Exists || infoFile.Length > PublicDownloadRules.MaxInfoBytes)
                 return null;
-            if (PublicDownloadRules.Parse(File.ReadAllText(infoFile.FullName, Encoding.UTF8)) is not { } info)
+            if (PublicDownloadRules.Parse(File.ReadAllText(infoFile.FullName, Encoding.UTF8), mac) is not { } info)
                 return null;
             var file = new FileInfo(Path.Combine(paths.PublicDownloadsDir, info.File));
             return file.Exists && file.Length == info.Size ? (info, file.FullName) : null;
@@ -51,22 +51,20 @@ internal static class PublicDownloadEndpoints
 
     /// <summary>
     /// 安裝檔的下載頁：不用登入（匿名；和其他未認證的請求一樣受每個 IP 的總量限流）。<c>GET /myriagent</c> 下載頁、
-    /// <c>GET /myriagent/latest.json</c> 目前的版本（file、version、size、sha256）、<c>GET /myriagent/download/{file}</c> 安裝檔本身
-    /// （只認說明檔寫的那一個檔名，支援續傳）。沒有放安裝檔時三個都回 404——沒放檔的伺服器等於沒有這一頁。
+    /// <c>GET /myriagent/latest.json</c>、<c>latest-mac.json</c> 目前的版本（file、version、size、sha256）、<c>GET /myriagent/download/{file}</c> 安裝檔本身
+    /// （只認說明檔寫的那一個檔名，支援續傳）。沒有放安裝檔時都回 404——沒放檔的伺服器等於沒有這一頁。
     /// </summary>
     public static void MapHubDownloads(this WebApplication app)
     {
-        app.MapGet(Route, (PublicDownloadStore store) => store.Current() is { } current
-                ? Results.Content(PublicDownloadRules.Page(current.Info), "text/html; charset=utf-8")
+        app.MapGet(Route, (PublicDownloadStore store) => (store.Current()?.Info, store.Current(mac: true)?.Info) is var (windows, mac) && (windows ?? mac) != null
+                ? Results.Content(PublicDownloadRules.Page(windows, mac), "text/html; charset=utf-8")
                 : Results.NotFound())
             .AllowAnonymous();
-        app.MapGet(Route + "/latest.json", (PublicDownloadStore store) => store.Current() is { } current
-                ? Results.Json(new { file = current.Info.File, version = current.Info.Version, size = current.Info.Size, sha256 = current.Info.Sha256 })
-                : Results.NotFound())
-            .AllowAnonymous();
+        app.MapGet(Route + "/" + PublicDownloadRules.InfoFileName, (PublicDownloadStore store) => Latest(store.Current())).AllowAnonymous();
+        app.MapGet(Route + "/" + PublicDownloadRules.MacInfoFileName, (PublicDownloadStore store) => Latest(store.Current(mac: true))).AllowAnonymous();
         app.MapGet(Route + "/download/{file}", async (string file, HttpContext http, PublicDownloadStore store) =>
             {
-                if (store.Current() is not { } current || !string.Equals(file, current.Info.File, StringComparison.Ordinal))
+                if (store.Current(mac: file.EndsWith(".dmg", StringComparison.Ordinal)) is not { } current || !string.Equals(file, current.Info.File, StringComparison.Ordinal))
                     return Results.NotFound();
                 if (!store.TryEnter())
                 {
@@ -89,4 +87,7 @@ internal static class PublicDownloadEndpoints
             })
             .AllowAnonymous();
     }
+
+    private static IResult Latest((PublicDownloadInfo Info, string Path)? current) => current is { Info: var info }
+        ? Results.Json(new { file = info.File, version = info.Version, size = info.Size, sha256 = info.Sha256 }) : Results.NotFound();
 }

@@ -82,6 +82,13 @@ function releaseRow(r, latest) {
     badge.textContent = '目前提供';
     version.append(badge);
   }
+  if (r.mac === true) {
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = 'Windows＋Mac';
+    badge.title = '這一版同時有 Windows 與 Mac 的套件，各電腦自動下載自己的';
+    version.append(badge);
+  }
   const commit = cell('rr-commit', shortCommit(r.commit));
   if (str(r.commit)) commit.title = r.commit;
   const state = cell('rr-state', releaseStateText(r.state));

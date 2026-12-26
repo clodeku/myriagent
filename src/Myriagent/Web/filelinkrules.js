@@ -1,10 +1,11 @@
 // 回覆中的本機檔案連結：只辨識渲染器產生的標記與桌面 /open 網址，不依連結文字猜測用途。
-const LOCAL_ORIGIN = 'https://myriagent.local';
+// Mac 版的頁面在自訂的協定（myriagent-agent://…），那裡網址的 origin 一律是 "null"，所以比協定與主機。沒有 import（測試以 data: URL 匯入）。
+const LOCAL_ORIGIN = (typeof location !== 'undefined' && location.protocol === 'myriagent-agent:' ? location.protocol : 'https:') + '//myriagent.local';
 const LOCAL_MARKER = '#local-file=';
 
-/** 本機磁碟的完整路徑；UNC 與其他協定不交給宿主。 */
+/** 本機磁碟的完整路徑（Windows 或 Mac 的寫法）；UNC 與其他協定不交給宿主。 */
 function localPath(path) {
-  return typeof path === 'string' && /^[a-z]:[\\/]/i.test(path) && !/[\u0000-\u001f]/.test(path) ? path : null;
+  return typeof path === 'string' && (/^[a-z]:[\\/]/i.test(path) || /^\/(?!\/)/.test(path)) && !/[\u0000-\u001f]/.test(path) ? path : null;
 }
 
 /** 回傳 { path, remote }，一般網址或無效的檔案標記回 null。 */
@@ -18,7 +19,7 @@ export function fileLink(href) {
   }
   try {
     const url = new URL(href, LOCAL_ORIGIN);
-    if (url.origin !== LOCAL_ORIGIN || url.username || url.password || url.pathname !== '/open') return null;
+    if (url.protocol + '//' + url.host !== LOCAL_ORIGIN || url.username || url.password || url.pathname !== '/open') return null;
     const path = localPath(url.searchParams.get('path'));
     return path ? { path, remote: false } : null;
   } catch { return null; }

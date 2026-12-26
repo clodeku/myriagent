@@ -20,17 +20,18 @@ internal static class AssemblyChecks
     private const string InformationalVersionAttribute = "System.Reflection.AssemblyInformationalVersionAttribute";
     private const string MetadataAttribute = "System.Reflection.AssemblyMetadataAttribute";
 
-    /// <summary>通過回 null，否則回第一個不符的原因</summary>
-    public static string? Check(string publishDir, string release, string commit)
+    /// <summary>通過回 null，否則回第一個不符的原因。Mac 的發佈資料夾是整個 app 包，組件在 Contents/Resources/app</summary>
+    public static string? Check(string publishDir, string release, string commit, string? platform = null)
     {
         if (!ReleaseIdentity.TryParseRelease(release, out var identity))
             return $"release 格式不對：{release}";
         if (!Versioning.IsCommit(commit) || !commit.StartsWith(identity!.Build, StringComparison.Ordinal))
             return "commit 必須是 40 個小寫十六進位字，而且以 release 的 build 開頭";
         var root = Path.GetFullPath(publishDir);
-        if (!File.Exists(Path.Combine(root, ReleasePackageRules.EntryExecutable)))
-            return $"發佈資料夾沒有 {ReleasePackageRules.EntryExecutable}：{root}";
-        var dll = Path.Combine(root, DesktopDll);
+        var entry = ReleasePackageRules.EntryOf(platform);
+        if (!File.Exists(Path.Combine(root, entry)))
+            return $"發佈資料夾沒有 {entry}：{root}";
+        var dll = platform == ReleasePlatforms.Mac ? Path.Combine(root, "Contents", "Resources", "app", DesktopDll) : Path.Combine(root, DesktopDll);
         if (!File.Exists(dll))
             return $"發佈資料夾沒有 {DesktopDll}：{root}";
         AssemblyFacts facts;

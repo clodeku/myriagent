@@ -350,15 +350,11 @@ internal static class AgentAttachmentRules
         => SafeToOpenExtensions.Contains(Path.GetExtension(path ?? string.Empty));
 
     /// <summary>
-    /// 本機磁碟路徑（「C:\」這種磁碟代號開頭的完整路徑）。UNC（\\server\share）一律不算：
-    /// 光是檢查檔案存不存在就會對該主機發起 SMB 連線、送出 Windows 登入雜湊，代理回覆裡的 UNC 路徑可能來自惡意網頁
+    /// 這台電腦的本機完整路徑（Windows 是「C:\」這種磁碟代號開頭、Mac 是「/」開頭；<see cref="LocalPathRules.IsHostPath"/>）。UNC（\\server\share）一律不算：
+    /// 光是檢查檔案存不存在就會對該主機發起 SMB 連線、送出 Windows 登入雜湊，代理回覆裡的 UNC 路徑可能來自惡意網頁。
+    /// 路徑可能是其他電腦的（複本、轉給那台的指令）時用 <see cref="LocalPathRules.IsAnyPath"/>
     /// </summary>
-    public static bool IsLocalDrivePath(string? path)
-        => !string.IsNullOrEmpty(path)
-           && path.Length >= 3
-           && char.IsAsciiLetter(path[0])
-           && path[1] == ':'
-           && (path[2] == '\\' || path[2] == '/');
+    public static bool IsLocalDrivePath(string? path) => LocalPathRules.IsHostPath(path);
 
     public static string? GetMediaContentType(string path) => Path.GetExtension(path ?? string.Empty).ToLowerInvariant() switch
     {

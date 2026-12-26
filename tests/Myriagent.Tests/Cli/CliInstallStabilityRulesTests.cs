@@ -148,6 +148,10 @@ public sealed class CliInstallStabilityRulesTests
         CliInstallStabilityRules.IsLockHeld(installLock, claude with { ImagePath = @"C:\Program Files\nodejs\node.exe" }, Now)
             .Should().BeFalse("is running but does not appear to be Claude - treating as stale");
         CliInstallStabilityRules.IsLockHeld(installLock, null, Now).Should().BeFalse("持有者已結束：過期的鎖");
+        CliInstallStabilityRules.IsLockHeld(installLock, claude with { ImagePath = "/Users/u/.local/share/claude/versions/2.1.297" }, Now)
+            .Should().BeFalse("Mac：正在跑的那一版自己上的鎖，不是正在安裝");
+        CliInstallStabilityRules.IsLockHeld(installLock, claude with { ImagePath = "/Users/u/.local/share/claude/versions/2.1.296" }, Now)
+            .Should().BeTrue("Mac：跑著舊版的 claude 在背景裝新版");
         CliInstallStabilityRules.IsLockHeld(installLock, claude with { StartTimeUtc = Acquired.AddMinutes(5) }, Now).Should().BeFalse("PID 被之後啟動的別的程序重複使用");
         CliInstallStabilityRules.IsLockHeld(installLock, claude with { Id = 1 }, Now).Should().BeFalse();
         CliInstallStabilityRules.IsLockHeld(installLock with { ExecutablePath = null }, claude, Now).Should().BeFalse("缺欄位的鎖 Claude 也當成沒有");

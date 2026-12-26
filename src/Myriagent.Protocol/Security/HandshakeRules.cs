@@ -47,7 +47,7 @@ internal static class HandshakeRules
 
     public const int NonceBytes = 32;
 
-    /// <summary>伺服器時間與本機差超過它就在狀態列警告「請同步 Windows 時間」並記錄時差（不中斷，設計 10.4）；排序從不看時鐘</summary>
+    /// <summary>伺服器時間與本機差超過它就在狀態列警告「請同步系統時間」並記錄時差（不中斷，設計 10.4）；排序從不看時鐘</summary>
     public const long ClockWarningMs = 2 * 60 * 1000;
 
     public static string NewNonce() => Base64UrlRules.Encode(RandomNumberGenerator.GetBytes(NonceBytes));

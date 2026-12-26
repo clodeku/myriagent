@@ -6,12 +6,13 @@ using MyriagentHub.Ops;
 
 namespace MyriagentHub.Releases;
 
-/// <summary>版本頁與 <c>admin app-releases</c> 的一個版本：app_releases 的一列，不含 manifest／zip 的雜湊、協定版本與 runtime</summary>
+/// <summary>版本頁與 <c>admin app-releases</c> 的一個版本：app_releases 的一列，不含 manifest／zip 的雜湊、協定版本與 runtime。Mac＝這一版也附了 Mac 的套件</summary>
 internal sealed record AppReleaseView(string Release, string Version, string Build, string Commit, long ZipBytes, string Kid, string State,
-    long IngestedAt, long? WithdrawnAt)
+    long IngestedAt, long? WithdrawnAt, bool Mac = false)
 {
-    public static AppReleaseView From(AppReleaseRecord record) =>
-        new(record.Release, record.Version, record.Build, record.Commit, record.ZipBytes, record.Kid, record.State, record.IngestedAt, record.WithdrawnAt);
+    public static AppReleaseView From(AppReleaseRecord record, AppReleaseStore store) =>
+        new(record.Release, record.Version, record.Build, record.Commit, record.ZipBytes, record.Kid, record.State, record.IngestedAt, record.WithdrawnAt,
+            record.State == AppReleaseStates.Available && store.MacManifestOf(record.Release) != null);
 }
 
 /// <summary><c>GET /api/v1/app/releases</c> 的回應：版本（收件時間由新到舊）、目前提供給裝置的版本（沒有是 null）、各電腦（不含已撤銷的）</summary>
@@ -44,7 +45,7 @@ internal static class AppReleaseOwnerEndpoints
     private static async Task<IResult> ListAsync(AppReleaseStore store, AppReleaseDeviceStates devices, HttpContext http)
     {
         var rows = await store.ListAsync(http.RequestAborted);
-        return Results.Ok(new AppReleasesResponse(rows.Select(AppReleaseView.From).ToList(), store.Latest?.Release, devices.Read()));
+        return Results.Ok(new AppReleasesResponse(rows.Select(r => AppReleaseView.From(r, store)).ToList(), store.Latest?.Release, devices.Read()));
     }
 
     /// <summary>
@@ -74,8 +75,8 @@ internal static class AppReleaseOwnerEndpoints
     }
 
     /// <summary>擁有者以 cookie 下載 zip：跟裝置的套件端點同一段（<see cref="AppReleaseEndpoints.ServePackageAsync"/>：Range、ETag、503、410、404）；不寫稽核（D21）</summary>
-    private static Task<IResult> DownloadAsync(string release, AppReleaseStore store, DrainState drain, ILoggerFactory loggers, HttpContext http) =>
-        AppReleaseEndpoints.ServePackageAsync(release, store, drain, loggers.CreateLogger(typeof(AppReleaseOwnerEndpoints)), http.RequestAborted);
+    private static Task<IResult> DownloadAsync(string release, string? platform, AppReleaseStore store, DrainState drain, ILoggerFactory loggers, HttpContext http) =>
+        AppReleaseEndpoints.ServePackageAsync(release, platform, store, drain, loggers.CreateLogger(typeof(AppReleaseOwnerEndpoints)), http.RequestAborted);
 
     private static string? ShortSid(HttpContext http) => http.SessionId() is { } sid ? SessionRules.ShortId(sid) : null;
 }

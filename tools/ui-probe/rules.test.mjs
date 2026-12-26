@@ -330,9 +330,9 @@ test('syncDot_每個狀態', () => {
   assert.deepEqual(t({ state: 'online', confirm: { kind: 'hubIdentity', fingerprint: 'AAAA-BBBB-CCCC-DDDD' } }), ['online', '同步：要在這台確認伺服器身分', 'bad']);
   const skew = R.syncDot({ state: 'online', clockSkewMs: -185000 });
   assert.equal(skew.tone, 'warn');
-  assert.match(skew.title, /請同步 Windows 時間/);
+  assert.match(skew.title, /請同步系統時間/);
   assert.match(skew.title, /約 3 分鐘/);
-  assert.doesNotMatch(R.syncDot({ state: 'online', clockSkewMs: null }).title, /Windows 時間/);
+  assert.doesNotMatch(R.syncDot({ state: 'online', clockSkewMs: null }).title, /系統時間/);
   const offline = R.syncDot({ state: 'offline', pending: 2, detail: '伺服器連不上，30 秒後重試' });
   assert.equal(offline.title, '同步：離線（2 筆待送）\n伺服器連不上，30 秒後重試');
   assert.match(R.syncDot({ state: 'pairing', pairing: { error: '配對碼已過期' } }).title, /配對碼已過期/);

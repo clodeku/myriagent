@@ -40,7 +40,10 @@ internal static class VoiceToolRules
         {
             if (dir.Contains(@"\Microsoft\WindowsApps", StringComparison.OrdinalIgnoreCase))
                 continue;
-            var candidate = Path.Join(dir, "python.exe");
+            // Mac 的 /usr/bin/python3 是空殼：沒裝開發工具時執行它會跳出安裝視窗
+            if (OperatingSystem.IsMacOS() && dir == "/usr/bin")
+                continue;
+            var candidate = Path.Join(dir, OperatingSystem.IsMacOS() ? "python3" : "python.exe");
             if (fileExists(candidate))
                 return candidate;
         }

@@ -26,13 +26,13 @@ internal static partial class AgentHubRules
     public const int MaxTitleLength = 40;
 
     /// <summary>附加給代理的說明預設值；{cwd}、{attachments}、{questionTool}、{backgroundTool} 會被代換</summary>
-    public const string DefaultInstructions =
-        "你正在 Clode Myriagent（Windows 桌面程式）的對話視窗中替使用者工作。\n" +
+    public static readonly string DefaultInstructions =
+        $"你正在 Clode Myriagent（{(OperatingSystem.IsMacOS() ? "Mac" : "Windows")} 桌面程式）的對話視窗中替使用者工作。\n" +
         "使用者看得到你的文字回覆、工具進度卡與圖片，看不到終端機畫面；需要使用者知道的結果請寫在回覆裡。\n" +
         "一律使用臺灣繁體中文回覆。\n" +
         "需要使用者做決定或補充資訊時，使用 {questionTool} 工具提出選擇題，畫面會顯示成問卷讓使用者點選。\n" +
         "產出的檔案請寫出完整的本機路徑；圖片（png／jpg／gif／webp）與影片（mp4／webm／mov）只要寫出完整路徑，畫面就會直接顯示。\n" +
-        "要等結果的長時間指令請{backgroundTool}，不要以 Start-Process、start、nohup 另開——另開的程式跑完不會回報給你；" +
+        "要等結果的長時間指令請{backgroundTool}，不要以 " + (OperatingSystem.IsMacOS() ? "nohup、open、disown" : "Start-Process、start、nohup") + " 另開——另開的程式跑完不會回報給你；" +
         "只有要一直開著的程式（開發伺服器、開給使用者用的程式）才另開，它們會列在對話上方，使用者可以從那裡停止。\n" +
         "工作資料夾：{cwd}\n" +
         "使用者上傳的附件放在：{attachments}";
@@ -275,7 +275,7 @@ internal static partial class AgentHubRules
     }
 
     /// <summary>
-    /// 自回覆文字找出本機檔案的完整路徑（磁碟代號開頭；可被反引號、引號、括號包住）。
+    /// 自回覆文字找出本機檔案的完整路徑（這台電腦的寫法：Windows 是磁碟代號開頭、Mac 是 /Users/ 這些根開頭；可被反引號、引號、括號包住）。
     /// UNC（\\server\share）刻意不認，見 AgentAttachmentRules.IsLocalDrivePath。
     /// </summary>
     public static List<string> ExtractLocalPaths(string? text)
@@ -285,10 +285,10 @@ internal static partial class AgentHubRules
             return result;
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match m in LocalPathPattern().Matches(text))
+        foreach (Match m in (HostIsWindows ? LocalPathPattern() : PosixPathPattern()).Matches(text))
         {
             var path = m.Value.TrimEnd('.', ',', '。', '，', '、', ';', '；', ':', '：', ')', '）', ']', '」', '』', '"', '\'', '`', '*');
-            path = path.Replace('/', '\\');
+            path = HostSeparators(path);
             if (path.Length > 3 && seen.Add(path))
                 result.Add(path);
         }
@@ -303,9 +303,9 @@ internal static partial class AgentHubRules
         if (string.IsNullOrEmpty(text))
             return result;
 
-        foreach (Match m in CodeSpanPathPattern().Matches(text))
+        foreach (Match m in (HostIsWindows ? CodeSpanPathPattern() : PosixCodeSpanPathPattern()).Matches(text))
         {
-            var path = m.Groups[1].Value.Trim().Replace('/', '\\');
+            var path = HostSeparators(m.Groups[1].Value.Trim());
             if (path.Length > 3 && !result.Contains(path, StringComparer.OrdinalIgnoreCase))
                 result.Add(path);
         }
@@ -328,7 +328,7 @@ internal static partial class AgentHubRules
 
         var markdownTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match m in MarkdownTargetPattern().Matches(text))
-            markdownTargets.Add(Uri.UnescapeDataString(m.Groups[1].Value).Replace('/', '\\'));
+            markdownTargets.Add(HostSeparators(Uri.UnescapeDataString(m.Groups[1].Value)));
 
         foreach (var path in ExtractCodeSpanPaths(text).Concat(ExtractLocalPaths(text)))
         {
@@ -359,7 +359,7 @@ internal static partial class AgentHubRules
 
     /// <summary>
     /// 回覆文字裡可顯示的媒體的相對路徑（videos/1.mp4、./out/a.png、images\x.jpg）：只收字母、數字、「_-./\%」組成、副檔名是可顯示的媒體；
-    /// 開頭是「/」「\」、磁碟代號（完整路徑另外找）、前面接著「:」「/」（網址的一部分）的不收。斜線一律換成「\」，去重
+    /// 開頭是「/」「\」、磁碟代號（完整路徑另外找）、前面接著「:」「/」（網址的一部分）的不收。斜線一律換成這台的分隔字元，去重
     /// </summary>
     public static List<string> ExtractRelativeMediaPaths(string? text)
     {
@@ -368,8 +368,8 @@ internal static partial class AgentHubRules
             return result;
         foreach (Match m in RelativeMediaPattern().Matches(text))
         {
-            var path = m.Value.Replace('/', '\\');
-            if (path.StartsWith('\\') || !AgentAttachmentRules.IsDisplayableMedia(path) || result.Contains(path, StringComparer.OrdinalIgnoreCase))
+            var path = HostSeparators(m.Value);
+            if (path[0] is '\\' or '/' || !AgentAttachmentRules.IsDisplayableMedia(path) || result.Contains(path, StringComparer.OrdinalIgnoreCase))
                 continue;
             result.Add(path);
         }
@@ -661,7 +661,7 @@ internal static partial class AgentHubRules
         var result = new List<string> { folder };
         foreach (var f in recent ?? Array.Empty<string>())
         {
-            if (!string.Equals(f.TrimEnd('\\'), folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(f.TrimEnd('\\', '/'), folder.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
                 result.Add(f);
             if (result.Count >= max)
                 break;
@@ -684,6 +684,18 @@ internal static partial class AgentHubRules
     /// </summary>
     [GeneratedRegex(@"(?<![\w/\\])[A-Za-z]:[\\/][^\s""'`<>|*?\r\n()（）「」『』【】。，、；！？：]+")]
     private static partial Regex LocalPathPattern();
+
+    /// <summary>Mac 的本機路徑：只認常見的根（「/usage」是指令、「/api/x」是網址），結尾同 <see cref="LocalPathPattern"/></summary>
+    [GeneratedRegex(@"(?<![\w/\\.:~%$@&#\-])/(?:Users|Volumes|Applications|Library|System|private|tmp|var|opt|usr|etc)/[^\s""'`<>|*?\r\n()（）「」『』【】。，、；！？：]+")]
+    private static partial Regex PosixPathPattern();
+
+    [GeneratedRegex(@"`(/(?:Users|Volumes|Applications|Library|System|private|tmp|var|opt|usr|etc)/[^`\r\n]+)`")]
+    private static partial Regex PosixCodeSpanPathPattern();
+
+    private static readonly bool HostIsWindows = LocalPathRules.Host == LocalPathStyle.Windows;
+
+    /// <summary>Windows 的「/」換成「\」（同一個檔案的兩種寫法才比得到）；Mac 照原樣（檔名裡可以有「\」）</summary>
+    private static string HostSeparators(string path) => HostIsWindows ? path.Replace('/', '\\') : path;
 
     [GeneratedRegex(@"`([A-Za-z]:[\\/][^`\r\n]+)`")]
     private static partial Regex CodeSpanPathPattern();

@@ -36,8 +36,16 @@ internal static class AppReleaseRoutes
     /// 一個版本的套件路徑。release 必須通過 <see cref="ReleaseIdentity.TryParseRelease"/>（只有數字、小寫十六進位、「.」與「-」，不必跳脫），
     /// 否則丟 <see cref="ArgumentException"/>：不讓呼叫端拿沒驗證過的字串組路徑（同 <see cref="ReleasePackageRules.FileNames"/>）
     /// </summary>
-    public static string Package(string release) =>
+    public static string Package(string release, string? platform = null) =>
         ReleaseIdentity.TryParseRelease(release, out _)
-            ? $"/api/v1/device/app/releases/{release}/package"
+            ? $"/api/v1/device/app/releases/{release}/package" + Query(platform)
             : throw new ArgumentException($"不是合法的 release 名稱：{release}", nameof(release));
+
+    /// <summary>
+    /// latest 的路徑。Mac 帶 <c>?platform=osx-arm64</c>；還不認得這個參數的伺服器會回 Windows 的那一份，
+    /// 桌面驗 manifest 時就擋下（<see cref="ReleasePackageRules.VerifyOffer"/>）
+    /// </summary>
+    public static string LatestFor(string? platform) => Latest + Query(platform);
+
+    private static string Query(string? platform) => platform == null ? "" : "?platform=" + platform;
 }

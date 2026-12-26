@@ -34,6 +34,13 @@ internal sealed record ScheduleEnvironment(
     IReadOnlyDictionary<string, string> Variables,
     IReadOnlyList<string>? WorkRoots = null)
 {
+    /// <summary>Mac 的家目錄（launchd 的排程）：有給就以 / 開頭的路徑判斷；null＝Windows</summary>
+    public string? PosixHome { get; init; }
+
+    /// <summary>Mac 上系統與廠商的位置（小寫、結尾有斜線）</summary>
+    public IReadOnlyList<string> PosixVendorRoots => PosixHome is not { } home ? []
+        : ["/system/", "/library/", "/applications/", "/usr/", "/bin/", "/sbin/", "/opt/", home.TrimEnd('/').ToLowerInvariant() + "/library/", home.TrimEnd('/').ToLowerInvariant() + "/applications/"];
+
     /// <summary>廠商與系統的位置（小寫、結尾有反斜線）：Program Files、Windows、ProgramData、AppData</summary>
     public IReadOnlyList<string> VendorRoots { get; } = new[] { "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot", "windir", "ProgramData", "APPDATA", "LOCALAPPDATA" }
         .Select(k => Variables.TryGetValue(k, out var v) ? v : null)
@@ -50,7 +57,7 @@ internal static class ScheduleClassifyRules
     private static readonly HashSet<string> Interpreters = new(StringComparer.OrdinalIgnoreCase)
     {
         "python", "pythonw", "py", "pyw", "node", "powershell", "pwsh", "cmd", "bash", "sh", "wsl", "wscript", "cscript", "dotnet",
-        "deno", "bun", "uv", "uvx", "npx", "npm", "php", "ruby", "perl", "java", "javaw", "Rscript",
+        "zsh", "python3", "deno", "bun", "uv", "uvx", "npx", "npm", "php", "ruby", "perl", "java", "javaw", "Rscript",
     };
 
     private static readonly HashSet<string> ScriptExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -59,6 +66,8 @@ internal static class ScheduleClassifyRules
     };
 
     private static readonly Regex AbsolutePath = new(@"(?:[A-Za-z]:\\|\\\\)[^""'|<>\r\n]*?(?=\s+-|\s+/|""|'|$|\s+[A-Za-z]:\\)", RegexOptions.Compiled);
+
+    private static readonly Regex PosixPath = new(@"(?<![\w.~/:-])/(?:[^\s""'|<>;&\\]|\\ )+|(?<=[""'])/[^""'\r\n]+(?=[""'])", RegexOptions.Compiled);
 
     private static readonly Regex EnvVar = new(@"%([^%]+)%", RegexOptions.Compiled);
 
@@ -94,7 +103,7 @@ internal static class ScheduleClassifyRules
                     return ScheduleOrigin.Suspected;
                 continue;
             }
-            if (isScript || IsAbsolute(command))
+            if (isScript || IsAbsolute(command, input.Environment))
             {
                 if (!IsVendorPath(command, input.Environment))
                     return ScheduleOrigin.Suspected;
@@ -109,10 +118,10 @@ internal static class ScheduleClassifyRules
         var list = new List<string>();
         foreach (var a in actions.Where(a => a.Kind == "Exec"))
         {
-            if (a.Command != null && Expand(a.Command, env) is { } c && IsAbsolute(c))
+            if (a.Command != null && Expand(a.Command, env) is { } c && IsAbsolute(c, env))
                 list.Add(c);
             list.AddRange(PathsIn(a.Arguments, env));
-            if (a.WorkingDirectory != null && Expand(a.WorkingDirectory, env) is { } wd && IsAbsolute(wd))
+            if (a.WorkingDirectory != null && Expand(a.WorkingDirectory, env) is { } wd && IsAbsolute(wd, env))
                 list.Add(wd);
         }
         return list.Where(p => !p.StartsWith(@"\\", StringComparison.Ordinal)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -123,15 +132,15 @@ internal static class ScheduleClassifyRules
     {
         foreach (var a in actions.Where(a => a.Kind == "Exec"))
         {
-            if (a.WorkingDirectory != null && Expand(a.WorkingDirectory, env) is { } wd && IsAbsolute(wd))
-                return wd.TrimEnd('\\');
+            if (a.WorkingDirectory != null && Expand(a.WorkingDirectory, env) is { } wd && IsAbsolute(wd, env))
+                return env.PosixHome != null && wd.Length > 1 ? wd.TrimEnd('/') : wd.TrimEnd('\\');
         }
         foreach (var a in actions.Where(a => a.Kind == "Exec"))
         {
             var script = PathsIn(a.Arguments, env).FirstOrDefault(p => !IsVendorPath(p, env));
             if (script != null)
                 return DirectoryOf(script);
-            if (a.Command != null && Expand(a.Command, env) is { } c && IsAbsolute(c) && !IsVendorPath(c, env))
+            if (a.Command != null && Expand(a.Command, env) is { } c && IsAbsolute(c, env) && !IsVendorPath(c, env))
                 return DirectoryOf(c);
         }
         return null;
@@ -149,6 +158,12 @@ internal static class ScheduleClassifyRules
     {
         if (string.IsNullOrWhiteSpace(arguments))
             yield break;
+        if (env.PosixHome != null)
+        {
+            foreach (Match m in PosixPath.Matches(arguments))
+                yield return m.Value.Replace("\\ ", " ", StringComparison.Ordinal);
+            yield break;
+        }
         var expanded = EnvVar.Replace(arguments, m => env.Variables.TryGetValue(m.Groups[1].Value, out var v) ? v : m.Value);
         foreach (Match m in AbsolutePath.Matches(expanded))
         {
@@ -175,6 +190,13 @@ internal static class ScheduleClassifyRules
 
     internal static bool IsVendorPath(string path, ScheduleEnvironment env)
     {
+        if (env.PosixHome != null)
+        {
+            var posix = path.ToLowerInvariant().TrimEnd('/') + "/";
+            if (env.WorkRoots is { } roots && roots.Any(w => posix.StartsWith(w.TrimEnd('/').ToLowerInvariant() + "/", StringComparison.Ordinal)))
+                return false;
+            return env.PosixVendorRoots.Any(r => posix.StartsWith(r, StringComparison.Ordinal));
+        }
         var lower = path.ToLowerInvariant().Replace('/', '\\');
         if (env.WorkRoots is { } work && work.Any(w => lower.StartsWith(w.TrimEnd('\\').ToLowerInvariant() + "\\", StringComparison.Ordinal)))
             return false;
@@ -199,7 +221,7 @@ internal static class ScheduleClassifyRules
                || a.EndsWith("\\" + env.UserName, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsAbsolute(string path) => path.Length > 2 && ((char.IsLetter(path[0]) && path[1] == ':') || path.StartsWith(@"\\", StringComparison.Ordinal));
+    private static bool IsAbsolute(string path, ScheduleEnvironment env) => env.PosixHome != null ? path.StartsWith('/') : path.Length > 2 && ((char.IsLetter(path[0]) && path[1] == ':') || path.StartsWith(@"\\", StringComparison.Ordinal));
 
     private static string FileStem(string command)
     {
@@ -220,7 +242,7 @@ internal static class ScheduleClassifyRules
 
     private static string DirectoryOf(string path)
     {
-        int slash = path.LastIndexOf('\\');
+        int slash = path.LastIndexOfAny(['\\', '/']);
         return slash > 2 ? path[..slash] : path;
     }
 }

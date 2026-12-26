@@ -398,14 +398,14 @@ internal static class PeerDraftRules
 
     /// <summary>
     /// 遠端草稿選的資料夾（setFolder 的 path）：去掉前後空白與包住整個路徑的引號（從檔案總管「複製路徑」貼上的），要是本機磁碟的完整路徑
-    /// （<c>C:\…</c>；網路路徑與相對路徑不收，那台的檢查也不收）、不超過型錄的長度上限；不合格回 null
+    /// （那台是 Windows 的 <c>C:\…</c> 或 Mac 的 <c>/Users/…</c>；網路路徑與相對路徑不收，那台的檢查也不收）、不超過型錄的長度上限；不合格回 null
     /// </summary>
     public static string? Folder(string? path)
     {
         var trimmed = path?.Trim();
         if (trimmed is { Length: >= 2 } && trimmed[0] == '"' && trimmed[^1] == '"')
             trimmed = trimmed[1..^1].Trim();
-        return AgentAttachmentRules.IsLocalDrivePath(trimmed) && trimmed!.Length <= RemoteCommandShapeRules.MaxTextLength
+        return LocalPathRules.IsAnyPath(trimmed) && trimmed!.Length <= RemoteCommandShapeRules.MaxTextLength
                && !trimmed.Any(char.IsControl)
             ? trimmed
             : null;
@@ -420,7 +420,7 @@ internal static class PeerDraftRules
         ArgumentNullException.ThrowIfNull(folders);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return folders
-            .Where(f => AgentAttachmentRules.IsLocalDrivePath(f.Folder))
+            .Where(f => LocalPathRules.IsAnyPath(f.Folder))
             .OrderByDescending(f => f.UpdatedAt)
             .ThenBy(f => f.Folder, StringComparer.OrdinalIgnoreCase)
             .Select(f => f.Folder!)

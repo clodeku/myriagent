@@ -19,6 +19,7 @@ import { framedVideo } from './framedvideo.js';
 import { setImage } from './imagefirst.js';
 import { agentUsageView } from './claudeoptrules.js';
 import { noteFieldShown, buildNotes, splitAnswer, NOTE_MAX, progressCells } from './questionrules.js';
+import { FILE_MANAGER } from './platform.js';
 
 const DIFF_LIMIT = 1200;
 const COPY_FX_MS = 900; // 複製成功的閃光（fx.css 的 .fx-copied）
@@ -862,7 +863,7 @@ export function fileLink(path, ctx) {
     if (!remote) post(pathCmd('openPath', path, ctx));
     else if (!ctx.fetchFile(path, name)) toast('現在不能讀取這個檔案', 'error');
   });
-  const reveal = remote ? null : iconButton('folderOpen', '在檔案總管顯示', () => post(pathCmd('revealPath', path, ctx)), 'sm');
+  const reveal = remote ? null : iconButton('folderOpen', '在' + FILE_MANAGER + '顯示', () => post(pathCmd('revealPath', path, ctx)), 'sm');
   return h('div', { class: 'frow' }, open, reveal);
 }
 
@@ -1686,7 +1687,7 @@ export function renderMedia(media, ctx) {
         if (v) v.pause();
         ctx.openVideo({ url: m.url, name: m.name, path: m.path, time: fv.currentTime() });
       }, 'sm'),
-      m.path ? iconButton('folderOpen', '在檔案總管顯示', () => post(pathCmd('revealPath', m.path, ctx)), 'sm') : null);
+      m.path ? iconButton('folderOpen', '在' + FILE_MANAGER + '顯示', () => post(pathCmd('revealPath', m.path, ctx)), 'sm') : null);
     wrap = h('div', { class: 'mvid' }, fv.el, cap);
     markVideo(wrap, m.url, m.name || baseName(m.path), m.path);
     box.append(wrap);

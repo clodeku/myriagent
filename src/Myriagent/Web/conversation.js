@@ -44,6 +44,7 @@ import { openTaskDetail } from './taskdetail.js';
 import { reportIssue } from './errorreport.js';
 import { speakItem, quickTurnEnded, quickHistoryBlock } from './quickchat.js';
 import { turnReplyId } from './quickchatrules.js';
+import { FILE_MANAGER, isMac } from './platform.js';
 
 /**
  * 項目照實際高度排版的瀏覽器（同 chat.css 的 .it：觸控裝置、不支援捲動錨定的）。每次載入時才問（平板接上或拆下鍵盤會變）
@@ -2916,7 +2917,7 @@ export class ConvView {
       { label: '輸入資料夾路徑…', icon: 'folder', disabled: running, title: running ? '執行中不能更換' : null, onSelect: () => this.promptFolder() },
     ] : [
       { type: 'custom', node: h('div', { class: 'menu-path', title: dir }, h('span', { class: 'menu-path-label', text: hd.customFolder ? '工作資料夾' : '預設工作區（這個對話自己的資料夾）' }), h('span', { class: 'menu-path-value', text: dir })) },
-      { label: '在檔案總管開啟', icon: 'folderOpen', onSelect: () => post({ cmd: 'openFolder', conversationId: this.id, which: 'working' }) },
+      { label: '在' + FILE_MANAGER + '開啟', icon: 'folderOpen', onSelect: () => post({ cmd: 'openFolder', conversationId: this.id, which: 'working' }) },
       { label: '在 app 內瀏覽檔案', icon: 'panelRight', onSelect: () => this.toggleDrawer(true) },
       { type: 'sep' },
       { label: '更換資料夾…', icon: 'folder', disabled: running, title: running ? '執行中不能更換' : null, onSelect: () => post({ cmd: 'chooseFolder', conversationId: this.id }) },
@@ -2967,7 +2968,7 @@ export class ConvView {
     const hd = this.header;
     if (!hd || this.folderBusy()) return;
     const remoteDraft = this.isRemoteDraft();
-    const input = h('input', { type: 'text', class: 'input', value: hd.customFolder ? hd.workingDirectory || '' : '', placeholder: '例如 C:\\repo\\demo', autocomplete: 'off', spellcheck: 'false', 'aria-label': '資料夾路徑', dataset: { field: 'folderPath' } });
+    const input = h('input', { type: 'text', class: 'input', value: hd.customFolder ? hd.workingDirectory || '' : '', placeholder: isMac ? '例如 /Users/me/repo/demo' : '例如 C:\\repo\\demo', autocomplete: 'off', spellcheck: 'false', 'aria-label': '資料夾路徑', dataset: { field: 'folderPath' } });
     const dev = this.liveInfo().device;
     const where = '輸入' + (dev ? dev.name + ' ' : '') + '上的完整路徑；';
     const detail = remoteDraft ? where + '送出第一則訊息時那台電腦會檢查，找不到這個資料夾就不會送出。' : where + '那台電腦找不到這個資料夾時不會更換。';

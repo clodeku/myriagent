@@ -427,7 +427,7 @@ internal sealed class AntigravityAgentSession : IAgentSession
                     var instructions = conversation == null ? settings.InstructionsWith(sharedLaunch) : null;
                     var recap = fresh || (pendingRecap && conversation == null) ? settings.HistoryRecap : null;
                     var notice = conversation != null && lastWorkingDirectory != null
-                        && !string.Equals(lastWorkingDirectory.TrimEnd('\\'), settings.WorkingDirectory.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(lastWorkingDirectory.TrimEnd('\\', '/'), settings.WorkingDirectory.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)
                         ? AntigravityStreamRules.BuildWorkingDirectoryNotice(settings.WorkingDirectory)
                         : null;
                     text = AntigravityStreamRules.BuildTurnText(instructions, recap, notice, input.Text, input.Attachments);

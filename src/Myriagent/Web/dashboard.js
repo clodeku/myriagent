@@ -28,6 +28,7 @@ import { calmMotion } from './theme.js';
 import { tokenCounter } from './tokenfx.js';
 import { tempFx } from './fxburst.js';
 import { ringPace, ringDelta, sevEscalated, quotaLocked, resetCountdown, countdownCells, accountPulse, pulsePhase, burnForecast, resetCreditsInfo, resetCreditAction, creditPips, creditExpiryCells, creditUsed, CREDIT_EXPIRY_CELLS } from './fxrules.js';
+import { FILE_MANAGER, CREDENTIAL_STORE } from './platform.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const RING_R = 52;
@@ -420,8 +421,8 @@ function updateCard(card, a, first) {
   if (dir && e.path._dir !== dir) {
     e.path._dir = dir;
     e.path.lastChild.textContent = compactPath(dir);
-    e.path.title = '設定資料夾（點一下用檔案總管開啟）\n' + dir;
-    e.path.setAttribute('aria-label', '用檔案總管開啟設定資料夾 ' + dir);
+    e.path.title = '設定資料夾（點一下用' + FILE_MANAGER + '開啟）\n' + dir;
+    e.path.setAttribute('aria-label', '用' + FILE_MANAGER + '開啟設定資料夾 ' + dir);
   }
   e.pill.className = 'pill st-' + (a.status || 'checking');
   e.pill.textContent = '';
@@ -1002,7 +1003,7 @@ async function confirmLogout(a) {
     // 本機預設帳戶用的是使用者原本的設定資料夾：登出的是這台電腦上的 CLI 本身，不只是 app 裡的帳戶。
     // agy 沒有登出指令：宿主開 agy 視窗，請使用者在裡面輸入 /logout
     detail: !info.isolatedAccounts
-      ? '會開啟 agy 視窗，請在視窗裡輸入 /logout 後按 Enter，再關閉視窗。這台電腦的 agy 登入存在 Windows 認證管理員，終端機等其他地方的 agy 也會一起登出。'
+      ? '會開啟 agy 視窗，請在視窗裡輸入 /logout 後按 Enter，再關閉視窗。這台電腦的 agy 登入存在' + CREDENTIAL_STORE + '，終端機等其他地方的 agy 也會一起登出。'
       : a.isSystemDefault
         ? '這個帳戶使用這台電腦預設的設定資料夾' + (a.configDirectory ? '（' + a.configDirectory + '）' : '') + '，終端機、VS Code 等其他地方的 '
           + info.name + ' 也會一起登出。'
@@ -1086,7 +1087,7 @@ export function openAddAccount() {
     preview.textContent = (name.value.trim() || name.placeholder);
     note.textContent = providerInfo(provider).isolatedAccounts
       ? '會建立一個獨立的設定資料夾給這個帳戶，不影響這台電腦原本的登入。新增後會立刻開始登入流程。'
-      : '使用這台電腦 agy 的登入（存在 Windows 認證管理員，一台電腦只能有一個）。新增後會檢查登入狀態，還沒登入就開啟 agy 視窗登入。';
+      : '使用這台電腦 agy 的登入（存在' + CREDENTIAL_STORE + '，一台電腦只能有一個）。新增後會檢查登入狀態，還沒登入就開啟 agy 視窗登入。';
   }
   name.addEventListener('input', sync);
   const body = h('div', { class: 'form' },

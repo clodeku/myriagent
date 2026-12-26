@@ -8,6 +8,7 @@ import { post, state } from './store.js';
 import { openDialog, spinner } from './ui.js';
 import { auditView, auditNextPage, trashView } from './liverules.js';
 import { LIST_ENTRANCE_MAX, LIST_STAGGER_MS } from './fxrules.js';
+import { FILE_MANAGER } from './platform.js';
 
 /** 紀錄一頁幾筆（宿主收 1～200，預設 50） */
 const PAGE = 50;
@@ -56,7 +57,7 @@ export function openAuditLog() {
   const more = h('button', { type: 'button', class: 'btn sm', hidden: true, dataset: { act: 'auditMore' }, text: '載入更早的' });
   const exportBtn = h('button', { type: 'button', class: 'btn sm', dataset: { act: 'auditExport' } }, icon('download'), h('span', { text: '匯出' }));
   const exportText = h('span', { class: 'slog-export-text', dataset: { field: 'auditExportText' } });
-  const reveal = h('button', { type: 'button', class: 'btn sm', hidden: true, dataset: { act: 'auditReveal' }, text: '在檔案總管顯示' });
+  const reveal = h('button', { type: 'button', class: 'btn sm', hidden: true, dataset: { act: 'auditReveal' }, text: '在' + FILE_MANAGER + '顯示' });
   const exportBox = h('div', { class: 'slog-export', hidden: true, role: 'status', dataset: { field: 'auditExport' } }, exportText, reveal);
   const body = h('div', { class: 'slog' },
     h('p', { class: 'set-desc', text: '其他電腦與網頁在這台送過的遠端指令，新的在前，保留 180 天。代理輸入的文字與回答的內容不記原文。' }),

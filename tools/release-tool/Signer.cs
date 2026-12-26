@@ -42,7 +42,7 @@ internal static class Signer
         var manifestBytes = await File.ReadAllBytesAsync(manifestFull, ct);
         if (!ReleaseManifestRules.TryParse(manifestBytes, out var manifest, out var parseError))
             return (null, $"manifest 不合格：{parseError}");
-        var names = ReleasePackageRules.FileNames(manifest.Identity.Release);
+        var names = ReleasePackageRules.FileNames(manifest.Identity.Release, manifest.Platform);
         if (Path.GetFileName(manifestFull) != names.Manifest)
             return (null, $"manifest 的檔名應該是 {names.Manifest}");
         var sigFull = Path.GetFullPath(sigPath);
@@ -68,7 +68,7 @@ internal static class Signer
         if (bytes.Length > ReleaseManifestRules.MaxSignatureBytes)
             return (null, $"簽章檔超過 {ReleaseManifestRules.MaxSignatureBytes} 位元組");
         // 自我驗證：同一份正式清單、撤銷清單一律是空的（D1）；VerifyManifest 依序跑 signature（TryParseSignature＋VerifySignature）、manifest、policy、protocol
-        var verification = ReleasePackageRules.VerifyManifest(manifestBytes, json, production, Array.Empty<string>());
+        var verification = ReleasePackageRules.VerifyManifest(manifestBytes, json, production, Array.Empty<string>(), manifest.Platform);
         if (!verification.Ok)
             return (null, $"自我驗證失敗（{verification.Step}）：{verification.Error}");
         await File.WriteAllBytesAsync(sigFull, bytes, ct);

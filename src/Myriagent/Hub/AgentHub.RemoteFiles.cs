@@ -945,7 +945,7 @@ internal sealed partial class AgentHub
     {
         try
         {
-            return Path.GetPathRoot(Path.GetFullPath(directory)) is { Length: > 0 } root ? new DriveInfo(root).AvailableFreeSpace : null;
+            return new DriveInfo(LocalPathRules.VolumeQuery(Path.GetFullPath(directory))).AvailableFreeSpace;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

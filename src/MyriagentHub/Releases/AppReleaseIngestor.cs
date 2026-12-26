@@ -72,7 +72,7 @@ internal sealed class AppReleaseIngestor(HubPaths paths, AppReleaseStore store, 
 
         // 成功（含冪等的重送）才清掉三個檔；先刪三個檔再刪 request.json
         if (outcome.Ok && work.Release is { } release)
-            DeleteInboxFiles(release);
+            DeleteInboxFiles(release, work.Platform);
         TryDeleteFile(requestPath);
         if (outcome.Code == AppReleaseIngestCodes.Ingested)
         {
@@ -104,9 +104,10 @@ internal sealed class AppReleaseIngestor(HubPaths paths, AppReleaseStore store, 
         if (AppReleaseIngestRules.ParseRequest(json) is not { } request)
             return Outcome.Reject(AppReleaseIngestCodes.InvalidRequest, "request.json 不是 JSON 物件，或 id、release 不合法");
         work.Release = request.Release;
+        work.Platform = request.Platform;
 
         // 3. 三個檔在不在、大小（超過上限就不讀內容）
-        var names = ReleasePackageRules.FileNames(request.Release);
+        var names = ReleasePackageRules.FileNames(request.Release, request.Platform);
         var manifestFile = new FileInfo(Path.Combine(paths.AdminInboxAppReleaseDir, names.Manifest));
         var signatureFile = new FileInfo(Path.Combine(paths.AdminInboxAppReleaseDir, names.Signature));
         var zipFile = new FileInfo(Path.Combine(paths.AdminInboxAppReleaseDir, names.Zip));
@@ -159,7 +160,7 @@ internal sealed class AppReleaseIngestor(HubPaths paths, AppReleaseStore store, 
         // 6. 簽章在解析 manifest 之前驗（5.1）；信任清單只有內建金鑰，撤銷清單一律是空的（D1）
         var manifestBytes = await File.ReadAllBytesAsync(Path.Combine(work.Partial, names.Manifest), cancellationToken);
         var signatureJson = await File.ReadAllTextAsync(Path.Combine(work.Partial, names.Signature), cancellationToken);
-        var verified = ReleasePackageRules.VerifyManifest(manifestBytes, signatureJson, builtIn.Keys, []);
+        var verified = ReleasePackageRules.VerifyManifest(manifestBytes, signatureJson, builtIn.Keys, [], request.Platform);
         if (!verified.Ok)
             return Outcome.Reject(verified.Step!, verified.Error ?? verified.Step!);
         var manifest = verified.Manifest!;
@@ -168,6 +169,9 @@ internal sealed class AppReleaseIngestor(HubPaths paths, AppReleaseStore store, 
         // 7. 檔名是照 request 的 release 找的：manifest 寫的必須是同一個
         if (!string.Equals(manifest.Identity.Release, request.Release, StringComparison.Ordinal))
             return Outcome.Reject(AppReleaseIngestCodes.ReleaseMismatch, $"manifest 的 release 是 {manifest.Identity.Release}，request 寫的是 {request.Release}");
+
+        if (request.Platform == ReleasePlatforms.Mac)
+            return await AttachMacAsync(request, manifest, manifestBytes, kid, names, work, cancellationToken);
 
         // 8. 同名的版本永遠不再收（D14）；只有同一份 manifest 的可用版本算冪等的重送
         var manifestSha256 = ReleaseManifestRules.Sha256Hex(manifestBytes);
@@ -233,6 +237,49 @@ internal sealed class AppReleaseIngestor(HubPaths paths, AppReleaseStore store, 
     }
 
     /// <summary>
+    /// Mac 的套件（驗過簽章與 manifest 之後）：附在已經收進來、還在提供的同一個版本上。同一份再送一次是冪等的；
+    /// 已經附了另一份就不收（同名的內容不換，同 D14）
+    /// </summary>
+    private async Task<Outcome> AttachMacAsync(AppReleaseRequest request, ReleaseManifest manifest, byte[] manifestBytes, string kid,
+        (string Zip, string Manifest, string Signature) names, Work work, CancellationToken cancellationToken)
+    {
+        if (await store.FindAsync(request.Release, cancellationToken) is not { State: AppReleaseStates.Available } existing)
+            return Outcome.Reject(AppReleaseIngestCodes.ReleaseMissing, $"{request.Release} 還沒收進來或已經不提供，Mac 的套件沒有地方附");
+        if (!string.Equals(existing.Commit, manifest.Commit, StringComparison.Ordinal))
+            return Outcome.Reject(AppReleaseIngestCodes.ReleaseMismatch, $"{request.Release} 是提交 {existing.Commit}，Mac 的套件是 {manifest.Commit}");
+        if (store.MacManifestOf(request.Release) != null)
+        {
+            return store.MacManifestBytesOf(request.Release) is { } attached && attached.AsSpan().SequenceEqual(manifestBytes)
+                ? Outcome.Accept(AppReleaseIngestCodes.AlreadyIngested)
+                : Outcome.Reject(AppReleaseIngestCodes.ReleaseExists, $"{request.Release} 已經附了另一份 Mac 的套件");
+        }
+        await using (var zip = new FileStream(Path.Combine(work.Partial!, names.Zip), FileMode.Open, FileAccess.Read, FileShare.Read,
+            ZipBufferBytes, FileOptions.SequentialScan))
+        {
+            if (await ReleasePackageRules.VerifyZipAsync(manifest, zip, cancellationToken) is { } zipFailure)
+                return Outcome.Reject(zipFailure.Step, zipFailure.Error);
+        }
+        var zipBytes = new FileInfo(Path.Combine(work.Partial!, names.Zip)).Length;
+        try
+        {
+            if (!await store.AttachMacAsync(request.Release, work.Partial!, CancellationToken.None))
+                return Outcome.Reject(AppReleaseIngestCodes.ReleaseMissing, $"{request.Release} 剛被撤回或清掉");
+        }
+        catch (IOException ex) when (AppReleaseIngestRules.IsBusyFolder(ex.HResult))
+        {
+            return Outcome.Retry($"Mac 的套件搬進版本資料夾時有檔案被別的程序開著：{ex.Message}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Outcome.Reject(AppReleaseIngestCodes.IoError, $"把 Mac 的套件搬進 {request.Release} 失敗：{ex.Message}");
+        }
+        await audit.WriteAsync(new AuditEntry(AuditActors.System, null, null, AuditActions.AppReleaseIngested, request.Release, AuditOutcomes.Ok,
+            new { release = request.Release, platform = request.Platform, commit = manifest.Commit, kid, zipBytes, manifestSha256 = ReleaseManifestRules.Sha256Hex(manifestBytes) }), CancellationToken.None);
+        log.LogInformation("收件匣收進 {Release} 的 Mac 套件（{Id}，kid {Kid}，zip {ZipBytes} 位元組）", request.Release, request.Id, kid, zipBytes);
+        return Outcome.Accept(AppReleaseIngestCodes.Ingested);
+    }
+
+    /// <summary>
     /// 副本寫回磁碟（FlushFileBuffers，要寫入權）：File.Copy 只寫進系統快取，改名與資料表都提交了、資料還沒寫回時停電，
     /// zip 沒寫回的部分會讀成零而長度照舊（重新載入只比大小，照樣當最新版提供；重送又會得到 already_ingested）。
     /// 副本被別的程序（防毒）開著時丟共用違規，跟複製一樣下次輪詢再試
@@ -294,9 +341,9 @@ internal sealed class AppReleaseIngestor(HubPaths paths, AppReleaseStore store, 
         }
     }
 
-    private void DeleteInboxFiles(string release)
+    private void DeleteInboxFiles(string release, string? platform)
     {
-        var names = ReleasePackageRules.FileNames(release);
+        var names = ReleasePackageRules.FileNames(release, platform);
         foreach (var name in new[] { names.Zip, names.Manifest, names.Signature })
             TryDeleteFile(Path.Combine(paths.AdminInboxAppReleaseDir, name));
     }
@@ -335,6 +382,8 @@ internal sealed class AppReleaseIngestor(HubPaths paths, AppReleaseStore store, 
         public string? Id { get; set; }
 
         public string? Release { get; set; }
+
+        public string? Platform { get; set; }
 
         public string? Partial { get; set; }
     }

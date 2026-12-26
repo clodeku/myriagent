@@ -31,6 +31,9 @@ internal sealed record CliInstallation(AgentProvider Provider, AgentLauncher Lau
     /// </summary>
     public string? NativeExecutable { get; init; }
 
+    /// <summary>npm 的全域前綴（Mac：套件在 前綴/lib/node_modules、指令在 前綴/bin）；null＝由 DisplayPath 推（Windows：.cmd 殼就在前綴底下）</summary>
+    public string? NpmPrefix { get; init; }
+
     /// <summary>WinGet 的 portable 套件（只有 Other 才可能有；CliWingetRules.WithWinget 填入）：更新改跑 winget upgrade、走屏障。null＝不是 WinGet 安裝</summary>
     public WingetPackage? Winget { get; init; }
 }
@@ -42,30 +45,46 @@ internal sealed record CliInstallation(AgentProvider Provider, AgentLauncher Lau
 /// 找到時一併解析實際執行的原生執行檔（CliInstallation.NativeExecutable）：直接找到的 exe 就是它；npm 版 Claude 是 bin\claude.exe
 /// （2.1.112 以前的舊配置沒有原生檔，以入口 cli.js 代表：換版時它一樣會被換掉）；npm 版 Codex 照 codex.js 找 vendor 的 codex.exe
 /// （巢狀的平台套件 → 提升到前綴的平台套件 → 套件自己的 vendor；都不存在時用第一個候選，讓監看與身分讀取知道該看哪裡）。
+/// Mac 的安裝位置與版面不同（bin 裡是符號連結、套件在 lib/node_modules），那一份在 src/Myriagent.Mac/Platform/CliLocator.Mac.cs。
 /// </summary>
-internal static class CliLocator
+internal static partial class CliLocator
 {
     public const string ClaudeNpmPackage = "@anthropic-ai/claude-code";
     public const string CodexNpmPackage = "@openai/codex";
 
+#if !MACOS
+    /// <summary>npm 前綴底下放套件的資料夾</summary>
+    internal const string NpmModulesFolder = "node_modules";
+
+    private const string CodexExecutableName = "codex.exe";
+
     /// <summary>npm 版 Claude Code 2.1.113 起的入口：postinstall 把平台套件的原生檔放到這裡（package.json 的 bin，.cmd 殼直接執行它）</summary>
     private static readonly string ClaudeNpmExeEntry = Path.Combine("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+
+#endif
 
     /// <summary>bin\claude.exe 比這小就是 postinstall 沒跑時留下的佔位腳本（實際約 500 位元組；官方 install.cjs 也以 4 KB 判斷）</summary>
     internal const long NpmNativeMinBytes = 4096;
 
     public static string UserProfile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
+#if !MACOS
     public static string NpmGlobalDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm");
+
+#endif
 
     public static string ClaudeNativeDirectory => Path.Combine(UserProfile, ".local", "bin");
 
+#if !MACOS
     /// <summary>agy 官方安裝指令放執行檔的位置（install.ps1 的 %LOCALAPPDATA%\agy\bin\agy.exe）</summary>
     public static string AntigravityInstallDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin");
+
+#endif
 
     /// <summary>grok 官方 PowerShell 安裝（install.ps1）放執行檔的位置：%USERPROFILE%\.grok\bin\grok.exe</summary>
     public static string GrokInstallDirectory => Path.Combine(UserProfile, ".grok", "bin");
 
+#if !MACOS
     public static List<string> GetSearchDirectories(AgentProvider provider)
     {
         var (first, last) = provider switch
@@ -116,6 +135,7 @@ internal static class CliLocator
             .Select(dir => Path.Combine(dir, "winget.exe"))
             .FirstOrDefault(File.Exists);
     }
+#endif
 
     /// <summary>符號連結的最終目的地（WinGet\Links 的 grok.exe 這類）；不是連結、讀不到回 null</summary>
     private static string? LinkTarget(string path)
@@ -130,6 +150,7 @@ internal static class CliLocator
         }
     }
 
+#if !MACOS
     /// <summary>純函式版本（測試用）：依目錄順序找 CLI 並判斷安裝方式；fileLength 為 null＝不檢查 npm 版 Claude 原生檔的大小</summary>
     internal static CliInstallation? Resolve(
         AgentProvider provider,
@@ -197,9 +218,11 @@ internal static class CliLocator
         return null;
     }
 
-    /// <summary>npm 安裝的前綴（.cmd 殼所在的資料夾，node_modules 在它底下）；不是 npm 安裝回 null</summary>
+#endif
+
+    /// <summary>npm 安裝的前綴（Windows 是 .cmd 殼所在的資料夾，node_modules 在它底下）；不是 npm 安裝回 null</summary>
     public static string? GetNpmPrefix(CliInstallation installation)
-        => installation.Kind == CliInstallKind.Npm ? Path.GetDirectoryName(installation.DisplayPath) : null;
+        => installation.Kind == CliInstallKind.Npm ? installation.NpmPrefix ?? Path.GetDirectoryName(installation.DisplayPath) : null;
 
     /// <summary>npm 版 CLI 的套件根目錄（…\node_modules\@openai\codex、…\node_modules\@anthropic-ai\claude-code）</summary>
     public static string NpmPackageRoot(AgentProvider provider, string npmPrefix) => provider switch
@@ -209,9 +232,9 @@ internal static class CliLocator
         _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, "這種 CLI 沒有 npm 版"),
     };
 
-    internal static string CodexNpmPackageRoot(string npmPrefix) => Path.Combine(npmPrefix, "node_modules", "@openai", "codex");
+    internal static string CodexNpmPackageRoot(string npmPrefix) => Path.Combine(npmPrefix, NpmModulesFolder, "@openai", "codex");
 
-    internal static string ClaudeNpmPackageRoot(string npmPrefix) => Path.Combine(npmPrefix, "node_modules", "@anthropic-ai", "claude-code");
+    internal static string ClaudeNpmPackageRoot(string npmPrefix) => Path.Combine(npmPrefix, NpmModulesFolder, "@anthropic-ai", "claude-code");
 
     /// <summary>
     /// npm 版 Codex 的 vendor\&lt;target triple&gt; 候選（照 codex.js 的 findCodexExecutable）：先是這台電腦架構的平台套件
@@ -219,9 +242,15 @@ internal static class CliLocator
     /// </summary>
     internal static IReadOnlyList<string> CodexVendorRootCandidates(string packageRoot, Architecture? architecture = null)
     {
+#if MACOS
+        var targets = (architecture ?? RuntimeInformation.OSArchitecture) == Architecture.Arm64
+            ? new[] { ("aarch64-apple-darwin", "codex-darwin-arm64"), ("x86_64-apple-darwin", "codex-darwin-x64") }
+            : new[] { ("x86_64-apple-darwin", "codex-darwin-x64"), ("aarch64-apple-darwin", "codex-darwin-arm64") };
+#else
         var targets = (architecture ?? RuntimeInformation.OSArchitecture) == Architecture.Arm64
             ? new[] { ("aarch64-pc-windows-msvc", "codex-win32-arm64"), ("x86_64-pc-windows-msvc", "codex-win32-x64") }
             : new[] { ("x86_64-pc-windows-msvc", "codex-win32-x64"), ("aarch64-pc-windows-msvc", "codex-win32-arm64") };
+#endif
         var scope = Path.GetDirectoryName(packageRoot);
         var result = new List<string>();
         foreach (var (triple, platformPackage) in targets)
@@ -236,12 +265,13 @@ internal static class CliLocator
 
     /// <summary>實際有 bin\codex.exe 的 vendor\&lt;triple&gt; 目錄（codex.js 會執行的那一份）；都沒有回 null</summary>
     internal static string? FindCodexVendorRoot(string packageRoot, Func<string, bool> fileExists)
-        => CodexVendorRootCandidates(packageRoot).FirstOrDefault(root => fileExists(Path.Combine(root, "bin", "codex.exe")));
+        => CodexVendorRootCandidates(packageRoot).FirstOrDefault(root => fileExists(Path.Combine(root, "bin", CodexExecutableName)));
 
     /// <summary>npm 版 Codex 的原生執行檔：實際存在的 vendor codex.exe；都不存在（安裝不完整、正在替換）時用第一個候選</summary>
     internal static string CodexNativeExecutable(string packageRoot, Func<string, bool> fileExists)
-        => Path.Combine(FindCodexVendorRoot(packageRoot, fileExists) ?? CodexVendorRootCandidates(packageRoot)[0], "bin", "codex.exe");
+        => Path.Combine(FindCodexVendorRoot(packageRoot, fileExists) ?? CodexVendorRootCandidates(packageRoot)[0], "bin", CodexExecutableName);
 
+#if !MACOS
     /// <summary>找 npm（安裝或更新 npm 版 CLI 用）：回傳 npm.cmd 的完整路徑</summary>
     public static string? LocateNpm()
     {
@@ -258,6 +288,7 @@ internal static class CliLocator
         }
         return null;
     }
+#endif
 
     /// <summary>合併搜尋目錄並去重（不分大小寫、保留先後）；isNetworkDrive 判定為網路磁碟機的目錄也略過</summary>
     public static List<string> MergeSearchDirectories(IEnumerable<string?> pathValues, IEnumerable<string?> extraDirectories, Func<string, bool>? isNetworkDrive = null)
@@ -269,7 +300,7 @@ internal static class CliLocator
         {
             // 登錄檔裡的 PATH 可能還帶 %USERPROFILE% 這類變數；網路上的目錄一律略過：UNC 與對應成磁碟代號的網路磁碟機
             // （檢查檔案是否存在會對外發 SMB 連線、離線時還會卡到逾時，而找 CLI 是在 UI 執行緒上做的）
-            var d = Environment.ExpandEnvironmentVariables(dir ?? string.Empty).Trim().Trim('"').TrimEnd('\\');
+            var d = Environment.ExpandEnvironmentVariables(dir ?? string.Empty).Trim().Trim('"').TrimEnd(Path.DirectorySeparatorChar);
             if (string.IsNullOrEmpty(d) || d.StartsWith(@"\\", StringComparison.Ordinal) || d.StartsWith("//", StringComparison.Ordinal))
                 return;
             if (seen.Add(d) && isNetworkDrive?.Invoke(d) != true)
@@ -278,7 +309,7 @@ internal static class CliLocator
 
         foreach (var value in pathValues ?? Enumerable.Empty<string?>())
         {
-            foreach (var dir in (value ?? string.Empty).Split(';'))
+            foreach (var dir in (value ?? string.Empty).Split(Path.PathSeparator))
                 Add(dir);
         }
 
@@ -293,7 +324,7 @@ internal static class CliLocator
     {
         try
         {
-            var root = Path.GetPathRoot(directory);
+            var root = LocalPathRules.VolumeQuery(directory);
             return !string.IsNullOrEmpty(root) && new DriveInfo(root).DriveType == DriveType.Network;
         }
         catch (ArgumentException)

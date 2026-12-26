@@ -213,7 +213,7 @@ deviceSig = Sign(裝置私鑰,     "myriagent-device-hello-v1\n{deviceId}\n{nonc
 
 本機確認一律只認伺服器主控台（在 Hub 主機上執行 `MyriagentHub.exe admin status`，印出伺服器身分指紋）。**網頁不能當依據**：DNS 被劫持、中間人又拿到合法憑證時，瀏覽器打開的 hub.example.com 也是對方的，網頁上的指紋一定「相符」。指紋是 16 字（80 位元）：伺服器身分公鑰是公開的，8 字（40 位元）約 2^40 次嘗試就做得出同指紋的冒牌金鑰。
 
-`|serverTime − 本機時間| > 2 分鐘` 只在狀態列警告「請同步 Windows 時間」（`HandshakeRules.IsClockSkewed`），不中斷。
+`|serverTime − 本機時間| > 2 分鐘` 只在狀態列警告「請同步系統時間」（`HandshakeRules.IsClockSkewed`），不中斷。
 
 身分金鑰輪換：`MyriagentHub.exe admin rotate-hub-identity` 產生新金鑰與輪換聲明 `Sign(舊私鑰, "myriagent-hub-rotate-v1\n{oldSpki}\n{newSpki}")`；伺服器之後的每個 HelloResponse 都附最近一次的聲明。
 
@@ -1170,14 +1170,24 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 - **桌面**（`SyncEngine.ConversationReads.cs`、`Hub/AgentHub.ConversationReads.cs`）：`localOnly` 的不送，只同步標題的照送（只有對話 id）。看過之後等 1.5 秒才送（同一個對話的完成事件先上伺服器）；沒有連線時留著，重連後帶著經過的時間補送。
 - **什麼算看過**在網頁決定（web-protocol 的 `conversationRead`）。協作人不送也不收（未讀只算擁有者的）。
 
+### 14.24 Mac 版（`mac1`）
+
+桌面 app 另有 Mac 版（`src/Myriagent.Mac`，和 Windows 版同一份原始碼）。協定的方法、事件與封包兩個平台完全一樣，只有下面幾件事要知道對方是哪一種：
+
+- **宣告**：Mac 的桌面在 `Hello.features` 帶 `mac1`（`SyncEngine.Releases.cs`），伺服器一律登記（`HubApplication`），協商出來的就是「這台是 Mac」。只更新的連線（1.4）也留著它：太舊的 Mac 要拿得到 Mac 的套件。沒有協商出 `mac1` 的一律當成 Windows。
+- **路徑**：線上的路徑照那台自己的寫法（Windows `C:\repo\x`、Mac `/Users/me/x`），收的一方不改寫、不以自己的規則判斷；要拆檔名、上層資料夾、比「在不在底下」時依寫法選規則（`LocalPathRules`，網頁是 `Web/platform.js`）。**相對路徑**（檔案傳輸的子資料夾、檔案抽屜）線上一律用反斜線，各台自己換成本機的。
+- **更新的通知**：`latestApp` 與 `ServerNotice{kind:"appRelease"}` 只送給有那個平台套件的電腦（15 節）。
+- **遠端執行指令**（14.11）：`shell` 多收 `zsh`、`bash`、`sh`，Mac 預設 `zsh`；`myriagent-remote list` 標出哪幾台是 Mac。高風險指令的判斷另有 Mac 的樣式（`sudo`、`diskutil`、`launchctl bootout`…）。
+- **Mac 上沒有的**：鎖定畫面的遠端桌面操作（14.16 的 `secure`）、網路芳鄰（檔案傳輸只列本機與掛上的磁碟）。
+
 ## 15. app 下載端點（app 自我更新 U2）
 
 桌面以存取權杖取得最新版與套件（U3 的 `HubReleaseSource`）。路由是 `AppReleaseRoutes`（`Update/AppReleaseMessages.cs`）的常數，回應以 `SyncJson` 序列化（1.2），形狀只加選用欄位（1.4 的不變式）。
 
 | 端點 | 回應 |
 |---|---|
-| `GET /api/v1/device/app/releases/latest` | 200 `LatestAppRelease`；沒有可用的版本 204 |
-| `GET /api/v1/device/app/releases/{release}/package` | 200 zip（`Accept-Ranges: bytes`、`ETag: "<zipSha256>"`）；`Range` 續傳 206、超出範圍 416；撤回或已清除 410；不存在或名稱格式不對 404；伺服器排空中 503＋`Retry-After`；zip 暫時開不了（伺服器上的防毒或備份正開著）也是 503＋`Retry-After` |
+| `GET /api/v1/device/app/releases/latest` | 200 `LatestAppRelease`；沒有可用的版本 204。`?platform=osx-arm64`＝有附 Mac 套件的可用版本中最新的 |
+| `GET /api/v1/device/app/releases/{release}/package`（同樣收 `?platform=osx-arm64`） | 200 zip（`Accept-Ranges: bytes`、`ETag: "<zipSha256>"`）；`Range` 續傳 206、超出範圍 416；撤回或已清除 410；不存在或名稱格式不對 404；伺服器排空中 503＋`Retry-After`；zip 暫時開不了（伺服器上的防毒或備份正開著）也是 503＋`Retry-After` |
 
 ```jsonc
 // GET /api/v1/device/app/releases/latest → 200
@@ -1190,6 +1200,7 @@ Claude 帳戶已對應或宣告了邏輯帳戶、這台**沒有發布過**這個
 - **權杖**：只收 `Authorization: Bearer cha_…`（Prove 與 `RefreshAccessToken` 發的存取權杖），伺服器以既有的 `HubPolicies.DeviceAccess` 政策把關（WP4.1 D56；跟 WP4.7 的 blob 與媒體端點同一個政策）：裝置權杖 `chd_` 回 403，擁有者 cookie 與匿名回 401。一般連線與只更新的連線（1.4）拿到的是同一種權杖，都能用。
 - **錯誤的本文**：`{"error": 代碼}`，代碼是 `not_found`（404）、`gone`（410）、`draining`（503，排空中）、`unavailable`（503，zip 暫時開不了，`Retry-After` 30）。401、403 沒有本文。裝置依狀態碼處理：503 一律照 `Retry-After` 稍後再試。
 - **manifest 一律是原文位元組**：`manifest` 是打包時那份 manifest 原文的**標準** base64（不是 base64url），從打包、簽章、收件到這裡都不重新序列化。裝置以 `Convert.FromBase64String` 還原，簽章對象就是這串位元組；`sig` 以 `ReleaseManifestRules.SerializeSignature(new ReleaseSignature(kid, sig))` 組回 `.manifest.sig` 的內容（不超過 1024 字元，`TryParseSignature` 讀得回）。
+- **兩個平台**：同一個版本號，各平台一個套件。沒帶 `platform` 是 Windows（回應逐位元組不變）；Mac 的套件附在已經收進來的同一個版本上，檔名多一段平台（`myriagent-<release>-osx-arm64.zip`）、manifest 多一個 `platform` 欄位、`entry` 是 `Contents/MacOS/Myriagent`。不認得的平台回 404。裝置驗 manifest 時平台不是自己的就不裝。撤回與保存規則以版本為單位，兩個平台一起。
 - **提供哪些版本**：只有可用的（`available`）。latest 與 Hello 的 `latestApp` 是可用版本中最新的一個；撤回（`withdrawn`）或保存規則清掉檔案（`pruned`）的版本，套件回 410；它正好是 latest 時，latest 與 `latestApp` 立刻改回前一個可用版本（沒有就 204、省略 `latestApp`）。
 - **裝置一律自己驗**（U3）：以 app 內建的發佈金鑰（`ReleaseKeys.Production`）驗 `sig`，版本也必須比目前的新。伺服器不送任何金鑰，也加不了信任的發佈金鑰。
 - **續傳**：`Range: bytes=<已下載長度>-` 加 `If-Range: "<zipSha256>"`；`If-Range` 不符時回整個檔（200）。下載途中版本被撤回或清除，進行中的傳輸照樣傳完，之後的續傳與新下載回 410。

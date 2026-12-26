@@ -209,11 +209,15 @@ internal static partial class CliUpdateRules
 
     /// <summary>npm 版 CLI 的 scope 資料夾（npm 前綴\node_modules\@openai 或 @anthropic-ai）：套件、退役殘留、提升到前綴的平台套件都在這底下</summary>
     public static string NpmScopeDirectory(AgentProvider provider, string npmPrefix)
-        => Path.Combine(npmPrefix, "node_modules", provider == AgentProvider.Claude ? "@anthropic-ai" : "@openai");
+        => Path.Combine(npmPrefix, CliLocator.NpmModulesFolder, provider == AgentProvider.Claude ? "@anthropic-ai" : "@openai");
 
     /// <summary>app 自己跑 npm 的參數：cmd /d /c call "npm.cmd" install -g 套件@latest（call 讓 npm.cmd 的路徑含空白時引號照常有效；跑使用者實際會用的 npm）</summary>
     public static IReadOnlyList<string> NpmInstallArguments(string npmCmd, string package)
+#if MACOS
+        => new[] { "install", "-g", $"{package}@latest" };
+#else
         => new[] { "/d", "/c", "call", npmCmd, "install", "-g", $"{package}@latest" };
+#endif
 
     /// <summary>第一個符合的行（去頭尾空白）；沒有回 null</summary>
     private static string? FirstMatchingLine(string text, Regex pattern)

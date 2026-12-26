@@ -22,7 +22,7 @@ public sealed class MyriagentRemoteCliTests
     [InlineData(new[] { "exec" }, "不認得的操作")]
     [InlineData(new[] { "run" }, "少了要執行的電腦")]
     [InlineData(new[] { "run", "laptop" }, "少了要執行的指令")]
-    [InlineData(new[] { "run", "laptop", "--shell", "bash", "ls" }, "--shell")]
+    [InlineData(new[] { "run", "laptop", "--shell", "fish", "ls" }, "--shell")]
     [InlineData(new[] { "run", "laptop", "--timeout", "0", "dir" }, "--timeout")]
     [InlineData(new[] { "run", "laptop", "--stdin", "--", "dir" }, "擇一")]
     [InlineData(new[] { "run", "--bogus", "laptop", "dir" }, "不認得的選項")]

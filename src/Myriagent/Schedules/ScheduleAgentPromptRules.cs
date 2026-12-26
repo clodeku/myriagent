@@ -30,7 +30,7 @@ internal static class ScheduleAgentPromptRules
     public static string Build(string task, ScheduleBrief b)
     {
         var sb = new StringBuilder();
-        sb.Append("這是 Clode Myriagent 排程頁交給你的工作，對象是這台電腦（").Append(b.Machine).Append("）的 Windows 排程。\n\n");
+        sb.Append("這是 Clode Myriagent 排程頁交給你的工作，對象是這台電腦（").Append(b.Machine).Append(OperatingSystem.IsMacOS() ? "）的 launchd 排程（~/Library/LaunchAgents）。\n\n" : "）的 Windows 排程。\n\n");
         AppendTask(sb, task, b);
         sb.Append("\n## 排程\n\n");
         AppendFacts(sb, b);
@@ -38,11 +38,19 @@ internal static class ScheduleAgentPromptRules
         AppendChanges(sb, b);
         if (!string.IsNullOrWhiteSpace(b.Task.Xml))
         {
-            sb.Append("\n## 完整定義（工作排程器的 XML）\n\n```xml\n").Append(b.Task.Xml!.Trim()).Append("\n```\n");
+            sb.Append(OperatingSystem.IsMacOS() ? "\n## 完整定義（plist）" : "\n## 完整定義（工作排程器的 XML）").Append("\n\n```xml\n").Append(b.Task.Xml!.Trim()).Append("\n```\n");
         }
         sb.Append("\n## 規則\n\n");
-        sb.Append("- 改排程一律用 `schtasks` 或 PowerShell 的 ScheduledTasks 模組（Register-／Set-／Unregister-／Enable-／Disable-ScheduledTask）。\n");
-        sb.Append("- 刪除排程、改執行身分或提高權限之前，先問我。要系統管理員權限的操作會跳 UAC，請先告訴我原因。\n");
+        if (OperatingSystem.IsMacOS())
+        {
+            sb.Append("- 改排程＝改 ~/Library/LaunchAgents 的 plist，再以 `launchctl bootout gui/$(id -u)/<label>`、`launchctl bootstrap gui/$(id -u) <plist>` 重新載入。\n");
+            sb.Append("- 刪除排程、改成系統層級的 LaunchDaemon 或需要 sudo 的操作之前，先問我。\n");
+        }
+        else
+        {
+            sb.Append("- 改排程一律用 `schtasks` 或 PowerShell 的 ScheduledTasks 模組（Register-／Set-／Unregister-／Enable-／Disable-ScheduledTask）。\n");
+            sb.Append("- 刪除排程、改執行身分或提高權限之前，先問我。要系統管理員權限的操作會跳 UAC，請先告訴我原因。\n");
+        }
         sb.Append("- 改完不必再列出排程清單：Myriagent 會在這一輪結束後自動重新掃描，排程頁會記下這個對話做的變更。\n");
         return sb.ToString();
     }

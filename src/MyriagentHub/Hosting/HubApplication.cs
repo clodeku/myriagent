@@ -130,6 +130,8 @@ internal static class HubApplication
         builder.Services.AddDeviceHubFeature(Myriagent.Sync.DeviceFeatureRules.Desk1);
         // 遠端桌面輸入的端對端加密（14.16）：伺服器只轉密文；deskOpen 的 viewerKey 只送給協商出它的電腦（CommandRouter 替舊版拿掉）
         builder.Services.AddDeviceHubFeature(Myriagent.Sync.DeviceFeatureRules.DeskE2e1);
+        // 這台是 Mac：給它 Mac 的 app 版本（DeviceHub 的 latestApp、appRelease）
+        builder.Services.AddDeviceHubFeature(Myriagent.Sync.DeviceFeatureRules.Mac1);
         // 已讀（read1，sync-protocol 14.23）：在一台看過的對話，其他電腦與瀏覽器不再閃
         builder.Services.AddHubConversationReads();
         // 第 5 階段（sync-protocol 第 16 節）：log1、hand1 排在 tok1 之後，各自依開關登記（預設都關）

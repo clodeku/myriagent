@@ -158,8 +158,14 @@ internal static class DeviceFeatureRules
     /// </summary>
     public const string Read1 = "read1";
 
+    /// <summary>
+    /// 這台是 Mac：不是一項功能，是告訴別人這台的平台——伺服器給它 Mac 的 app 版本、別台的代理對它執行指令時
+    /// 預設用 zsh。沒有宣告的一律是 Windows（舊版的桌面也是）
+    /// </summary>
+    public const string Mac1 = "mac1";
+
     /// <summary>這版認得的功能（不認得的名稱照收、不啟用：交集裡不會有它）</summary>
-    public static IReadOnlyList<string> Known { get; } = [Conv1, Live1, Live2, Cmd1, Media1, Update1, Peer1, Prov1, Stat1, Tok1, Tok2, Log1, Hand1, Exec1, Sched1, Collab1, Xfer1, Xfer2, Desk1, Draft1, Quick1, Att1, Timed1, DeskE2e1, Ctl1, Lay1, Read1];
+    public static IReadOnlyList<string> Known { get; } = [Conv1, Live1, Live2, Cmd1, Media1, Update1, Peer1, Prov1, Stat1, Tok1, Tok2, Log1, Hand1, Exec1, Sched1, Collab1, Xfer1, Xfer2, Desk1, Draft1, Quick1, Att1, Timed1, DeskE2e1, Ctl1, Lay1, Read1, Mac1];
 
     public const int MaxFeatures = 32;
 

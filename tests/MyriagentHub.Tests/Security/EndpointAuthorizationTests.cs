@@ -19,6 +19,7 @@ public sealed class EndpointAuthorizationTests
         "GET /healthz",
         "GET /myriagent",
         "GET /myriagent/latest.json",
+        "GET /myriagent/latest-mac.json",
         "GET /myriagent/download/{file}",
         "POST /api/v1/auth/login",
         "POST /api/v1/pair/start",

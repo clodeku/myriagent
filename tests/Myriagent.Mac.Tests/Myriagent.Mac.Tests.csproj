@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    只有在 Mac 上才測得到的部分：src/Myriagent.Mac 的 Platform/（程序、單一實例、換版、守門員、遠端執行…），對真的 macOS 跑。
+    兩個平台共用的規則在 tests/Myriagent.Tests（含路徑等 Mac 的情況，Platform/MacRulesTests）。
+    這個專案在 Myriagent.slnx 裡：Windows 上只編譯、dotnet test 不會執行它（IsTestProject=false）；執行用 tools/mac/Test-Mac.ps1（經 ssh，約 40 秒）。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <IsTestProject>false</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Myriagent.Mac.Tests</RootNamespace>
+    <AssemblyName>Myriagent.Mac.Tests</AssemblyName>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+    <NoWarn>$(NoWarn);CA1416;xUnit1051</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.*" />
+    <ProjectReference Include="..\..\src\Myriagent.Mac\Myriagent.Mac.csproj" />
+  </ItemGroup>
+
+</Project>

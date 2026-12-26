@@ -162,10 +162,10 @@ internal static class RemoteNotifyRules
     public static string? StartupReminder(string? level, bool allowFullAccess) => level switch
     {
         SyncSettings.LevelView =>
-            "其他電腦與網頁可以看這台電腦的對話，但不能做任何操作，連停止代理也不行（遠端操作：只能查看）。要關閉，請到設定的「多電腦同步」，或從系統匣暫停遠端操作",
+            $"其他電腦與網頁可以看這台電腦的對話，但不能做任何操作，連停止代理也不行（遠端操作：只能查看）。要關閉，請到設定的「多電腦同步」，或從{OsText.Tray}暫停遠端操作",
         SyncSettings.LevelControl =>
             "其他電腦與網頁可以操作這台電腦的對話：送訊息、核准、回答與開新對話（遠端操作：可以操作" + (allowFullAccess ? "，允許完全自動" : "")
-            + "）。要關閉，請到設定的「多電腦同步」，或從系統匣暫停遠端操作",
+            + $"）。要關閉，請到設定的「多電腦同步」，或從{OsText.Tray}暫停遠端操作",
         _ => null,
     };
 

@@ -76,10 +76,10 @@ internal static class DeviceHubRules
 
     /// <summary>
     /// 這條連線啟用的功能（Hello 時記下、Prove 時交給 <see cref="DeviceConnection"/>）：一般連線是協商結果（<see cref="DeviceFeatureRules.Negotiate"/>）；
-    /// 只更新的連線只留 update1，第 4 階段的功能一律不啟用——伺服器送第 14 節的訊息之前問的 <see cref="DeviceConnection.Allows"/> 都是 false（sync-protocol 1.4）
+    /// 只更新的連線只留 update1（與說明平台的 mac1：要給它那個平台的新版），第 4 階段的功能一律不啟用——伺服器送第 14 節的訊息之前問的 <see cref="DeviceConnection.Allows"/> 都是 false（sync-protocol 1.4）
     /// </summary>
     public static IReadOnlyList<string> ConnectionFeatures(HelloGate gate, IReadOnlyList<string> negotiated) =>
-        gate == HelloGate.UpdateOnly ? negotiated.Where(name => name == DeviceFeatureRules.Update1).ToList() : negotiated;
+        gate == HelloGate.UpdateOnly ? negotiated.Where(name => name is DeviceFeatureRules.Update1 or DeviceFeatureRules.Mac1).ToList() : negotiated;
 
     /// <summary>
     /// HelloResponse 給這條連線的上限：<see cref="SyncLimits.MaxLiveDeltaHz"/> 只在協商出 live2 時帶（<paramref name="features"/> 是

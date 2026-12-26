@@ -449,11 +449,11 @@ internal sealed partial class AgentHub
 /// <summary>定時訊息在中樞的說明文字</summary>
 internal static class TimedHubRules
 {
-    public const string ToolFileName = "myriagent-schedule.exe";
+    public static readonly string ToolFileName = OsText.Exe("myriagent-schedule");
 
     public const string InstructionsHint =
         "\n\n要在之後的某個時間或定期讓代理接著做事（例如每天 09:00 整理報表、明天 14:00 檢查部署有沒有成功），用 myriagent-schedule（已在 PATH）建立 Myriagent 的定時訊息：" +
         "`myriagent-schedule add --daily 09:00 -- 要做的事`（也可以 --weekdays HH:mm、--every 30m、--at \"2026-10-27 14:00\"、--cron \"0 9 * * 1-5\"；加 --new 每次開新對話，" +
         "前文才不會越堆越長）、`myriagent-schedule list`、`myriagent-schedule remove <id>`。時間到了 Myriagent 會把文字送進這個對話，app 沒開時錯過的重複訊息只補一次。" +
-        "不要為這種事另裝 Windows 排程，除非使用者要的是 app 沒開也要跑的工作。";
+        "不要為這種事另裝系統排程（Windows 的工作排程器、Mac 的 launchd、cron），除非使用者要的是 app 沒開也要跑的工作。";
 }

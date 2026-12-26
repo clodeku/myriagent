@@ -1,3 +1,4 @@
+using Myriagent.Agents;
 using System.Text;
 using Myriagent.Remote;
 using Myriagent.Sync;
@@ -67,10 +68,7 @@ internal static class RemoteListRules
             return null;
         if (roots.Any(root => RemoteFolderRules.TryNormalize(root, out var r) && string.Equals(r, normalized, StringComparison.OrdinalIgnoreCase)))
             return null;
-        var cut = normalized.LastIndexOf('\\');
-        if (cut < 2 || normalized.Length <= 3)
-            return null;
-        return cut == 2 ? normalized[..3] : normalized[..cut];
+        return LocalPathRules.ParentOf(normalized);
     }
 
     /// <summary>

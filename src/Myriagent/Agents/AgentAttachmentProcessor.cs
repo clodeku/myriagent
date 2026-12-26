@@ -1,6 +1,8 @@
+#if !MACOS
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+#endif
 using Myriagent.Media;
 
 namespace Myriagent.Agents;
@@ -9,9 +11,11 @@ namespace Myriagent.Agents;
 /// 把使用者選的檔案（或貼上的圖片）複製進對話的附件資料夾，並準備給模型看的圖：
 /// 圖片太大、格式不收、內容與副檔名不符或不完整就另存 JPEG 縮圖（含 EXIF 轉正）、影片以 ffmpeg 均勻擷取畫面；文件只複製。
 /// </summary>
-internal static class AgentAttachmentProcessor
+internal static partial class AgentAttachmentProcessor
 {
+#if !MACOS
     private const long JpegQuality = 85L;
+#endif
 
     /// <summary>擷取單張影片畫面的逾時（壞檔可能讓 ffmpeg 卡住）</summary>
     private static readonly TimeSpan FrameTimeout = TimeSpan.FromSeconds(30);
@@ -169,6 +173,7 @@ internal static class AgentAttachmentProcessor
         }
     }
 
+#if !MACOS
     private static void PrepareImage(AgentAttachment attachment, string modelImageDirectory)
     {
         string? contentType = null;
@@ -212,6 +217,7 @@ internal static class AgentAttachmentProcessor
                 : new List<string>();
         }
     }
+#endif
 
     /// <summary>讀檔頭與檔尾判斷內容的格式（見 <see cref="AgentAttachmentRules.DetectImageMediaType"/>），讀完移回開頭</summary>
     private static string? DetectContentType(FileStream stream)
@@ -270,6 +276,7 @@ internal static class AgentAttachmentProcessor
         }
     }
 
+#if !MACOS
     private static int GetExifOrientation(Image image)
     {
         const int OrientationId = 0x0112;
@@ -312,4 +319,5 @@ internal static class AgentAttachmentProcessor
         parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, JpegQuality);
         image.Save(path, codec, parameters);
     }
+#endif
 }

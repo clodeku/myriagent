@@ -145,7 +145,8 @@ export function framedVideo(o) {
       const swallow = (e) => { if (performance.now() - created < OPEN_GUARD_MS) { e.preventDefault(); e.stopPropagation(); } };
       for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) doc.addEventListener(type, swallow, true);
     }
-    v.src = o.src;
+    // WebKit（Mac 版、iPhone）只讀了長度與大小時不畫第一格，沒播之前是一片黑：帶上播放位置它才會解出那一格
+    v.src = 'webkitPresentationMode' in v && !o.autoplay && !/#/.test(o.src) ? o.src + '#t=0.001' : o.src;
     doc.body.append(v);
     video = v;
     if (o.bindDoc) o.bindDoc(doc, v);

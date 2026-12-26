@@ -157,7 +157,7 @@ public sealed class AppReleaseIngestRulesTests
         ingest.Should().BeEquivalentTo(new[]
         {
             "ingested", "already_ingested", "invalid_request", "missing_file", "too_large", "disk_full",
-            "release_mismatch", "release_exists", "not_newer", "io_error", "internal_error",
+            "release_mismatch", "release_exists", "release_missing", "not_newer", "io_error", "internal_error",
         });
         steps.Should().HaveCount(6, "驗證失敗沿用 ReleasePackageSteps 的 6 個代碼");
         ingest.Concat(steps).Should().OnlyHaveUniqueItems()

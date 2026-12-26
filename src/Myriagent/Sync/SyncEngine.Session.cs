@@ -220,7 +220,7 @@ internal sealed partial class SyncEngine
         var nowMs = NowMs();
         clockSkewMs = HandshakeRules.IsClockSkewed(hello.ServerTime, nowMs) ? hello.ServerTime - nowMs : null;
         if (clockSkewMs is { } skew)
-            Log.Warn($"伺服器時間與本機差 {skew} ms：請同步 Windows 時間（排序不看時鐘，同步照常）");
+            Log.Warn($"伺服器時間與本機差 {skew} ms：請同步系統時間（排序不看時鐘，同步照常）");
         limits = Sanitize(hello.Limits);
         store.SetKv(SyncStoreSchema.LastHelloAt, nowMs.ToString(CultureInfo.InvariantCulture));
         if (store.SeenServer != hello.Server)

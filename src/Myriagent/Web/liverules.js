@@ -1102,7 +1102,7 @@ export function layoutDeviceFields(device) {
   return { historyScope: 'all', historyDevice: d };
 }
 
-/** 路徑的比較鍵：斜線統一成反斜線、去掉結尾的分隔符號、不分大小寫（Windows 的路徑） */
+/** 路徑的比較鍵：斜線統一成反斜線、去掉結尾的分隔符號、不分大小寫（Windows 與 Mac 的磁碟預設都不分） */
 const pathKey = (p) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
 
 /** 路徑的最後一段（資料夾名稱；只有磁碟根目錄時是「D:」） */

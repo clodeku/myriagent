@@ -305,7 +305,7 @@ internal sealed partial class AgentHub
         if (!AgentAttachmentRules.IsSafeToOpen(path))
         {
             host.RevealInExplorer(path);
-            Toast("這類檔案不直接開啟，已在檔案總管中選取，請自行確認後再開");
+            Toast($"這類檔案不直接開啟，已在{OsText.FileManager}中選取，請自行確認後再開");
             return;
         }
         host.OpenWithShell(path);
@@ -395,7 +395,7 @@ internal sealed partial class AgentHub
                 return;
         }
         if (host.CopyFile(path))
-            Toast($"已複製 {Path.GetFileName(path)}，可以貼到檔案總管或其他程式", view: view);
+            Toast($"已複製 {Path.GetFileName(path)}，可以貼到{OsText.FileManager}或其他程式", view: view);
         else
             Toast("剪貼簿正被其他程式使用，請再試一次", isError: true, view: view);
     }

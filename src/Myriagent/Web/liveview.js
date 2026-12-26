@@ -18,6 +18,7 @@ import { isHandheld } from './voicemsgrules.js';
 import { shareMedia, shareAvailable } from './share.js';
 import { downloadPath } from './devicefiles.js';
 import { focusQuickChat } from './quickchat.js';
+import { FILE_MANAGER } from './platform.js';
 
 /** app.js 不認得的宿主訊息；commandResult 以外的只有瀏覽器版有，遠端操作紀錄與回收區只有桌面有（設定頁的對話框，synclog.js） */
 export function handle(m) {
@@ -375,7 +376,7 @@ function onFileRef(m) {
       e.dialog.close();
     });
     e.body.append(h('div', { class: 'file-ref-result' },
-      h('p', { class: 'confirm-detail', dataset: { field: 'fileRefInfo' }, text: (v.sizeText ? v.sizeText + '・' : '') + '會下載到這台的「下載」資料夾，並在檔案總管顯示（15 分鐘內有效）。' }),
+      h('p', { class: 'confirm-detail', dataset: { field: 'fileRefInfo' }, text: (v.sizeText ? v.sizeText + '・' : '') + '會下載到這台的「下載」資料夾，並在' + FILE_MANAGER + '顯示（15 分鐘內有效）。' }),
       h('div', { class: 'file-ref-acts' }, save)));
     return;
   }

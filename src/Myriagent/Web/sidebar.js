@@ -24,6 +24,7 @@ import { startDeviceLogin, loginTracked } from './remoteaccounts.js';
 import { sidebarWindows, isFableWindow } from './accountrules.js';
 import { openImportDialog } from './importconv.js';
 import { isFlashing } from './attnflash.js';
+import { keyLabel } from './platform.js';
 
 const isRemoteOnly = (a) => !!a && a.remoteOnly === true;
 
@@ -89,7 +90,7 @@ export function initSidebar(root, api) {
   const histSec = h('section', { class: 'sb-sec sb-sec-hist' },
     h('div', { class: 'sb-head' }, h('span', { class: 'sb-title', text: '對話' }),
       isHub ? null : iconButton('download', '匯入本機 CLI 歷史對話', () => openImportDialog(ws), 'sm'),
-      iconButton('plus', '新對話（Ctrl+N）', newFromSidebar, 'sm owner-only')),
+      iconButton('plus', keyLabel('新對話（Ctrl+N）'), newFromSidebar, 'sm owner-only')),
     h('div', { class: 'sb-scroll' }, list, empty, searching),
     h('div', { class: 'sb-tools' }, h('div', { class: 'sb-search' }, icon('search', 'sb-search-ic'), search, hitCount, allBtn), filters));
   root.append(accSec, histSec);

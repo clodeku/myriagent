@@ -28,7 +28,7 @@ public sealed class RemoteExecRunRulesTests
 
         RemoteExecRunRules.Parse(new JObject { ["shell"] = "powershell", ["command"] = "Get-Date" })
             .Should().Be(new RemoteExecRequest("powershell", "Get-Date", null, RemoteExecRules.DefaultTimeoutSeconds, null));
-        RemoteExecRunRules.Parse(new JObject { ["shell"] = "bash", ["command"] = "ls" }).Should().BeNull();
+        RemoteExecRunRules.Parse(new JObject { ["shell"] = "fish", ["command"] = "ls" }).Should().BeNull();
         RemoteExecRunRules.Parse(new JObject { ["shell"] = "cmd", ["command"] = "  " }).Should().BeNull();
     }
 
@@ -131,7 +131,7 @@ public sealed class RemoteExecRunRulesTests
         RemoteExecPipeRules.ParseRequest("{\"v\":1,\"op\":\"list\",\"conversation\":\"c\"}").Problem.Should().Contain("權杖");
         RemoteExecPipeRules.ParseRequest("{\"v\":1,\"op\":\"run\",\"conversation\":\"c\",\"token\":\"t\",\"command\":\"dir\"}").Problem.Should().Contain("電腦");
         RemoteExecPipeRules.ParseRequest("{\"v\":1,\"op\":\"run\",\"conversation\":\"c\",\"token\":\"t\",\"device\":\"pc\"}").Problem.Should().Contain("指令");
-        RemoteExecPipeRules.ParseRequest("{\"v\":1,\"op\":\"run\",\"conversation\":\"c\",\"token\":\"t\",\"device\":\"pc\",\"command\":\"x\",\"shell\":\"bash\"}")
+        RemoteExecPipeRules.ParseRequest("{\"v\":1,\"op\":\"run\",\"conversation\":\"c\",\"token\":\"t\",\"device\":\"pc\",\"command\":\"x\",\"shell\":\"fish\"}")
             .Problem.Should().Contain("--shell");
         RemoteExecPipeRules.ParseRequest("{\"v\":1,\"op\":\"run\",\"conversation\":\"c\",\"token\":\"t\",\"device\":\"pc\",\"command\":\"x\",\"timeoutSec\":0}")
             .Problem.Should().Contain("--timeout");

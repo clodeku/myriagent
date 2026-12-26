@@ -220,7 +220,7 @@ test('enterSends：手機、平板預設 Enter 換行（開了這台的 Enter �
   assert.equal(E({ enterToSend: false }), false);
   assert.equal(E({ enterToSend: false, ctrlKey: true }), true);
   assert.equal(E({ enterToSend: false, ctrlKey: true, shiftKey: true }), false);
-  assert.equal(E({ enterToSend: false, metaKey: true }), false, '桌面照舊只認 Ctrl');
+  assert.equal(E({ enterToSend: false, metaKey: true }), true, 'Mac 的 ⌘+Enter');
   // 手機、平板：預設（這台沒開）不管漫遊的設定，Enter 換行
   assert.equal(E({ handheld: true, enterToSend: true }), false);
   assert.equal(E({ handheld: true, enterToSend: false }), false);

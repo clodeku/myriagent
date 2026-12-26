@@ -47,11 +47,25 @@ internal static class ScheduleOriginRules
 
     private static readonly Regex Com = new(@"Schedule\.Service|RegisterTaskDefinition", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    /// <summary>Mac：launchctl 的動作，與 ~/Library/LaunchAgents 底下的 plist（代理寫檔、cp、launchctl 的參數都會出現；檔名慣例就是 Label）</summary>
+    private static readonly Regex Launchctl = new(@"(?<![\w-])launchctl\s+(?<v>bootstrap|load|bootout|unload|remove|kickstart|start|stop|kill|enable|disable)\b(?<rest>[^\n;|&]*)", RegexOptions.Compiled);
+
+    private static readonly Regex LaunchAgentFile = new(@"LaunchAgents/(?<n>[\w.-]+?)\.plist", RegexOptions.Compiled);
+
+    /// <summary>這個陳述有寫入或刪除（只是 cat、ls、plutil -p 看內容的不算）</summary>
+    private static readonly Regex WritesFile = new(@">|(?<![\w-])(?:tee|cp|mv|install|ln|PlistBuddy|sed\s+-i|plutil\s+-(?:replace|insert|remove|convert)|defaults\s+write)(?![\w-])", RegexOptions.Compiled);
+
+    private static readonly Regex RemovesFile = new(@"(?<![\w-])(?:rm|trash|unlink)\s", RegexOptions.Compiled);
+
+    private static readonly Regex LaunchService = new(@"(?:gui|user)/(?:\$\([^)\n]*\)|[^\s/]+)/(?<n>[\w.-]+)", RegexOptions.Compiled);
+
     /// <summary>快速篩選：文字裡有沒有可能碰到排程的字（逐字稿掃描先以這個略過大部分的內容）</summary>
     public static bool MayTouch(string text)
         => text.Contains("schtasks", StringComparison.OrdinalIgnoreCase)
            || text.Contains("ScheduledTask", StringComparison.OrdinalIgnoreCase)
-           || text.Contains("Schedule.Service", StringComparison.OrdinalIgnoreCase);
+           || text.Contains("Schedule.Service", StringComparison.OrdinalIgnoreCase)
+           || text.Contains("launchctl", StringComparison.Ordinal)
+           || text.Contains("LaunchAgents/", StringComparison.Ordinal);
 
     /// <summary>會改變排程的動作（不含執行、停止）</summary>
     public static bool Mutates(ScheduleVerb verb) => verb is ScheduleVerb.Create or ScheduleVerb.Change or ScheduleVerb.Delete
@@ -64,6 +78,7 @@ internal static class ScheduleOriginRules
             return hits;
         // 接續到下一行的指令（PowerShell 的反引號、cmd 的 ^、bash 的反斜線）先接成一行
         text = LineContinuation.Replace(text, " ");
+        ParseLaunchd(text, hits);
         // ${Name} 寫成 $Name（大括號會被切成記號）
         text = BracedVariable.Replace(text, "$$${n}");
         var vars = Variables(text);
@@ -84,6 +99,36 @@ internal static class ScheduleOriginRules
         // 名稱是變數的：代入同一段文字裡指定的值（腳本裡常見 $TaskName = 'X'）；不可能是工作名稱的字丟掉
         return hits.Select(h => h.Name != null && Resolve(h.Name, vars) is var resolved ? h with { Name = ValidName(resolved) ? resolved : null } : h)
             .Distinct().ToList();
+    }
+
+    private static void ParseLaunchd(string text, List<ScheduleCommandHit> hits)
+    {
+        foreach (Match m in Launchctl.Matches(text))
+        {
+            var rest = m.Groups["rest"].Value;
+            var name = LaunchService.Match(rest) is { Success: true } service ? service.Groups["n"].Value
+                : LaunchAgentFile.Match(rest) is { Success: true } file ? file.Groups["n"].Value
+                : m.Groups["v"].Value is "remove" or "start" or "stop" ? Tokens(rest).FirstOrDefault(t => !t.StartsWith('-')) : null;
+            hits.Add(new ScheduleCommandHit(m.Groups["v"].Value switch
+            {
+                "bootstrap" or "load" => ScheduleVerb.Create,
+                "bootout" or "unload" or "remove" => ScheduleVerb.Delete,
+                "kickstart" or "start" => ScheduleVerb.Run,
+                "stop" or "kill" => ScheduleVerb.End,
+                "enable" => ScheduleVerb.Enable,
+                _ => ScheduleVerb.Disable,
+            }, name));
+        }
+        foreach (var statement in Statements(text))
+        {
+            foreach (Match m in LaunchAgentFile.Matches(statement))
+            {
+                var before = statement[..m.Index];
+                ScheduleVerb? verb = RemovesFile.IsMatch(before) ? ScheduleVerb.Delete : WritesFile.IsMatch(before) ? ScheduleVerb.Create : null;
+                if (verb is { } v && !hits.Any(h => h.Name == m.Groups["n"].Value))
+                    hits.Add(new ScheduleCommandHit(v, m.Groups["n"].Value));
+            }
+        }
     }
 
     private static Dictionary<string, string> Variables(string text)

@@ -1,3 +1,4 @@
+using Myriagent.Agents;
 using System.Text.RegularExpressions;
 using Myriagent.Remote;
 using Myriagent.Sync;
@@ -148,7 +149,8 @@ internal static class RemoteFolderFinalPathRules
 
     /// <summary>真實路徑換了磁碟代號（subst、指到另一個磁碟區的 junction）：呼叫端要另查那個磁碟的種類</summary>
     public static bool ChangesDrive(string requested, RemoteFinalPath final)
-        => final.Kind == RemoteFinalPathKind.Moved && char.ToUpperInvariant(final.Path![0]) != char.ToUpperInvariant(requested[0]);
+        // Mac 沒有磁碟代號：經過連結就可能到別的磁碟區，一律重問
+        => final.Kind == RemoteFinalPathKind.Moved && (requested[0] == '/' || char.ToUpperInvariant(final.Path![0]) != char.ToUpperInvariant(requested[0]));
 
     /// <summary>
     /// 禁止清單之前的判斷：不是本機磁碟代號的路徑 → Policy（指到網路或沒有代號的磁碟區）、正規化不了 → Invalid（同直接選那個名稱）、
@@ -215,7 +217,7 @@ internal static class RemoteFolderFinalPathRules
     }
 
     private static string? Join(string? folder, string relative)
-        => string.IsNullOrEmpty(folder) ? null : folder.TrimEnd('\\', '/') + @"\" + relative;
+        => string.IsNullOrEmpty(folder) ? null : LocalPathRules.Join(folder.TrimEnd('\\', '/'), relative);
 
     private static bool IsSeparator(char c) => c is '\\' or '/';
 }

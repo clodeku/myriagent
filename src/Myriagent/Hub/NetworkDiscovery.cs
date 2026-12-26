@@ -65,7 +65,7 @@ internal static class NetworkDiscovery
 
         foreach (var (ip, name) in lookups)
             names.Add(name.IsCompletedSuccessfully ? name.Result : ip.ToString());
-        names.RemoveWhere(n => string.Equals(n, Environment.MachineName, StringComparison.OrdinalIgnoreCase));
+        names.RemoveWhere(n => string.Equals(n, HostName.Value, StringComparison.OrdinalIgnoreCase));
         LastSummary = NetBiosRules.SweepSummary(local, targets.Count, names.Count);
         return names.ToList();
 

@@ -358,6 +358,10 @@ internal sealed class CliWatcher : IDisposable
         var oldName = (e as RenamedEventArgs)?.OldName;
         if (CliInstallStabilityRules.ClassifyEvent(target.Target, e.ChangeType, e.Name, oldName) is not { } ev)
             return;
+        // Mac 的鎖在每個 claude 開始與結束時都會變（正在用的那一版也上鎖，CliInstallStabilityRules.IsLockHeld）：不當成安裝變動。
+        // 真的安裝時 versions 與 bin 會有事件，那時的檢查照樣看鎖
+        if (OperatingSystem.IsMacOS() && target.Target.Area == CliWatchArea.ClaudeLocks)
+            return;
         var pid = ev.UpdaterProcessId;
         // 版本鎖的 PID 在 JSON 裡：建立或改寫時讀一下（小檔，FileShare.ReadWrite|Delete）
         if (pid == null && target.Target.Area == CliWatchArea.ClaudeLocks && e.ChangeType != WatcherChangeTypes.Deleted && e.Name != null)
@@ -1105,6 +1109,11 @@ internal static class CliProcessQueries
         return result;
     }
 
+#if MACOS
+    internal static string? TryGetCommandLine(int processId) => Myriagent.Platform.MacProcess.CommandLineOf(processId);
+#endif
+
+#if !MACOS
     /// <summary>程序的命令列（NtQueryInformationProcess 的 ProcessCommandLineInformation，Windows 8.1 起；只要 PROCESS_QUERY_LIMITED_INFORMATION）</summary>
     internal static string? TryGetCommandLine(int processId)
     {
@@ -1141,4 +1150,5 @@ internal static class CliProcessQueries
 
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationProcess(SafeProcessHandle processHandle, int processInformationClass, IntPtr processInformation, int processInformationLength, out int returnLength);
+#endif
 }

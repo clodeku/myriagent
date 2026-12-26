@@ -50,17 +50,8 @@ internal static class GeneratedMediaRules
         ArgumentNullException.ThrowIfNull(normalizedRoots);
         if (!AgentAttachmentRules.IsLocalDrivePath(path) || HasDotSegment(path!))
             return false;
-        var normalized = path!.Replace('/', '\\');
-        foreach (var root in normalizedRoots)
-        {
-            if (string.IsNullOrEmpty(root))
-                continue;
-            var prefix = root.TrimEnd('\\') + "\\";
-            if (normalized.Length > prefix.Length && normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-
-        return false;
+        var normalized = LocalPathRules.Unify(path!);
+        return normalizedRoots.Any(root => LocalPathRules.IsUnder(normalized, root));
     }
 
     /// <summary>

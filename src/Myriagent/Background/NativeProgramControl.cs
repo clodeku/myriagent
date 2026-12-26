@@ -23,6 +23,7 @@ internal interface IProgramProcessControl : IDisposable
     bool KillTree(int pid, long createdAt);
 }
 
+#if !MACOS
 /// <summary>
 /// Win32 的背景程式操作：追蹤以 PROCESS_QUERY_LIMITED_INFORMATION 開 handle（同一個使用者的程序都開得了，不需要管理員）；
 /// 停止先以 GetProcessTimes 確認建立時間，再擷取它的程序樹（Toolhelp32，ProcessTreeSnapshot）逐一結束——和執行列的停止一樣是直接結束，不送 Ctrl+C
@@ -142,3 +143,4 @@ internal sealed class NativeProgramControl : IProgramProcessControl
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 }
+#endif

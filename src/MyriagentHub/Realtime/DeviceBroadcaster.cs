@@ -48,6 +48,7 @@ internal sealed class DeviceBroadcaster(
         drain.Changed += OnDrainChanged;
         usage.Assigned += OnAssigned;
         releases.Ingested += OnIngested;
+        releases.MacIngested += OnMacIngested;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -78,6 +79,7 @@ internal sealed class DeviceBroadcaster(
             drain.Changed -= OnDrainChanged;
             usage.Assigned -= OnAssigned;
             releases.Ingested -= OnIngested;
+            releases.MacIngested -= OnMacIngested;
         }
     }
 
@@ -106,6 +108,14 @@ internal sealed class DeviceBroadcaster(
     /// <summary>收件收進新的版本（AppReleaseStore 只對新版本觸發，同一版重送不觸發）；排空中照送，裝置稍後照 Retry-After 再下載</summary>
     private void OnIngested(AppReleaseInfo info) =>
         _ = SendAsync(NoticeTargets.SendAsync(DeviceHubMethods.ServerNotice, new ServerNotice(ServerNoticeKinds.AppRelease, Release: info.Release)));
+
+    /// <summary>這一版的 Mac 套件收進來了：只通知 Mac（Windows 的那一份先收、已經通知過大家）</summary>
+    private void OnMacIngested(AppReleaseInfo info)
+    {
+        var ids = connections.Proven().Where(c => DeviceFeatureRules.Has(c.Features, DeviceFeatureRules.Mac1)).Select(c => c.ConnectionId).ToList();
+        if (ids.Count > 0)
+            _ = SendAsync(hub.Clients.Clients(ids).SendAsync(DeviceHubMethods.ServerNotice, new ServerNotice(ServerNoticeKinds.AppRelease, Release: info.Release)));
+    }
 
     /// <summary>
     /// 用量查詢的指派變了：送給這台的完整連線。只更新的連線（sync-protocol 1.4）不送：它不是候選，UsagePublish 被關卡擋下，

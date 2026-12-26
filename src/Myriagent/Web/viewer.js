@@ -19,6 +19,7 @@ import { zoomRange, tapSlop, pinchStart, pinchMove, snapBackAfterPinch, isDouble
 import { framedVideo } from './framedvideo.js';
 import { mediaPathCmd as pathCmd, openMediaMenu, canSaveMedia, saveMedia, canShareMedia, shareMediaItem } from './mediamenu.js';
 import { saveViaShare } from './share.js';
+import { FILE_MANAGER } from './platform.js';
 
 // ───── 共用 ─────
 /** 拖曳關閉時背景跟著變淡、工具列與左右鈕跟著收（progress 0～1；null＝還原） */
@@ -118,7 +119,7 @@ function createLightbox() {
   const saveBtn = lbBtn('download', isHub ? (saveViaShare() ? '儲存' : '下載') : '另存新檔', 'mediaSave');
   // 分享到其他 App（瀏覽器版的手機與平板，2026-11-18）
   const shareBtn = lbBtn('share', '分享', 'mediaShare');
-  const revealBtn = lbBtn('folderOpen', '在檔案總管顯示');
+  const revealBtn = lbBtn('folderOpen', '在' + FILE_MANAGER + '顯示');
   const bar = h('div', { class: 'lb-bar' },
     h('div', { class: 'lb-info' }, nameEl, countEl, resEl),
     h('div', { class: 'lb-tools' },
@@ -485,7 +486,7 @@ export function openVideo(m) {
   const openBtn = lbBtn('popout', '用預設程式開啟');
   const saveBtn = lbBtn('download', isHub ? (saveViaShare() ? '儲存' : '下載') : '另存新檔', 'mediaSave');
   const shareBtn = lbBtn('share', '分享', 'mediaShare');
-  const revealBtn = lbBtn('folderOpen', '在檔案總管顯示');
+  const revealBtn = lbBtn('folderOpen', '在' + FILE_MANAGER + '顯示');
   openBtn.disabled = revealBtn.disabled = !m.path;
   saveBtn.hidden = !canSaveMedia(media);
   shareBtn.hidden = !canShareMedia(media);

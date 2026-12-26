@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Myriagent.Agents;
 
 namespace Myriagent.Remote;
 
@@ -45,11 +46,13 @@ internal sealed record RemoteFolderContext(
 /// 合併重複的分隔字元、去掉結尾的分隔字元；UNC、<c>\\?\</c>、<c>\\.\</c>、<c>\??\</c>、替代資料流、保留裝置名稱、結尾是點或空白的名稱
 /// （Windows 會默默去掉，比對會被繞過）、8.3 短檔名（<c>PROGRA~1</c>：不讀檔案系統就不知道對到哪個資料夾，呼叫端先以 GetLongPathName 展開）一律不收。</item>
 /// <item>比對一律不分大小寫、以「資料夾＋分隔字元」為界（<c>C:\repo2</c> 不在 <c>C:\repo</c> 裡）。</item>
+/// <item>Mac 的路徑（「/」開頭，<see cref="LocalPathStyle.Posix"/>）走 <see cref="TryNormalizePosix"/>。寫法由字串本身看得出來，正規化不看這台是哪一種電腦；
+/// 路徑和 <see cref="RemoteFolderContext"/> 的寫法不同時一律禁止（<see cref="IsForbidden(string?, RemoteDriveKind, RemoteFolderContext)"/>），所以 Windows 上不會放行「/」開頭的路徑、反過來也一樣。</item>
 /// </list>
 /// </summary>
 internal static class RemoteFolderRules
 {
-    /// <summary>Windows 的路徑長度上限</summary>
+    /// <summary>Windows 的路徑長度上限（Mac 更短，開檔時自己會失敗）</summary>
     public const int MaxPathLength = 32_767;
 
     private static readonly string[] ReservedNames =
@@ -67,8 +70,13 @@ internal static class RemoteFolderRules
         normalized = null;
         if (string.IsNullOrEmpty(path) || path.Length > MaxPathLength)
             return false;
-        if (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('\\' or '/'))
-            return false;
+        switch (LocalPathRules.StyleOf(path))
+        {
+            case null:
+                return false;
+            case LocalPathStyle.Posix:
+                return TryNormalizePosix(path, out normalized);
+        }
 
         var segments = new List<string>();
         foreach (var segment in path[3..].Split('\\', '/'))
@@ -90,6 +98,54 @@ internal static class RemoteFolderRules
 
         normalized = char.ToUpperInvariant(path[0]) + @":\" + string.Join('\\', segments);
         return true;
+    }
+
+    /// <summary>
+    /// Mac 的完整路徑：解析 <c>.</c>、<c>..</c>（不能超出根）、合併重複的「/」、去掉結尾的「/」，名稱換成 Unicode NFC（APFS 不分大小寫、也不分組合方式）。
+    /// 同一個檔的別名換成真正的位置，禁止清單才比得到：開機磁碟的資料卷 <c>/System/Volumes/Data/x</c> 是 <c>/x</c>，
+    /// <c>/tmp</c>、<c>/var</c>、<c>/etc</c> 是 <c>/private/…</c> 的連結。以檔案編號開檔的 <c>/.vol</c>、裝置 <c>/dev</c>、
+    /// 資源分支 <c>..namedfork</c> 與控制字元一律不收
+    /// </summary>
+    private static bool TryNormalizePosix(string path, [NotNullWhen(true)] out string? normalized)
+    {
+        normalized = null;
+        var segments = new List<string>();
+        foreach (var raw in path.Split('/'))
+        {
+            if (raw.Length == 0 || raw == ".")
+                continue;
+            if (raw == "..")
+            {
+                if (segments.Count == 0)
+                    return false;
+                segments.RemoveAt(segments.Count - 1);
+                continue;
+            }
+
+            if (raw.Any(char.IsControl) || raw.StartsWith("..namedfork", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string name;
+            try
+            {
+                name = raw.Normalize(System.Text.NormalizationForm.FormC);
+            }
+            catch (ArgumentException)
+            {
+                return false;   // 落單的代理字元：不是合法的名稱
+            }
+            segments.Add(name);
+        }
+
+        if (segments.Count >= 3 && Same(segments[0], "System") && Same(segments[1], "Volumes") && Same(segments[2], "Data"))
+            segments.RemoveRange(0, 3);
+        if (segments.Count > 0 && (Same(segments[0], ".vol") || Same(segments[0], "dev") || Same(segments[0], ".nofollow") || Same(segments[0], ".resolve")))
+            return false;
+        if (segments.Count > 0 && (Same(segments[0], "tmp") || Same(segments[0], "var") || Same(segments[0], "etc")))
+            segments.Insert(0, "private");
+        normalized = "/" + string.Join('/', segments);
+        return true;
+
+        static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary><paramref name="path"/> 是 <paramref name="root"/> 本身或在它裡面（兩者都先正規化；任一個不合格回 false）</summary>
@@ -168,6 +224,9 @@ internal static class RemoteFolderRules
             roots.Add(Join(roaming, @"Mozilla\Firefox"));
         }
 
+        if (LocalPathRules.StyleOf(context.UserProfile) == LocalPathStyle.Posix)
+            roots.AddRange(MacRoots(context.UserProfile));
+
         roots.AddRange(context.AccountConfigDirectories ?? []);
         otherRoots = Normalize(roots);
         unusable = firstUnusable;
@@ -189,6 +248,9 @@ internal static class RemoteFolderRules
     {
         ArgumentNullException.ThrowIfNull(context);
         var complete = TryCollectRoots(context, out var dataRoots, out var otherRoots, out unusableRoot);
+        // 路徑的寫法和禁止清單的不同（Windows 上的「/x」、Mac 上的「C:\x」）：清單比不到它，一律不收
+        if (LocalPathRules.StyleOf(path) != (LocalPathRules.StyleOf(context.UserProfile) ?? LocalPathStyle.Windows))
+            return true;
         if (!TryNormalize(path, out var normalized) || driveKind is not (RemoteDriveKind.Fixed or RemoteDriveKind.Removable))
             return true;
         if (!complete)
@@ -224,7 +286,9 @@ internal static class RemoteFolderRules
     {
         if (string.Equals(path, root, StringComparison.OrdinalIgnoreCase))
             return true;
-        var prefix = root.EndsWith('\\') ? root : root + @"\";
+        // 兩個都正規化過：分隔字元看根的寫法；寫法不同的（C:\… 與 /…）開頭就不同，比不到
+        var separator = root[0] == '/' ? '/' : '\\';
+        var prefix = root.EndsWith(separator) ? root : root + separator;
         return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -242,5 +306,28 @@ internal static class RemoteFolderRules
     }
 
     private static string? Join(string? folder, string relative)
-        => string.IsNullOrEmpty(folder) ? null : folder.TrimEnd('\\', '/') + @"\" + relative;
+    {
+        if (string.IsNullOrEmpty(folder))
+            return null;
+        return LocalPathRules.StyleOf(folder) == LocalPathStyle.Posix
+            ? folder.TrimEnd('/') + "/" + relative.Replace('\\', '/')
+            : folder.TrimEnd('\\', '/') + @"\" + relative;
+    }
+
+    /// <summary>Mac 上另外禁止的：鑰匙圈、各家瀏覽器的資料、Cookie、訊息與郵件、系統的帳戶資料庫</summary>
+    private static IEnumerable<string?> MacRoots(string userProfile)
+    {
+        foreach (var relative in new[]
+                 {
+                     "Library/Keychains", "Library/Cookies", "Library/Safari", "Library/Messages", "Library/Mail", "Library/Accounts", "Library/HTTPStorages",
+                     "Library/Containers/com.apple.Safari", "Library/Group Containers/group.com.apple.notes",
+                     "Library/Application Support/Google/Chrome", "Library/Application Support/Chromium", "Library/Application Support/Microsoft Edge",
+                     "Library/Application Support/BraveSoftware", "Library/Application Support/Arc", "Library/Application Support/Firefox",
+                     "Library/Application Support/Vivaldi", "Library/Application Support/com.apple.TCC",
+                 })
+            yield return Join(userProfile, relative);
+        yield return "/Library/Keychains";
+        yield return "/private/var/db";
+        yield return "/private/var/root";
+    }
 }

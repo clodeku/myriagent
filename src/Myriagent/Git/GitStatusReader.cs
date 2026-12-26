@@ -147,11 +147,13 @@ internal sealed class GitStatusReader : IGitStatusReader
             var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             var localPrograms = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
             gitPath = GitStatusRules.FindGit(Environment.GetEnvironmentVariable("PATH"),
-                [Path.Combine(programFiles, "Git", "cmd", "git.exe"), Path.Combine(localPrograms, "Git", "cmd", "git.exe")], File.Exists);
+                OperatingSystem.IsMacOS()
+                    ? ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
+                    : [Path.Combine(programFiles, "Git", "cmd", "git.exe"), Path.Combine(localPrograms, "Git", "cmd", "git.exe")], File.Exists);
             if (gitPath == null)
             {
                 nextLocate = DateTime.UtcNow + LocateInterval;
-                Log.Info("找不到 git.exe：對話的工作資料夾不顯示 git 狀態");
+                Log.Info("找不到 git：對話的工作資料夾不顯示 git 狀態");
             }
             return gitPath;
         }
@@ -161,7 +163,7 @@ internal sealed class GitStatusReader : IGitStatusReader
     {
         try
         {
-            return Path.GetPathRoot(folder) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network;
+            return new DriveInfo(LocalPathRules.VolumeQuery(folder)).DriveType == DriveType.Network;
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
         {

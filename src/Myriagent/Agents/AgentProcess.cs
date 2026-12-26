@@ -624,6 +624,7 @@ internal sealed partial class AgentProcess : IDisposable
     }
 }
 
+#if !MACOS
 /// <summary>
 /// app 的工作物件：app 直接啟動的 CLI 程序加入後，app 結束（含當掉）時由系統一併結束。
 /// 設 SILENT_BREAKAWAY_OK：一般程序（cmd、PowerShell…）再開的子程序不會被綁進來，代理替使用者開的程式（例如編輯器）不會被一起關掉。
@@ -924,6 +925,7 @@ internal static class ProcessImage
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 }
+#endif
 
 /// <summary>一個程序的身分：PID 會被重複使用，所以連建立時間（UTC 刻度）一起記；兩者都相同才是同一個程序</summary>
 internal readonly record struct ProcessStamp(int Id, long StartTimeUtcTicks);
@@ -934,7 +936,7 @@ internal readonly record struct ProcessStamp(int Id, long StartTimeUtcTicks);
 /// 不靠工作物件判斷：cmd 等一般程序開的孫程序不在 app 的工作物件裡（SILENT_BREAKAWAY_OK），但仍是這棵樹的一部分。
 /// 擷取前中間的程序就已結束時，它的子孫接不上這棵樹（Windows 不會改掛父程序）——那種殘留要另外以 ChildProcessJob.GetProcessIds 檢查
 /// </summary>
-internal sealed class ProcessTreeSnapshot
+internal sealed partial class ProcessTreeSnapshot
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(50);
 
@@ -1016,7 +1018,7 @@ internal sealed class ProcessTreeSnapshot
             try
             {
                 using var process = Process.GetProcessById(stamp.Id);
-                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != stamp.StartTimeUtcTicks)
+                if (process.HasExited || TryGetStartTicks(stamp.Id) != stamp.StartTimeUtcTicks)
                     continue;
                 process.Kill();
                 killed++;
@@ -1029,6 +1031,7 @@ internal sealed class ProcessTreeSnapshot
         return killed;
     }
 
+#if !MACOS
     /// <summary>程序的建立時間（UTC 刻度）；已結束、不存在或打不開回 null</summary>
     private static long? TryGetStartTicks(int processId)
     {
@@ -1098,7 +1101,10 @@ internal sealed class ProcessTreeSnapshot
 
     [DllImport("ntdll.dll")]
     private static extern int NtQuerySystemInformation(int infoClass, IntPtr info, int length, out int returnLength);
+#endif
 
+#if !MACOS
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+#endif
 }

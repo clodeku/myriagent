@@ -101,7 +101,7 @@ internal static class RemoteExecDirectoryRules
             var revoked = reg?.RevokedAt is not null || view.Revoked.ContainsKey(id);
             result.Add(new RemoteExecDevice(id, up?.Name ?? reg?.Name ?? id, up?.MachineName, id == view.SelfDeviceId, up?.Online ?? false, revoked,
                 DeviceFeatureRules.Has(up?.Features, DeviceFeatureRules.Exec1), up?.Policy?.RemoteControlLevel ?? SyncSettings.LevelOff,
-                up?.Policy?.AllowRemoteExec == true));
+                up?.Policy?.AllowRemoteExec == true, DeviceFeatureRules.Has(up?.Features, DeviceFeatureRules.Mac1)));
         }
 
         return result.OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(d => d.Id, StringComparer.Ordinal).ToList();

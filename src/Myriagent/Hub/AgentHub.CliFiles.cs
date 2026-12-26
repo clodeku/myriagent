@@ -143,7 +143,7 @@ internal sealed partial class AgentHub
             if (x is { State: "saved" })
             {
                 var name = x.Saved ?? x.Name;
-                return new CliFileOutcome(f.Path, f.Subfolder.Length == 0 ? folder.TrimEnd('\\') + "\\" + name : folder.TrimEnd('\\') + "\\" + f.Subfolder + "\\" + name, null);
+                return new CliFileOutcome(f.Path, LocalPathRules.JoinRelative(folder, f.Subfolder.Length == 0 ? name : f.Subfolder + "\\" + name), null);
             }
 
             if (x is { State: "failed" })
@@ -248,7 +248,7 @@ internal sealed partial class AgentHub
             return listed?.LastOrDefault()?.Value<string>("message") ?? $"「{device.Name}」沒有回應";
         if (tree.Value<string>("root") is not { Length: > 0 } root)
             return tree.Value<string>("error") is { Length: > 0 } error ? error + "（不是資料夾，或讀不了）" : "不是資料夾，或讀不了";
-        var name = tree.Value<string>("name") is { Length: > 0 } n ? n : Path.GetFileName(root.TrimEnd('\\'));
+        var name = tree.Value<string>("name") is { Length: > 0 } n ? n : LocalPathRules.NameOf(root);
         var files = (tree["files"] as JArray ?? []).OfType<JObject>().Select(f => f.Value<string>("path")).OfType<string>().ToList();
         if (files.Count > CliFileRules.MaxFiles)
             return $"資料夾裡有 {files.Count} 個檔，一次最多 {CliFileRules.MaxFiles} 個";
@@ -273,14 +273,14 @@ internal sealed partial class AgentHub
             if (got?.LastOrDefault() is not { } refs || IsFailedResult(refs))
             {
                 var why = got?.LastOrDefault()?.Value<string>("message") ?? $"「{device.Name}」沒有回應";
-                items.AddRange(batch.Select(p => new CliFileOutcome(root.TrimEnd('\\') + "\\" + p, null, why)));
+                items.AddRange(batch.Select(p => new CliFileOutcome(LocalPathRules.JoinRelative(root, p), null, why)));
                 continue;
             }
 
             foreach (var r in (refs["refs"] as JArray ?? []).OfType<JObject>())
             {
                 var rel = r.Value<string>("path") ?? string.Empty;
-                var source = root.TrimEnd('\\') + "\\" + rel;
+                var source = LocalPathRules.JoinRelative(root, rel);
                 status($"下載 {++index}/{files.Count}：{name}\\{rel}");
                 items.Add(r.Value<string>("url") is { Length: > 0 } url
                     ? await PullOneAsync(source, url, r.Value<string>("name"), to, CliFileRules.PullSubfolder(name, rel), status, ct)
@@ -304,7 +304,7 @@ internal sealed partial class AgentHub
                 return "這台目前沒有連上伺服器";
             if (peerXfers.Count >= MaxPeerXfers)
                 return "同時下載的檔案太多，請稍候再試";
-            var target = subfolder.Length == 0 ? to : Path.Combine(to, subfolder);
+            var target = subfolder.Length == 0 ? to : LocalPathRules.JoinRelative(to, subfolder);
             cliXferWaiters[transferId] = done;
             RunPeerXfer(new PeerXferJob(transferId, file.Key, name, to, target, CreateBase: false, DeviceTransferRules.PartPath(target, transferId)), resume: false);
             return null;

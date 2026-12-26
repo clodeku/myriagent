@@ -12,7 +12,7 @@ New-DesktopRelease.ps1  ──三個檔──▶  admin-inbox\app-release\  ─�
                                                                       換版、健康檢查、失敗自動退回
 ```
 
-- 一版有三個檔：`myriagent-<版本>.zip`、`.manifest.json`（每個檔的大小與 SHA-256）、`.manifest.sig`（manifest 的 ECDSA P-256 簽章）。
+- 一版有三個檔：`myriagent-<版本>.zip`、`.manifest.json`（每個檔的大小與 SHA-256）、`.manifest.sig`（manifest 的 ECDSA P-256 簽章）。有 Mac 的話，同一個版本另有三個 Mac 的檔（`myriagent-<版本>-osx-arm64.…`），見下方「Mac 版」。
 - 桌面與 Hub **只信任編譯進程式的公鑰**（`src/Myriagent.Protocol/Update/ReleaseKeys.cs` 的 `ReleaseKeys.Production`），沒有任何設定或指令可以另外加入信任的金鑰。即使 Hub 主機被入侵，也不能推送沒有你簽章的版本。
 - 公開版的 `ReleaseKeys.Production` 是空的：在你加入自己的金鑰之前，Hub 不收任何版本，桌面也不會自動更新。
 - 版本號是 `src/Myriagent/Myriagent.csproj` 的「主.次」加上 git 的提交數（例如 `0.2.825`），所以每個新提交的版本都比較大。版本的全名另外帶提交的前 7 碼，例如 `0.2.100-1a2b3c4`。
@@ -68,6 +68,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\New-DesktopRel
   ```
 
 `Publish-DesktopRelease.ps1` 把三個檔放進 `C:\ProgramData\MyriagentHub\admin-inbox\app-release\`，然後等服務的回執。結束碼 0 表示收下了（`ingested`；同一版重送是 `already_ingested`）。收不下時，原因代碼寫在畫面上，詳細原因寫在 Hub 的服務記錄。常見的原因有：簽章不是內建的金鑰、版本沒有比已收的新、檔案雜湊不符。
+
+### Mac 版
+
+Windows 與 Mac 用**同一個版本號、同一把金鑰**，一次發佈兩個套件：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\New-DesktopRelease.ps1 -Mac             # 建兩個平台
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\New-DesktopRelease.ps1 -Mac -Submit     # 建好並送進這台的 Hub
+```
+
+- 要有一台 `ssh mac` 連得到、不必輸入密碼的 Mac（別的主機名稱用 `-MacSshHost`）：Apple 晶片、裝了 Xcode，不必裝 .NET。app 的簽章與打包在那台做，發佈金鑰留在 Windows 這台。
+- 兩個平台都建成功才開始送：先送 Windows 的，再把 Mac 的附在同一個版本上。先送 Mac 的會被拒絕（`release_missing`）。手動送時，第二次執行 `Publish-DesktopRelease.ps1` 加 `-Platform osx-arm64`（腳本最後會印出完整的指令）。
+- 只發 Windows 的那一版，Mac 會停在前一個有 Mac 套件的版本。
+- 新的 Mac 第一次安裝用 `out\mac` 裡的 `.dmg`（[install.md](install.md) 第 9 節）；配對之後就會自動更新。
+- Mac 換版時把「應用程式」裡的 app 整個換成新的一份，前一版留著；新版沒通過健康檢查或一直閃退，就換回前一版。
 
 ## 之後會發生什麼事
 

@@ -44,7 +44,7 @@ internal static class DeviceTransferRules
                 list.Add(Path.Combine(root, relative));
         }
 
-        foreach (var name in new[] { ".gnupg", ".aws", ".azure", ".kube", ".docker", ".grok", ".gemini", ".config\\gh", ".git-credentials" })
+        foreach (var name in new[] { ".gnupg", ".aws", ".azure", ".kube", ".docker", ".grok", ".gemini", Path.Combine(".config", "gh"), ".git-credentials" })
             Add(folders.UserProfile, name);
         Add(folders.LocalAppData, "MyriagentRelease");
         Add(folders.LocalAppData, @"Microsoft\Vault");
@@ -67,6 +67,21 @@ internal static class DeviceTransferRules
     public static IReadOnlyList<string> FixedDriveRoots()
     {
         var roots = new List<string>();
+#if MACOS
+        // 開機磁碟是「/」（/Volumes 裡指向它的是符號連結）；/Volumes 底下只列本機的，網路磁碟不給
+        roots.Add("/");
+        try
+        {
+            roots.AddRange(new DirectoryInfo("/Volumes").EnumerateDirectories()
+                .Where(d => (d.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Hidden)) == 0 && RemoteFileGuard.QueryDriveKind(d.FullName) == RemoteDriveKind.Fixed)
+                .Select(d => d.FullName).Order(StringComparer.OrdinalIgnoreCase));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"列不出這台的磁碟：{ex.Message}");
+        }
+        return roots;
+#else
         DriveInfo[] drives;
         try
         {
@@ -93,15 +108,19 @@ internal static class DeviceTransferRules
 
         roots.Sort(StringComparer.OrdinalIgnoreCase);
         return roots;
+#endif
     }
 
-    /// <summary>「X:\」（磁碟代號是英文字母）</summary>
+    /// <summary>「X:\」（磁碟代號是英文字母）、Mac 的「/」與外接磁碟「/Volumes/名稱」</summary>
     public static bool IsDriveRoot(string? path)
-        => path is { Length: 3 } && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+        => path is { Length: 3 } && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\'
+           || path == "/" || path is not null && path.StartsWith("/Volumes/", StringComparison.Ordinal) && path.Length > 9 && path.IndexOf('/', 9) < 0;
 
-    /// <summary>磁碟在虛擬根的名稱：「本機磁碟 (C:)」或「資料 (D:)」（有標籤時用標籤）</summary>
+    /// <summary>磁碟在虛擬根的名稱：「本機磁碟 (C:)」或「資料 (D:)」（有標籤時用標籤）；Mac 沒有代號，外接的就是磁碟名稱</summary>
     public static string DriveLabel(string root, string? label)
     {
+        if (root[0] == '/')
+            return root == "/" ? "這台 Mac 的磁碟" : root[9..];
         var letter = root[..2].ToUpperInvariant();
         var clean = string.IsNullOrWhiteSpace(label) ? null : Security.LabelRules.Clean(label.Trim(), 32);
         return (string.IsNullOrEmpty(clean) ? "本機磁碟" : clean) + " (" + letter + ")";
@@ -153,6 +172,9 @@ internal static class DeviceTransferRules
     /// <summary>app 有系統管理員的權限（權杖裡的 Administrators 群組是啟用的；以系統管理員執行，或 UAC 關掉的管理員帳戶）</summary>
     public static bool ProcessIsElevated()
     {
+#if MACOS
+        return Environment.IsPrivilegedProcess;
+#else
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
@@ -163,6 +185,7 @@ internal static class DeviceTransferRules
             // 判斷不了：當成有（寧可不給）
             return true;
         }
+#endif
     }
 }
 

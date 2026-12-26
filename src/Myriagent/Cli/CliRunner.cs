@@ -167,8 +167,12 @@ internal static class CliRunner
         foreach (var a in launcher.PrefixArguments.Concat(args))
             psi.ArgumentList.Add(a);
         configureEnvironment?.Invoke(psi.Environment);
+#if MACOS
+        return Myriagent.Platform.MacTerminal.Start(title ?? "Clode Myriagent", psi.FileName, psi.ArgumentList, psi.Environment, workingDirectory);
+#else
         var process = Process.Start(psi) ?? throw new InvalidOperationException($"無法開啟{title ?? "主控台"}視窗");
         process.EnableRaisingEvents = true;
         return process;
+#endif
     }
 }

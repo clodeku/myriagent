@@ -10,6 +10,7 @@ import { controllable, listFailText } from './liverules.js';
 import { openMenu, toast, spinner } from './ui.js';
 import { openLightbox, openVideo } from './viewer.js';
 import { track } from './cmdtrack.js';
+import { FILE_MANAGER, separatorOf, isPosixPath } from './platform.js';
 
 let lastWidth = 340;
 let lastMode = 'grid';
@@ -300,12 +301,12 @@ export class FileDrawer {
     if (rel !== null) {
       segs.push({ label: '工作資料夾', path: this.root, home: true });
       let acc = this.root.replace(/[\\/]+$/, '');
-      for (const part of rel.split(/[\\/]+/).filter(Boolean)) { acc += '\\' + part; segs.push({ label: part, path: acc }); }
+      for (const part of rel.split(/[\\/]+/).filter(Boolean)) { acc += separatorOf(this.root) + part; segs.push({ label: part, path: acc }); }
     } else {
       const parts = p.split(/[\\/]+/).filter(Boolean);
       let acc = '';
       parts.forEach((part, i) => {
-        acc = i === 0 ? part + (/:$/.test(part) ? '\\' : '') : acc.replace(/[\\/]+$/, '') + '\\' + part;
+        acc = i === 0 ? (isPosixPath(p) ? '/' + part : part + (/:$/.test(part) ? '\\' : '')) : acc.replace(/[\\/]+$/, '') + separatorOf(p) + part;
         // 〔遠端〕挑選模式只能列最近資料夾與工作資料夾底下（電腦以 Scope 拒絕其他路徑）：範圍外的上層不給點（合併前審查 P4）
         const out = !!this.picking && !this.pickRoots.some((r) => relativeTo(r, acc) !== null);
         segs.push({ label: part, path: acc, out });
@@ -432,7 +433,7 @@ export class FileDrawer {
       // 沒有 url 的圖片／影片（.heic、.mkv…）第一項已經是「用預設程式開啟」
       media && !remote ? { label: '用預設程式開啟', icon: 'popout', onSelect: () => post({ cmd: 'openPath', path: e.path, conversationId: this.conv.id }) } : null,
       media && remote ? { label: '預覽或下載', icon: 'download', onSelect: () => this.fetchEntry(e) } : null,
-      remote ? null : { label: '在檔案總管顯示', icon: 'folderOpen', onSelect: () => post({ cmd: 'revealPath', path: e.path, conversationId: this.conv.id }) },
+      remote ? null : { label: '在' + FILE_MANAGER + '顯示', icon: 'folderOpen', onSelect: () => post({ cmd: 'revealPath', path: e.path, conversationId: this.conv.id }) },
       { type: 'sep' },
       isDir || remote ? null : { label: '加入附件', icon: 'paperclip', onSelect: () => { post({ cmd: 'addPathAttachment', conversationId: this.conv.id, path: e.path }); } },
       { label: '插入路徑到訊息', icon: 'at', desc: '@' + (/\s/.test(ref) ? '"' + ref + '"' : ref), onSelect: () => this.conv.composer.insertText('@' + (/\s/.test(ref) ? '"' + ref + '"' : ref) + ' ') },

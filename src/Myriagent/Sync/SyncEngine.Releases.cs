@@ -63,11 +63,14 @@ internal sealed partial class SyncEngine : ISyncEngineReleases
         closing?.Dispose();
     }
 
-    /// <summary>宿主收得到「伺服器說有新版」才宣告 update1（測試的宿主沒有就照舊，Hello 不變）</summary>
+    /// <summary>宿主收得到「伺服器說有新版」才宣告 update1（測試的宿主沒有就照舊，Hello 不變）；Mac 版一律宣告 mac1</summary>
     private void ContributeReleaseFeatures(List<string> into)
     {
         if (ReleasePort is not null)
             into.Add(DeviceFeatureRules.Update1);
+        // 平台：伺服器給 Mac 的 app 版本、別台的代理對這台執行指令時預設用 zsh
+        if (OperatingSystem.IsMacOS())
+            into.Add(DeviceFeatureRules.Mac1);
     }
 
     /// <summary>

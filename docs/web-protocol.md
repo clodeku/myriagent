@@ -1655,7 +1655,7 @@ CLI 卡的「立即套用」（cliApplyNow {provider}）在 `runningOnOldVersion
   "server": "https://hub.example.com",
   "pending": 12,                        // outbox 待送筆數（標題列「同步：離線（12 筆待送）」）
   "lastSyncAt": 1791580000000 | null,   // 最近一次和伺服器同步完成（Live）的時間
-  "clockSkewMs": 185000 | null,         // 和伺服器的時差超過 2 分鐘時的差值（狀態列警告「請同步 Windows 時間」）
+  "clockSkewMs": 185000 | null,         // 和伺服器的時差超過 2 分鐘時的差值（狀態列警告「請同步系統時間」）
   "deviceId": "d_…" | null,             // 這台的 deviceId（配對完成前 null；init.remote.deviceId 配對後不更新，看這裡）
   "deviceFingerprint": "XXXX-XXXX" | null,             // 這台裝置金鑰的指紋（8 字）
   "hubFingerprint": "XXXX-XXXX-XXXX-XXXX" | null,       // 釘選的伺服器身分金鑰指紋（16 字）

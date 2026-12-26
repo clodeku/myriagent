@@ -47,6 +47,7 @@ internal interface ILaunchProcessStarter
     ILaunchProcess? Reattach(IReadOnlyList<LaunchProcessRef> processes, string? logPath, Action<string> onLine);
 }
 
+#if !MACOS
 internal sealed class LaunchProcessStarter : ILaunchProcessStarter
 {
     public ILaunchProcess Build(LaunchCommand command, Action<string> onLine) => JobLaunchProcess.Start(command, onLine);
@@ -58,6 +59,7 @@ internal sealed class LaunchProcessStarter : ILaunchProcessStarter
     public ILaunchProcess? Reattach(IReadOnlyList<LaunchProcessRef> processes, string? logPath, Action<string> onLine)
         => DetachedLaunchProcess.Reattach(processes, logPath, onLine);
 }
+#endif
 
 /// <summary>把輸出的位元組以換行切開，每行各自判斷編碼（dotnet 是 UTF-8，程式自己的 Console 輸出是主控台字碼頁）；一直沒有換行的（進度列）滿了先送出</summary>
 internal sealed class LaunchLineSplitter(Encoding fallback, Action<string> onLine)
@@ -117,6 +119,7 @@ internal sealed class LaunchLineSplitter(Encoding fallback, Action<string> onLin
     }
 }
 
+#if !MACOS
 /// <summary>
 /// 建置與 Debug 模式執行的程序：app 的子程序，以自己的工作物件包住程序樹——停止＝TerminateJobObject、暫停＝逐一 NtSuspendProcess 工作物件裡的程序。
 /// 建置不設 KILL_ON_JOB_CLOSE（MSBuild 開的編譯伺服器 VBCSCompiler 留著給之後的建置用），按停止與 app 結束時中樞才結束整個程序樹；
@@ -1017,3 +1020,4 @@ internal static class LaunchNative
     [DllImport("ntdll.dll")]
     private static extern int NtResumeProcess(SafeProcessHandle processHandle);
 }
+#endif

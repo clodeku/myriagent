@@ -1,3 +1,4 @@
+using Myriagent.Core;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -26,13 +27,13 @@ internal static partial class DelegationMcpRules
     [GeneratedRegex(@"@\[[^\]\r\n]{1,120}\]\(account:([A-Za-z0-9_-]{1,100})\)")]
     private static partial Regex Mention();
 
-    [GeneratedRegex(@"\Amyriagent-delegation-[a-f0-9]{32}\z")]
+    [GeneratedRegex(@"\Amyriagent-delegation-(?:[a-f0-9]{32}|[a-f0-9]{14})\z")]
     private static partial Regex Pipe();
 
     public static IReadOnlyList<string> MentionedAccounts(string text)
         => Mention().Matches(text).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
 
-    public static bool IsPipeName(string name) => Pipe().IsMatch(name);
+    public static bool IsPipeName(string name) => LocalPipeNames.BaseName(name) is { } plain && Pipe().IsMatch(plain);
 
     /// <summary>JSON-RPC 的字串欄位：物件不存在、欄位沒有、是 JSON null 或不是字串都回 null（不丟例外）</summary>
     public static string? StringField(JToken? token, string name)
@@ -74,6 +75,9 @@ internal static partial class DelegationMcpRules
     /// <summary>橋接就是 app 自己的 exe（--delegation-mcp 模式）；Assembly.Location 是空的（單一檔案發佈）時用目前程序</summary>
     public static string BridgeExecutable()
     {
+        // Mac：執行檔在 app 包的 Contents/MacOS，組件不在它旁邊
+        if (OperatingSystem.IsMacOS())
+            return Environment.ProcessPath ?? "Myriagent";
         var location = typeof(DelegationMcpRules).Assembly.Location;
         return string.IsNullOrEmpty(location) ? Environment.ProcessPath ?? "Myriagent.exe" : Path.ChangeExtension(location, ".exe");
     }

@@ -142,6 +142,9 @@ internal sealed class ConnectionRegistry(ILogger<ConnectionRegistry>? log = null
 
     public DeviceConnection? Get(string connectionId) => connections.TryGetValue(connectionId, out var connection) ? connection : null;
 
+    /// <summary>已證明的連線（含只更新的）</summary>
+    public IReadOnlyList<DeviceConnection> Proven() => connections.Values.Where(c => c.IsProven).ToList();
+
     public IReadOnlyList<DeviceConnection> ConnectionsOf(string deviceId) => connections.Values.Where(c => c.DeviceId == deviceId).ToList();
 
     /// <summary>

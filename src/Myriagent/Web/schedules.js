@@ -19,6 +19,7 @@ import { openDialog, toast } from './ui.js';
 import { deviceOf } from './liverules.js';
 import { track } from './cmdtrack.js';
 import { devicesOf, keyOf } from './schedulerules.js';
+import { SCHEDULER, SYSTEM, TRAY } from './platform.js';
 
 const DAY = 24 * 3600000;
 
@@ -119,7 +120,7 @@ export function render(force) {
     headerOf(s, now),
     pillsOf(everyEntry, now),
     filtersOf(everyEntry, timed.length + remotes.reduce((n, r) => n + r.timed.length, 0), remotes),
-    localShown && s.error && !all.length ? h('div', { class: 'sch-empty err' }, icon('error'), h('span', { text: '讀不到工作排程器：' + s.error })) : null,
+    localShown && s.error && !all.length ? h('div', { class: 'sch-empty err' }, icon('error'), h('span', { text: '讀不到' + SCHEDULER + '：' + s.error })) : null,
     !loaded ? h('div', { class: 'sch-empty' }, h('span', { text: '正在讀取這台電腦的排程…' })) : null,
     loaded ? timelineOf2(timelineEntries, now) : null,
     localShown && s.loaded ? groupOf(s, visible, now) : null,
@@ -262,7 +263,7 @@ function groupOf(s, visible, now) {
       ? h('div', { class: 'sch-table', role: 'table' },
         h('div', { class: 'sch-row sch-th', role: 'row' }, ['', '名稱', '何時', '上次', '最近 14 次', '下次', '誰建立的', ''].map((t) => h('span', { role: 'columnheader', text: t }))),
         rows)
-      : h('div', { class: 'sch-empty', text: '沒有符合篩選的排程。代理在對話裡建立的 Windows 排程會自動出現在這裡' }));
+      : h('div', { class: 'sch-empty', text: '沒有符合篩選的排程。代理在對話裡建立的 ' + SYSTEM + ' 排程會自動出現在這裡' }));
 }
 
 /** 快速操作：這台的直接送，其他電腦的帶 deviceId（遠端指令，結果由 cmdtrack 追；被拒時伺服器或傳輸層已經提示） */
@@ -282,7 +283,7 @@ function remoteGroupOf(r, now) {
     h('div', { class: 'sch-gh' }, h('span', { class: 'gdot' + (offline ? ' off' : '') }), h('b', { text: r.info.name }), h('span', { class: 'sch-sub', text: sub })),
     rows.length
       ? h('div', { class: 'sch-table', role: 'table' }, rows)
-      : h('div', { class: 'sch-empty', text: snap.error ? '那台讀不到工作排程器：' + snap.error : '沒有符合篩選的排程' }),
+      : h('div', { class: 'sch-empty', text: snap.error ? '那台讀不到排程：' + snap.error : '沒有符合篩選的排程' }),
     r.timedShown.length ? timedGroupOf(r.timedShown, now, r.d.deviceId) : null);
 }
 
@@ -473,7 +474,7 @@ function detailOf(e, s, now, dev) {
       h('span', { class: 'mono', text: fmtDateTime(r.at) }),
       h('span', { class: 'lvl-' + r.level, text: r.text }),
       r.gap ? h('span', { class: 'sch-gap', title: '這一次和前一次之間還有預定的執行，Myriagent 沒有觀察到（兩次讀取之間跑了好幾次，或 app 沒開）', text: '中間有沒觀察到的' }) : null)))
-    : h('div', { class: 'sch-sub', text: e.lastRun ? `工作排程器記的上次：${fmtDateTime(e.lastRun)} ${lastText(e)}（Myriagent 之後才會逐次記錄）` : '還沒執行過' });
+    : h('div', { class: 'sch-sub', text: e.lastRun ? `系統記的上次：${fmtDateTime(e.lastRun)} ${lastText(e)}（Myriagent 之後才會逐次記錄）` : '還沒執行過' });
   const runSec = h('section', { class: 'sch-sec' }, h('div', { class: 'sch-sec-h', text: '執行紀錄（Myriagent 觀察到的）' }), runList);
 
   // 來源與變更
@@ -612,7 +613,7 @@ function openTimedDialog(t, dev, s) {
       machines.length > 1 || machines[0].id ? field('電腦', machine, '定時訊息存在那台、時間到了由那台送；那台的 app 要開著') : null,
       field('對話', h('div', {}, conv, noConv)),
       h('label', { class: 'sch-switch' }, modeNew, h('span', { text: '每次開新對話（帳戶、模型、權限模式、資料夾照這個對話；適合每天跑的報表，前文不會越堆越長）' })),
-      field('時間', h('div', { class: 'sch-when-row' }, kind, value), 'app 開著（含縮到系統匣）時才送；錯過的重複訊息只補一次'),
+      field('時間', h('div', { class: 'sch-when-row' }, kind, value), 'app 開著（含縮到' + TRAY + '）時才送；錯過的重複訊息只補一次'),
       field('名稱', label),
       field('文字', text, partial)),
     footer: [cancel, save],

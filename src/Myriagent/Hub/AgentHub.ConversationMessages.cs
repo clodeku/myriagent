@@ -126,7 +126,7 @@ internal sealed partial class AgentHub
 
     /// <summary>這台的名稱：名冊裡標成這台的那一筆，未配對時是電腦名稱</summary>
     private static string SelfDeviceName(RemoteExecDirectory directory)
-        => directory.Devices.FirstOrDefault(d => d.Self)?.Name is { Length: > 0 } name ? name : Environment.MachineName;
+        => directory.Devices.FirstOrDefault(d => d.Self)?.Name is { Length: > 0 } name ? name : HostName.Value;
 
     /// <summary>送訊息的電腦：「這台」、self 等一律是這台；未配對時只有這台（名稱是電腦名稱）；配對了照 myriagent-remote run 的規則找</summary>
     private static (RemoteExecDevice? Device, bool Self, string Name, string? Problem) ResolveMessageDevice(RemoteExecDirectory directory, string query)
@@ -135,7 +135,7 @@ internal sealed partial class AgentHub
             return (directory.Devices.FirstOrDefault(d => d.Self), true, SelfDeviceName(directory), null);
         if (!directory.Paired || directory.Devices.Count == 0)
         {
-            return string.Equals(query.Trim(), Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+            return string.Equals(query.Trim(), HostName.Value, StringComparison.OrdinalIgnoreCase)
                 ? (null, true, SelfDeviceName(directory), null)
                 : (null, false, query, "這台電腦還沒有和 MyriagentHub 配對，只能送給這台的對話（電腦寫「這台」）");
         }

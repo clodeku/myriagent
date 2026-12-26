@@ -97,6 +97,7 @@ internal sealed class BackgroundHealthProbe(IProcessSnapshotSource snapshots, IP
     }
 }
 
+#if !MACOS
 /// <summary>
 /// 以 Win32 讀程序的生命跡象：<c>QueryProcessCycleTime</c>（累計的 CPU 週期數——比 GetProcessTimes 細：閒著的伺服器每分鐘只用幾十萬到一百萬週期，
 /// GetProcessTimes 看起來是 0）與 <c>GetExtendedTcpTable</c>（監聽中的連接埠是誰的）。只用查詢權限、不改任何程序、不需要管理員
@@ -209,3 +210,4 @@ internal sealed class NativeProcessVitals : IProcessVitals
     [DllImport("iphlpapi.dll", SetLastError = true)]
     private static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sort, int family, int tableClass, int reserved);
 }
+#endif

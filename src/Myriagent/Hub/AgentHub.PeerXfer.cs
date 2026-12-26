@@ -103,7 +103,7 @@ internal sealed partial class AgentHub
         }
 
         var baseFolder = folder ?? PeerDownloadsForTest ?? PeerFileRules.DownloadsFolder();
-        var target = subfolder.Length == 0 ? baseFolder : Path.Combine(baseFolder, subfolder);
+        var target = subfolder.Length == 0 ? baseFolder : LocalPathRules.JoinRelative(baseFolder, subfolder);
         var job = new PeerXferJob(transferId!, file.Key, name, baseFolder, target, CreateBase: folder == null, DeviceTransferRules.PartPath(target, transferId!))
         {
             ViewId = view.Id,

@@ -103,8 +103,14 @@ internal sealed class RemoteExecRunner : IRemoteExecRunner, IDisposable
             return (RemoteResultCodes.Policy, "這台的 Clode Myriagent 以系統管理員身分執行：遠端指令會有完整的系統管理員權限、不經 UAC，所以不接受。請在那台以一般身分重新開啟 app");
         if (RemoteExecRunRules.CheckFolder(request.Cwd, Directory.Exists) is { } folder)
             return (RemoteResultCodes.Invalid, folder);
+        if (!RemoteExecRules.ShellFits(request.Shell, OperatingSystem.IsMacOS()))
+            return (RemoteResultCodes.Invalid, OperatingSystem.IsMacOS()
+                ? $"這台是 Mac，沒有 {request.Shell}：請改用 --shell zsh（或 bash）"
+                : $"這台是 Windows，沒有 {request.Shell}：請改用 --shell powershell（或 cmd）");
         if (request.Shell == RemoteExecRules.Pwsh && FindPwsh() is null)
-            return (RemoteResultCodes.Invalid, "這台沒有安裝 PowerShell 7（pwsh），請改用 powershell 或 cmd");
+            return (RemoteResultCodes.Invalid, OperatingSystem.IsMacOS()
+                ? "這台沒有安裝 PowerShell 7（pwsh），請改用 zsh 或 bash"
+                : "這台沒有安裝 PowerShell 7（pwsh），請改用 powershell 或 cmd");
         lock (gate)
         {
             if (disposed)
@@ -242,7 +248,7 @@ internal sealed class RemoteExecRunner : IRemoteExecRunner, IDisposable
             return;
         }
 
-        SafeKernelHandle? job = null;
+        RemoteExecJob? job = null;
         Process? process = null;
         try
         {
@@ -277,14 +283,14 @@ internal sealed class RemoteExecRunner : IRemoteExecRunner, IDisposable
 
             // 最低的 CPU 優先權（其他電腦的代理借這台做吃 CPU 的運算時，不影響這台原本的運作）：
             // 工作物件把裡面所有的程序限制成 Idle 等級（指令自己調不回去），只在這台別的程式不用 CPU 時才跑
-            job = LaunchNative.CreateJob(killOnJobClose: true, idlePriority: true);
+            job = RemoteExecJob.Create();
             process = Process.Start(psi) ?? throw new InvalidOperationException("程序沒有啟動");
             // 工作物件建不起來、加不進去時的後備：根程序降下來，之後開的子程序沿用它的等級
             ProcessPriority.TrySetIdle(process.Id);
             var inJob = false;
             try
             {
-                inJob = job != null && LaunchNative.AssignProcessToJobObject(job, process.SafeHandle);
+                inJob = job != null && job.Add(process);
             }
             catch (Exception ex)
             {
@@ -305,7 +311,7 @@ internal sealed class RemoteExecRunner : IRemoteExecRunner, IDisposable
             {
                 try
                 {
-                    if (startedJob is not null && LaunchNative.TerminateJobObject(startedJob, 1))
+                    if (startedJob is not null && startedJob.Terminate())
                         return;
                     started.Kill(entireProcessTree: true);
                 }
@@ -405,7 +411,7 @@ internal sealed class RemoteExecRunner : IRemoteExecRunner, IDisposable
         {
             try
             {
-                var candidate = Path.Combine(dir.Trim().Trim('"'), "pwsh.exe");
+                var candidate = Path.Combine(dir.Trim().Trim('"'), OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh");
                 if (!candidate.StartsWith(@"\\", StringComparison.Ordinal) && File.Exists(candidate))
                     return candidate;
             }
@@ -414,7 +420,9 @@ internal sealed class RemoteExecRunner : IRemoteExecRunner, IDisposable
             }
         }
 
-        var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe");
+        var installed = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe")
+            : "/usr/local/bin/pwsh";
         return File.Exists(installed) ? installed : null;
     }
 

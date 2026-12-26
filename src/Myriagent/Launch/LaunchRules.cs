@@ -1,3 +1,4 @@
+using Myriagent.Agents;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -225,7 +226,8 @@ internal static partial class LaunchRules
         var outputType = Prop("OutputType");
         var windowed = string.Equals(outputType, "WinExe", StringComparison.OrdinalIgnoreCase)
                        || (string.Equals(outputType, "Exe", StringComparison.OrdinalIgnoreCase) && (winForms || wpf));
-        if (!windowed)
+        // WinForms、WPF 只有 Windows 跑得起來
+        if (!windowed || ((winForms || wpf) && !OperatingSystem.IsWindows()))
             return null;
 
         // 多目標（TargetFrameworks）要以 -f 指定一個：有 Windows 的優先，其次第一個不是 netstandard 的；含 MSBuild 屬性參照的不猜
@@ -350,8 +352,9 @@ internal static partial class LaunchRules
         LaunchKind.DotNet => new LaunchCommand("dotnet",
             ["run", "--project", target.ProjectPath, "-c", Configuration(mode), "--no-build", .. FrameworkArgs(target)], target.Directory),
         // 指令碼名稱只會是 ElectronScripts 裡的固定字串，不會帶進專案檔裡的任何文字
-        LaunchKind.Electron => new LaunchCommand(string.IsNullOrWhiteSpace(comSpec) ? "cmd.exe" : comSpec,
+        LaunchKind.Electron when OperatingSystem.IsWindows() => new LaunchCommand(string.IsNullOrWhiteSpace(comSpec) ? "cmd.exe" : comSpec,
             ["/d", "/s", "/c", "npm run " + (ElectronScripts.Contains(target.Script) ? target.Script : ElectronScripts[0])], target.Directory),
+        LaunchKind.Electron => new LaunchCommand("npm", ["run", ElectronScripts.Contains(target.Script) ? target.Script! : ElectronScripts[0]], target.Directory),
         _ => throw new ArgumentOutOfRangeException(nameof(target), target.Kind, null),
     };
 
@@ -364,8 +367,7 @@ internal static partial class LaunchRules
     {
         if (string.Equals(path, folder, StringComparison.OrdinalIgnoreCase))
             return true;
-        var prefix = folder.EndsWith('\\') ? folder : folder + "\\";
-        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        return LocalPathRules.IsUnder(path, folder);
     }
 
     private static string[] FrameworkArgs(LaunchTarget target) => target.Framework is { } f ? ["-f", f] : [];

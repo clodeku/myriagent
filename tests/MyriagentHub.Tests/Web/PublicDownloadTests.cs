@@ -12,6 +12,7 @@ namespace MyriagentHub.Tests.Web;
 public sealed class PublicDownloadTests
 {
     private const string FileName = "Myriagent-Setup-0.2.74.exe";
+    private const string MacFileName = "Myriagent-0.2.75.dmg";
 
     private static string Info(string file = FileName, string version = "0.2.74", object? size = null, string? sha256 = null) => JsonSerializer.Serialize(new
     {
@@ -24,13 +25,13 @@ public sealed class PublicDownloadTests
     });
 
     /// <summary>在主機的資料根放一個安裝檔與說明檔（先放 exe、再放說明檔）</summary>
-    private static byte[] Place(HubTestHost host, int length = 300_000, string? infoOverride = null)
+    private static byte[] Place(HubTestHost host, int length = 300_000, string? infoOverride = null, bool mac = false)
     {
         var bytes = RandomNumberGenerator.GetBytes(length);
         Directory.CreateDirectory(host.Paths.PublicDownloadsDir);
-        File.WriteAllBytes(Path.Combine(host.Paths.PublicDownloadsDir, FileName), bytes);
-        File.WriteAllText(Path.Combine(host.Paths.PublicDownloadsDir, PublicDownloadRules.InfoFileName),
-            infoOverride ?? Info(size: (long)length, sha256: Convert.ToHexStringLower(SHA256.HashData(bytes))), new UTF8Encoding(false));
+        File.WriteAllBytes(Path.Combine(host.Paths.PublicDownloadsDir, mac ? MacFileName : FileName), bytes);
+        File.WriteAllText(Path.Combine(host.Paths.PublicDownloadsDir, mac ? PublicDownloadRules.MacInfoFileName : PublicDownloadRules.InfoFileName),
+            infoOverride ?? Info(file: mac ? MacFileName : FileName, size: (long)length, sha256: Convert.ToHexStringLower(SHA256.HashData(bytes))), new UTF8Encoding(false));
         return bytes;
     }
 
@@ -74,7 +75,7 @@ public sealed class PublicDownloadTests
     [Fact]
     public void 頁面_寫版本大小與雜湊_連到那一個檔_沒有腳本()
     {
-        var html = PublicDownloadRules.Page(new PublicDownloadInfo(FileName, "0.2.74", 54_948_352, new string('b', 64)));
+        var html = PublicDownloadRules.Page(new PublicDownloadInfo(FileName, "0.2.74", 54_948_352, new string('b', 64)), null);
 
         html.Should().Contain("<title>Myriagent 下載</title>");
         html.Should().Contain("href=\"/myriagent/download/" + FileName + "\"");
@@ -82,6 +83,28 @@ public sealed class PublicDownloadTests
         html.Should().Contain(new string('b', 64));
         html.Should().NotContainEquivalentOf("<script", "網站的 CSP 不准腳本");
         html.Should().NotContainEquivalentOf("clode", "這一頁給單機版用：不帶任何 Clode 的字樣");
+        html.Should().NotContain("Mac", "沒有放 Mac 版");
+    }
+
+    [Fact]
+    public void 頁面_兩個平台都有時各有一個下載鈕與安裝說明_只放Mac版也可以()
+    {
+        var windows = new PublicDownloadInfo(FileName, "0.2.74", 54_948_352, new string('b', 64));
+        var mac = new PublicDownloadInfo(MacFileName, "0.2.75", 41_943_040, new string('c', 64));
+        var both = PublicDownloadRules.Page(windows, mac);
+        both.Should().Contain("href=\"/myriagent/download/" + FileName + "\"").And.Contain("href=\"/myriagent/download/" + MacFileName + "\"");
+        both.Should().Contain("版本 0.2.74・52.4 MB").And.Contain("版本 0.2.75・40.0 MB").And.Contain("在 Windows 安裝").And.Contain("在 Mac 安裝").And.Contain("仍要打開");
+        both.Should().NotContainEquivalentOf("<script");
+        PublicDownloadRules.Page(null, mac).Should().NotContain("Windows").And.Contain(MacFileName);
+    }
+
+    [Fact]
+    public void 說明檔_兩個平台的副檔名各收各的()
+    {
+        PublicDownloadRules.Parse(Info(file: MacFileName), mac: true)!.File.Should().Be(MacFileName);
+        PublicDownloadRules.Parse(Info(file: MacFileName)).Should().BeNull();
+        PublicDownloadRules.Parse(Info(), mac: true).Should().BeNull();
+        PublicDownloadRules.Parse(Info(file: "../x.dmg"), mac: true).Should().BeNull();
     }
 
     // ───────────────────────────── 端點 ─────────────────────────────
@@ -90,6 +113,7 @@ public sealed class PublicDownloadTests
     [InlineData("/myriagent")]
     [InlineData("/myriagent/")]
     [InlineData("/myriagent/latest.json")]
+    [InlineData("/myriagent/latest-mac.json")]
     [InlineData("/myriagent/download/" + FileName)]
     public async Task 沒有放安裝檔_沒有這一頁(string path)
     {
@@ -153,8 +177,27 @@ public sealed class PublicDownloadTests
         (await rest.Content.ReadAsByteArrayAsync()).Should().Equal(bytes[100_000..]);
     }
 
+    [Fact]
+    public async Task 放了Mac版_頁面多一個下載_兩個平台各自下載()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        using var client = host.CreateClient(cookies: false);
+        var mac = Place(host, 200_000, mac: true);
+        (await client.Http.GetStringAsync("/myriagent")).Should().Contain(MacFileName).And.NotContain(FileName);
+        using (var none = await client.GetAsync("/myriagent/latest.json"))
+            none.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        var windows = Place(host);
+        (await client.Http.GetStringAsync("/myriagent")).Should().Contain(MacFileName).And.Contain(FileName);
+        using var latest = JsonDocument.Parse(await client.Http.GetStringAsync("/myriagent/latest-mac.json"));
+        latest.RootElement.GetProperty("file").GetString().Should().Be(MacFileName);
+        (await client.Http.GetByteArrayAsync("/myriagent/download/" + MacFileName)).Should().Equal(mac);
+        (await client.Http.GetByteArrayAsync("/myriagent/download/" + FileName)).Should().Equal(windows);
+    }
+
     [Theory]
     [InlineData("other.exe")]
+    [InlineData("other.dmg")]
     [InlineData("latest.json")]
     [InlineData("myriagent-setup-0.2.74.exe")]
     [InlineData("..%2F..%2Fdb%2Fhub.db")]

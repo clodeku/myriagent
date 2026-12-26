@@ -165,13 +165,13 @@ internal static class ReleaseManifestRules
 
     /// <summary>
     /// 產生 manifest 原文（設計 6.2；發佈工具 myriagent-release 與測試夾具共用）。欄位順序固定：schema、name、release、version、build、commit、
-    /// createdAt（UTC，yyyy-MM-ddTHH:mm:ssZ）、entry、minRuntime、protocolVersion、zip、zipSha256、fileCount、totalBytes、files；
+    /// createdAt（UTC，yyyy-MM-ddTHH:mm:ssZ）、platform（只有 Mac 的有）、entry、minRuntime、protocolVersion、zip、zipSha256、fileCount、totalBytes、files；
     /// files 依路徑的序數排序（zip 項目照同樣的順序寫入）。Newtonsoft 縮排兩格、換行一律 \n、無 BOM 的 UTF-8、結尾沒有換行。
     /// zip 檔名、fileCount、totalBytes 由這裡算。路徑不合法（含不成對的代理字元）、大小超出範圍、不分大小寫重複或檔案與資料夾同名丟 <see cref="ArgumentException"/>；
     /// 產出一定再經 <see cref="TryParse"/> 讀一次，讀不回來（例如 commit 不以 build 開頭、entry 不在清單、release 是開發版）丟 <see cref="InvalidOperationException"/>
     /// </summary>
     public static byte[] Build(ReleaseIdentity identity, string commit, DateTimeOffset createdAt, string entry,
-        ReleaseRuntime minRuntime, int protocolVersion, string zipSha256, IReadOnlyList<ReleaseFile> files)
+        ReleaseRuntime minRuntime, int protocolVersion, string zipSha256, IReadOnlyList<ReleaseFile> files, string? platform = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(commit);
@@ -204,12 +204,16 @@ internal static class ReleaseManifestRules
             ["entry"] = entry,
             ["minRuntime"] = new JObject { ["name"] = minRuntime.Name, ["version"] = minRuntime.Version.ToString() },
             ["protocolVersion"] = protocolVersion,
-            ["zip"] = $"myriagent-{identity.Release}.zip",
+            // 不經 FileNames（它先檢查 release 的名稱）：不合法的一律由下面讀回來的那一步擋
+            ["zip"] = platform == null ? $"myriagent-{identity.Release}.zip" : $"myriagent-{identity.Release}-{platform}.zip",
             ["zipSha256"] = zipSha256,
             ["fileCount"] = sorted.Count,
             ["totalBytes"] = sorted.Sum(f => f.Size),
             ["files"] = new JArray(sorted.Select(f => new JObject { ["path"] = f.Path, ["size"] = f.Size, ["sha256"] = f.Sha256 })),
         };
+        // Windows 的不寫 platform：和只有 Windows 版時逐位元組相同，還沒換版的桌面照樣讀得懂
+        if (platform != null)
+            root.Property("createdAt")!.AddAfterSelf(new JProperty("platform", platform));
         // JsonTextWriter 縮排時的換行取自 TextWriter.NewLine（Windows 預設 \r\n）：明確設成 \n，產出跟作業系統無關
         var text = new StringWriter(CultureInfo.InvariantCulture) { NewLine = "\n" };
         using (var writer = new JsonTextWriter(text) { Formatting = Formatting.Indented })
@@ -272,8 +276,15 @@ internal static class ReleaseManifestRules
             return Fail("minRuntime 不合法", out error);
         if (Int(root, "protocolVersion") is not { } protocolVersion || protocolVersion < 1)
             return Fail("protocolVersion 不合法", out error);
+        string? platform = null;
+        if (root["platform"] is { } platformToken)
+        {
+            platform = platformToken is JValue { Type: JTokenType.String } ? (string?)platformToken : null;
+            if (platform != ReleasePlatforms.Mac)
+                return Fail("不認得的 platform", out error);
+        }
         var zip = Str(root, "zip");
-        if (zip != $"myriagent-{identity.Release}.zip")
+        if (zip != ReleasePackageRules.FileNames(identity.Release, platform).Zip)
             return Fail("zip 檔名與 release 不符", out error);
         var zipSha = Str(root, "zipSha256");
         if (!IsSha256(zipSha))
@@ -301,7 +312,7 @@ internal static class ReleaseManifestRules
         if (Long(root, "totalBytes") != total || Int(root, "fileCount") != files.Count)
             return Fail("totalBytes 或 fileCount 與清單不符", out error);
 
-        manifest = new ReleaseManifest(identity, commit, entry, new ReleaseRuntime(runtimeName, runtimeVersion), protocolVersion, zip!, zipSha, total, files);
+        manifest = new ReleaseManifest(identity, commit, entry, new ReleaseRuntime(runtimeName, runtimeVersion), protocolVersion, zip!, zipSha, total, files, platform);
         return true;
     }
 

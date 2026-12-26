@@ -129,11 +129,19 @@ internal static class FileBrowser
         }
     }
 
+#if !MACOS
     /// <summary>自然排序（檔名裡的數字依數值比：img2 在 img10 前面）</summary>
     public static int NaturalCompare(string? a, string? b) => StrCmpLogicalW(a ?? string.Empty, b ?? string.Empty);
 
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int StrCmpLogicalW(string x, string y);
+#else
+    private static readonly StringComparer Natural = StringComparer.Create(System.Globalization.CultureInfo.CurrentCulture,
+        System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.NumericOrdering);
+
+    /// <summary>自然排序（檔名裡的數字依數值比：img2 在 img10 前面）</summary>
+    public static int NaturalCompare(string? a, string? b) => Natural.Compare(a ?? string.Empty, b ?? string.Empty);
+#endif
 
     /// <summary>@ 檔案提示：在根目錄的檔案索引中模糊搜尋（索引過期就在背景重建，這次先用舊的）</summary>
     public static async Task<List<FileSearchResult>> SearchAsync(string root, string query, CancellationToken ct)
@@ -214,7 +222,7 @@ internal static class FileBrowser
     /// <summary>模糊搜尋排序（純函式）：檔名命中優先、連續命中與單字開頭加分、路徑短的優先</summary>
     internal static List<FileSearchResult> Search(IReadOnlyList<string> relativePaths, string root, string query, int max)
     {
-        var q = (query ?? string.Empty).Trim().Replace('/', '\\');
+        var q = (query ?? string.Empty).Trim().Replace(OperatingSystem.IsWindows() ? '/' : '\\', Path.DirectorySeparatorChar);
         var scored = new List<FileSearchResult>();
         foreach (var rel in relativePaths)
         {

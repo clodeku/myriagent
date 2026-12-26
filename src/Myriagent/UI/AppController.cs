@@ -17,7 +17,6 @@ using Myriagent.SystemStatus;
 using Myriagent.Sync;
 using Myriagent.Update;
 using Myriagent.Voice;
-using Microsoft.Win32;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.UI;
@@ -26,15 +25,11 @@ namespace Myriagent.UI;
 /// app 的生命週期與 WinForms 外殼：建立各服務（CLI、帳戶、中樞、縮圖）、主視窗、彈出視窗、系統匣；實作中樞需要的宿主能力。
 /// 關閉主視窗時（設定允許）縮到系統匣、對話在背景繼續；從系統匣「結束」才真正離開。
 /// </summary>
-internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdateShell, IWindowHost
+internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWindowHost
 {
     private readonly SynchronizationContext ui;
     private readonly HttpClient http;
-    private readonly NotifyIcon tray;
 
-    /// <summary>主視窗工作列按鈕的進度與疊加數字（執行中綠色流動、等你回應琥珀色；TaskbarRules）</summary>
-    private readonly TaskbarProgress taskbar = new();
-    private readonly TrayIconBadge trayBadge = new();
     private readonly List<PopoutForm> popouts = new();
     private readonly MainForm mainForm;
 
@@ -81,8 +76,7 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
     {
         this.appStartup = appStartup;
         // 建立任何控制項之前就裝好 WinForms 同步內容：帳戶初始化的 await 要回到 UI 執行緒（中樞與帳戶狀態只在 UI 執行緒讀寫）
-        if (SynchronizationContext.Current is not WindowsFormsSynchronizationContext)
-            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        InstallUiContext();
         ui = SynchronizationContext.Current!;
         AgentWebView.PrewarmEnvironment();
         Settings = AppSettings.Load();
@@ -143,14 +137,15 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         // 儀表板的健康度：各帳戶每次對話都會載入的指示、記憶、skill、MCP，與電腦層級的指示檔要不要合併（只讀）
         Hub.AttachHealth(new HealthScanner(new HealthMachine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))));
         // 排程頁：這台的 Windows 排程（工作排程器的 COM，只讀；快速操作才改），紀錄在 <資料根目錄>\schedules\
-        Hub.AttachSchedules(new Myriagent.Schedules.TaskSchedulerReader(new[] { Path.Combine(AppPaths.Root, "conversations") }), Path.Combine(AppPaths.Root, "schedules"));
+        Hub.AttachSchedules(CreateScheduleReader(new[] { Path.Combine(AppPaths.Root, "conversations") }), Path.Combine(AppPaths.Root, "schedules"));
         // 排程的回溯（S2）：各帳戶的 CLI 對話紀錄裡建立排程的指令（只讀、背景執行緒）
         Hub.AttachScheduleTranscripts(Hub.DefaultTranscriptRoots);
         // 輸入區的語音訊息：錄音在這台以 faster-whisper 轉成逐字稿，連錄音檔交給代理（不呼叫 Windows 的語音輸入）
         Hub.AttachVoice(voiceTranscriber);
         // 代理主機（對話的 CLI 一律經它開，沒有開關；第一次要開程序時才啟動主機，開不起來自動退回直接開）：每個資料根目錄各自一個。
         // 診斷用：環境變數 MYRIAGENT_AGENT_DIRECT_CLI=1 時不接主機（這次執行的 CLI 都直接開；上一版留在主機的程序沒有人接回，主機逾時自己結束）
-        if (Environment.GetEnvironmentVariable("MYRIAGENT_AGENT_DIRECT_CLI") != "1")
+        // Mac 沒有代理主機（它是 .NET Framework 的小程序）：CLI 一律直接開
+        if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("MYRIAGENT_AGENT_DIRECT_CLI") != "1")
         {
             agentHost = new Myriagent.Agents.AgentHostClient(Path.Combine(AppContext.BaseDirectory, Myriagent.Agents.AgentHostClient.ExecutableName),
                 AppPaths.Root, Path.Combine(AppPaths.LogDirectory, "agent-host.log"));
@@ -196,38 +191,24 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         // 正在和其他電腦傳檔案時 app 自我更新不自動重啟（AppRestartBlocker.FileTransfer）
         Hub.AttachFileTransferActivity(() => Myriagent.Sync.FileTransferActivity.Active);
         Sync.AttachRemoteExec(remoteExec);
-        var remoteTool = Path.Combine(AppContext.BaseDirectory, RemoteExecHubRules.ToolFileName);
+        var remoteTool = Path.Combine(ToolDirectory, RemoteExecHubRules.ToolFileName);
         var installLayout = Myriagent.Update.InstallLayout.Resolve();
         var remoteSync = Sync;
         Hub.AttachRemoteExecIssuer(new RemoteExecIssuerInfo(remoteExec.PipeName, remoteExec.TokenFor,
-            File.Exists(remoteTool) ? RemoteExecHubRules.StableToolDirectory(AppContext.BaseDirectory, installLayout.VersionsDirectory, installLayout.Current, File.Exists) : null,
+            File.Exists(remoteTool) ? RemoteExecHubRules.StableToolDirectory(ToolDirectory, installLayout.VersionsDirectory, installLayout.Current, File.Exists) : null,
             () => remoteSync.IsPairedSnapshot));
         // 定時訊息（myriagent-schedule，AgentHub.TimedMessages.cs）：同一條管道、同一個對話權杖，在 UI 執行緒處理
         remoteExec.TimedHandler = (conversationId, args) => InvokeOnUiAsync(() => Hub.HandleTimedCli(conversationId, args));
         // 電腦選單的喇叭音量、立即關閉螢幕（2026-11-17，AgentHub.DeviceControl.cs）
-        Hub.AttachDeviceControls(new Myriagent.SystemStatus.WindowsDeviceControls());
+        Hub.AttachDeviceControls(CreateDeviceControls());
         // 對話之間互送訊息（myriagent-remote conversations／send，2026-11-15）：在 UI 執行緒開始，等那台結果時不卡住 UI 執行緒
         remoteExec.ConversationHandler = (conversationId, request, directory)
             => InvokeOnUiAsync(() => Hub.HandleConversationCli(conversationId, request, directory)).Unwrap();
         // 在電腦之間傳檔案（myriagent-remote push／pull，2026-11-15）：中樞在背景執行緒做，碰到狀態時自己回 UI 執行緒
         remoteExec.FileHandler = (conversationId, request, directory, status, ct) => Hub.HandleFilesCli(conversationId, request, directory, status, ct);
-        Hub.TimedToolAvailable = File.Exists(Path.Combine(AppContext.BaseDirectory, TimedHubRules.ToolFileName));
+        Hub.TimedToolAvailable = File.Exists(Path.Combine(ToolDirectory, TimedHubRules.ToolFileName));
         remoteExec.StartPipe();
-        // 遠端桌面（docs/sync-protocol.md 14.16）：被看時以 GDI 擷取、SendInput 注入，主螢幕上方顯示提示列（不出現在傳出去的畫面）
-        // 鎖定畫面、UAC 的確認畫面一般權限擷取不到：裝了鎖定畫面支援的服務時改向它的幫手要畫面（SecureDeskScreen；沒裝就和以前一樣只說明原因）
-        Hub.AttachRemoteDesk(Sync,
-            () => new Myriagent.RemoteDesk.SecureDeskScreen(new Myriagent.RemoteDesk.DxgiDeskScreen(),
-                new Myriagent.RemoteDesk.SecureDeskCapture(Myriagent.RemoteDesk.DeskServiceManager.IsInstalled,
-                    Myriagent.Remote.DeskServiceRules.PipeNameOf(Myriagent.Remote.DeskServiceRules.ServiceName))),
-            (text, disconnect) => RemoteDeskBanner.ShowFor(text, disconnect));
-        Sync.AttachDesk(Hub.DeskEndpoint);
-        // 遠端桌面的鎖定畫面支援（docs/web-protocol.md 的 deskService）：系統服務的安裝與狀態。設定頁的那一區每台都看得到
-        // （之前只給設了 MYRIAGENT_DESK_SERVICE=1 的），要不要裝由使用者在那台按、同意 UAC。
-        // 裝好的服務之後由它自己驗簽章更新：app 啟動 90 秒後看一次
-        var deskTrustSource = Sync;
-        Hub.AttachDeskService(new Myriagent.RemoteDesk.DeskServiceManager(AppContext.BaseDirectory, () => deskTrustSource.DeskTrust),
-            autoUpdateAfter: TimeSpan.FromSeconds(90),
-            preview: true);
+        AttachRemoteDesk();
         Accounts.UsagePollPolicy = Sync;
         Sync.StatusChanged += OnSyncStatusChanged;
         // 升級後第一次啟動：補上 Antigravity、Grok 的本機預設帳戶（各只補一次；帳戶清單這次唯讀時下次再補）
@@ -262,44 +243,21 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         if (draftLeftovers.Count > 0)
             _ = Task.Run(() => DeleteDraftLeftovers(store, draftLeftovers));
 
-        tray = new NotifyIcon
-        {
-            Icon = trayBadge.Base,
-            Text = "Clode Myriagent",
-            Visible = true,
-            ContextMenuStrip = BuildTrayMenu(),
-        };
-        tray.DoubleClick += (_, _) => ShowMain();
-        // 點通知：對話的通知回到那個對話；沒有對話的（CLI 換版彙總、背景執行的提示）只開主視窗
-        tray.BalloonTipClicked += (_, _) => ShowConversation(lastNotifiedConversation);
+        CreateTray();
 
         mainForm = new MainForm(this);
-        MainForm = mainForm;
+        SetMainForm(mainForm);
         // 多視窗：開新視窗、拖曳分頁放開時看游標在哪個視窗（AgentHub.Windows.cs）
         Hub.AttachWindows(this);
         ProbeRunner.AttachIfRequested(this, mainForm, startup);
         // 同步在主視窗第一次載入 2.5 秒後才啟動；一直沒有載入（WebView 初始化失敗）時 10 秒後也啟動（Start 只有第一次有效）
         mainForm.ViewLoaded += OnFirstViewLoaded;
         ScheduleSyncStart(SyncStartupRules.FallbackDelay);
-        // 網路恢復、從睡眠喚醒：請同步引擎立刻重試（離線退避中才有作用；事件在背景執行緒觸發，協調者自己轉回 UI 執行緒）
-        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        // 網路恢復、從睡眠喚醒、系統切換深淺色、沒有人看得到畫面（鎖定、螢幕關閉）
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         syncEventsAttached = true;
-        // Windows 切換深淺色時，主題「跟隨系統」的標題列與底色跟著換（網頁自己以 prefers-color-scheme 切換）
-        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
-        // 沒有人看得到畫面時（鎖定、螢幕關閉）網頁不畫（ScreenPresenceRules）。探針模式不接：探針要截圖，跑探針時電腦常是鎖著的
-        // （MYRIAGENT_AGENT_PROBE_PRESENCE=1 時照接：在真的 WebView2 裡驗證鎖定時停畫、頁面照樣載入）
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MYRIAGENT_AGENT_PROBE"))
-            || Environment.GetEnvironmentVariable("MYRIAGENT_AGENT_PROBE_PRESENCE") == "1")
-        {
-            screenPresence = new ScreenPresence(mainForm, () => Hub.RemoteDeskActive);
-            screenPresence.Changed += AgentWebView.SetScreenUnseen;
-            Hub.RemoteDeskActiveChanged = screenPresence.Refresh;
-            if (lastDisplayState is { } display)
-                screenPresence.OnDisplayState(display);
-            AgentWebView.SetScreenUnseen(screenPresence.Unseen);
-        }
+        AttachSystemEvents();
         // Start() 同步送出一次狀態（網頁狀態的 blocker 讀 AnyWindowForeground）：主視窗要先建立
         updateCoordinator.Start();
         // WebView2 環境已在最前面預熱；介面初始化排到訊息迴圈開始後才執行：缺少執行階段時環境工作會同步失敗，
@@ -408,56 +366,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         _ => true,
     };
 
-    /// <summary>系統匣選單：每次打開時重建，列出每個帳戶目前的用量（不必開視窗就能快速監看）</summary>
-    private ContextMenuStrip BuildTrayMenu()
-    {
-        var menu = new ContextMenuStrip();
-        menu.Opening += (_, _) =>
-        {
-            menu.Items.Clear();
-            menu.Items.Add("開啟 Clode Myriagent", null, (_, _) => ShowMain());
-            menu.Items.Add("開新視窗", null, (_, _) => OpenNewWindow());
-            menu.Items.Add("帳戶儀表板", null, (_, _) => ShowDashboard());
-            menu.Items.Add(new ToolStripSeparator());
-            foreach (var account in Accounts.Accounts)
-            {
-                var usage = Accounts.GetUsage(account.Id);
-                var windows = usage?.Windows.Take(3).Select(w => $"{w.Label} {w.Percent:0}%").ToList() ?? new List<string>();
-                var state = Accounts.GetState(account.Id);
-                var text = windows.Count > 0
-                    ? $"{account.Label}：{string.Join("・", windows)}{(usage!.Stale ? "（可能過時）" : string.Empty)}"
-                    : $"{account.Label}：{state.StatusText}";
-                // 點了開啟帳戶儀表板。不能設成停用：停用的項目一律畫成灰字，用量警示的紅字會被蓋掉
-                var item = new ToolStripMenuItem(text, null, (_, _) => ShowDashboard());
-                if (usage?.Windows.Any(w => w.Percent >= 80 || w.Locked) == true)
-                    item.ForeColor = Color.FromArgb(0xD9, 0x4B, 0x3F);
-                menu.Items.Add(item);
-            }
-            int running = Hub.RunningCount;
-            if (running > 0)
-                menu.Items.Add(new ToolStripMenuItem($"執行中的對話：{running}") { Enabled = false });
-            int background = Hub.BackgroundWaitingCount;
-            if (background > 0)
-                menu.Items.Add(new ToolStripMenuItem($"等背景工作回報的對話：{background}") { Enabled = false });
-            // 同步：狀態、暫停／繼續同步、暫停／恢復遠端操作（未配對時沒有）
-            var syncItems = TraySyncRules.Items(Sync.Status, Sync.IsPaired, Settings.Sync.Paused, Settings.Sync.RemotePaused, Sync.Backfill, Sync.BackfillPaused);
-            if (syncItems.Count > 0)
-            {
-                menu.Items.Add(new ToolStripSeparator());
-                foreach (var syncItem in syncItems)
-                {
-                    var action = syncItem.Action;
-                    EventHandler? onClick = syncItem.Enabled ? (_, _) => OnTraySyncAction(action) : null;
-                    menu.Items.Add(new ToolStripMenuItem(syncItem.Text, null, onClick) { Enabled = syncItem.Enabled });
-                }
-            }
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("結束", null, (_, _) => _ = ExitAsync());
-        };
-        menu.Items.Add("開啟 Clode Myriagent");   // 讓選單第一次也會觸發 Opening（空選單不會打開）
-        return menu;
-    }
-
     private void OnTraySyncAction(TraySyncAction action)
     {
         if (Exiting)
@@ -517,29 +425,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         syncStartTimers.Clear();
     }
 
-    private ScreenPresence? screenPresence;
-    private int? lastDisplayState;
-
-    private void DisposeScreenPresence()
-    {
-        Hub.RemoteDeskActiveChanged = null;
-        screenPresence?.Dispose();
-        screenPresence = null;
-    }
-
-    /// <summary>主視窗收到螢幕開關的通知（MainForm.WndProc；ScreenPresence 還沒建立時先記著）</summary>
-    internal void OnDisplayState(int state)
-    {
-        lastDisplayState = state;
-        screenPresence?.OnDisplayState(state);
-    }
-
-    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
-    {
-        if (e.Mode == PowerModes.Resume)
-            Sync.OnSystemResumed();
-    }
-
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
     {
         if (e.IsAvailable)
@@ -553,7 +438,7 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         if (!syncEventsAttached)
             return;
         syncEventsAttached = false;
-        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        DetachPowerEvents();
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
     }
@@ -803,19 +688,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         form.Activate();
     }
 
-    public void ShowTrayHintOnce()
-    {
-        if (trayHintShown)
-            return;
-        trayHintShown = true;
-        var running = Hub.RunningCount;
-        // 這則提示蓋掉了前一則通知：點它只開主視窗，之後的 CLI 彙總也不再和前一則合併
-        lastTrayNotice = null;
-        lastNotifiedConversation = null;
-        tray.ShowBalloonTip(4000, "Clode Myriagent 仍在背景執行",
-            running > 0 ? $"還有 {running} 個對話在執行；雙擊系統匣圖示可回到視窗" : "雙擊系統匣圖示可回到視窗；在選單按「結束」才會完全關閉", ToolTipIcon.None);
-    }
-
     // ───────────────────────────── IAgentHost ─────────────────────────────
 
     public void BeginInvoke(Action action) => ui.Post(_ =>
@@ -832,49 +704,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
 
     private Form OwnerOf(IAgentView view) => FormOfView(view.Id) ?? mainForm;
 
-    public IReadOnlyList<string> PickFiles(IAgentView view)
-    {
-        using var dialog = new OpenFileDialog
-        {
-            Title = "選擇要附加的檔案",
-            Multiselect = true,
-            Filter = "所有檔案 (*.*)|*.*|圖片|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.tif;*.tiff|影片|*.mp4;*.mov;*.m4v;*.avi;*.mkv;*.webm;*.wmv|"
-                     + "文件|*.pdf;*.doc;*.docx;*.xls;*.xlsx;*.csv;*.ppt;*.pptx;*.txt;*.md;*.json;*.xml",
-        };
-        return dialog.ShowDialog(OwnerOf(view)) == DialogResult.OK ? dialog.FileNames : Array.Empty<string>();
-    }
-
-    public string? PickFolder(IAgentView view, string? initialDirectory)
-    {
-        using var dialog = new FolderBrowserDialog
-        {
-            Description = "選擇代理的工作資料夾（代理會在這個資料夾讀寫檔案）",
-            UseDescriptionForTitle = true,
-            ShowNewFolderButton = true,
-        };
-        // 起始資料夾存不存在在背景確認、最多等 2 秒（網路磁碟離線時 Directory.Exists 會卡到 SMB 逾時）；確認不了就不指定
-        if (!string.IsNullOrWhiteSpace(initialDirectory) && PathProbe.Check(() => Directory.Exists(initialDirectory), PathProbe.ShortTimeout) == true)
-            dialog.InitialDirectory = initialDirectory;
-        return dialog.ShowDialog(OwnerOf(view)) == DialogResult.OK ? dialog.SelectedPath : null;
-    }
-
-    public string? PickSaveFile(IAgentView view, string fileName)
-    {
-        var extension = Path.GetExtension(fileName);
-        using var dialog = new SaveFileDialog
-        {
-            Title = "另存新檔",
-            FileName = fileName,
-            // 預設存到「下載」；這台沒有時由對話框自己決定
-            InitialDirectory = KnownDownloadsFolder() ?? string.Empty,
-            Filter = string.IsNullOrEmpty(extension) ? "所有檔案 (*.*)|*.*" : $"{extension.TrimStart('.').ToUpperInvariant()} 檔案 (*{extension})|*{extension}|所有檔案 (*.*)|*.*",
-            AddExtension = !string.IsNullOrEmpty(extension),
-            DefaultExt = extension.TrimStart('.'),
-            OverwritePrompt = true,
-        };
-        return dialog.ShowDialog(OwnerOf(view)) == DialogResult.OK ? dialog.FileName : null;
-    }
-
     /// <summary>使用者的「下載」資料夾（%USERPROFILE%\Downloads）；不存在回 null</summary>
     private static string? KnownDownloadsFolder()
     {
@@ -883,69 +712,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
             return null;
         var downloads = Path.Combine(profile, "Downloads");
         return Directory.Exists(downloads) ? downloads : null;
-    }
-
-    public void OpenWithShell(string target)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose();
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            MessageBox.Show(mainForm, $"無法開啟：{ex.Message}", "Clode Myriagent", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    public void RevealInExplorer(string path) => _ = RevealInExplorerAsync(path);
-
-    /// <summary>
-    /// 檔案就選取、資料夾就開啟。是不是檔案在背景確認（網路磁碟離線時 File.Exists 會卡到 SMB 逾時，不能卡住 UI 執行緒）；
-    /// 確認不了就用 /select（只選取，不會開啟或執行檔案）
-    /// </summary>
-    private async Task RevealInExplorerAsync(string path)
-    {
-        var isFile = await PathProbe.CheckAsync(() => File.Exists(path), PathProbe.ShortTimeout);
-        try
-        {
-            var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
-            psi.Arguments = isFile != false ? $"/select,\"{path}\"" : $"\"{path}\"";
-            Process.Start(psi)?.Dispose();
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            MessageBox.Show(mainForm, $"無法開啟檔案總管：{ex.Message}", "Clode Myriagent", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    public void CopyText(string text)
-    {
-        try
-        {
-            Clipboard.SetText(text);
-        }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ThreadStateException)
-        {
-            Log.Warn($"複製失敗：{ex.Message}");
-        }
-    }
-
-    public bool CopyFile(string path)
-    {
-        try
-        {
-            var data = new DataObject();
-            data.SetFileDropList([path]);
-            // 貼上時是複製、不是搬移（DROPEFFECT_COPY）
-            data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1)));
-            Clipboard.SetDataObject(data, copy: true);
-            return true;
-        }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ThreadStateException)
-        {
-            Log.Warn($"複製檔案失敗：{ex.Message}");
-            return false;
-        }
     }
 
     public void OpenPopout(string conversationId) => OpenPopout(conversationId, null);
@@ -991,20 +757,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
 
     public bool IsViewForeground(string viewId) => FormOfView(viewId) is { } form && IsInForeground(form);
 
-    /// <summary>
-    /// 系統通知。對話的通知點了回到那個對話；〔熱更新〕中樞在一波 CLI 換版都處理完後送的彙總（conversationId 為 null，
-    /// 不逐一通知各對話）點了開主視窗，同時到的幾則（Claude Code 與 Codex 一起更新）合併成一則（AppControllerRules.NextTrayNotice）
-    /// </summary>
-    public void Notify(string title, string message, string? conversationId)
-    {
-        var notice = AppControllerRules.NextTrayNotice(lastTrayNotice, title, message, conversationId, DateTime.UtcNow);
-        lastTrayNotice = notice;
-        lastNotifiedConversation = notice.ConversationId;
-        // 氣球提示的內容不能是空字串（ShowBalloonTip 會丟例外）
-        tray.ShowBalloonTip((int)AppControllerRules.BalloonDuration.TotalMilliseconds, notice.Title,
-            notice.Message.Length == 0 ? " " : notice.Message, ToolTipIcon.None);
-    }
-
     public void RequestAttention(IReadOnlyCollection<string> viewIds)
     {
         // 藏到系統匣的視窗沒有工作列按鈕，閃了也看不到：只閃看得到的；沒有任何看得到的視窗顯示這個對話就閃主視窗
@@ -1031,37 +783,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
             popout.ApplyTheme(dark);
         // 換主題時標題列連外框一起設回主題的灰：狀態的外框再蓋回去
         ApplyWindowBorders();
-    }
-
-    /// <summary>Windows 切換深淺色（WM_SETTINGCHANGE「ImmersiveColorSet」，類別是 General）：主題跟隨系統時重新套用</summary>
-    private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
-    {
-        if (e.Category == UserPreferenceCategory.General && Settings.Theme == "system" && !Exiting && !mainForm.IsDisposed)
-            ApplyTheme(Settings.Theme);
-    }
-
-    public void UpdateTray(string tooltip, int running, int waiting)
-    {
-        try
-        {
-            tray.Text = tooltip;
-        }
-        catch (ArgumentException)
-        {
-            tray.Text = "Clode Myriagent";
-        }
-        // 系統匣圖示右下角的狀態點（縮到系統匣時看不到工作列按鈕）：狀態變了才換圖示
-        trayBadge.Apply(tray, TrayBadgeRules.Decide(running, waiting));
-        // 建構期間中樞就可能呼叫（主視窗還沒建）：那時只記系統匣的文字
-        if (mainForm is { IsDisposed: false })
-            taskbar.Apply(mainForm, TaskbarRules.Decide(running, waiting, Settings.VisualEffects));
-    }
-
-    /// <summary>主視窗的工作列按鈕重建了（顯示出來、Explorer 重開）：照最後的狀態重設進度與疊加數字</summary>
-    public void ReapplyTaskbar()
-    {
-        if (mainForm is { IsDisposed: false })
-            taskbar.Reapply(mainForm);
     }
 
     // ───────────────────────────── app 自我更新（IAppUpdateShell）─────────────────────────────
@@ -1240,7 +961,7 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
     {
         // 中樞收尾最多 8 秒，這段期間不能讓 npm 開始換檔
         Cli.BeginShutdown();
-        tray.Visible = false;   // 收尾期間（最多 8 秒）不能再從系統匣叫出已停止運作的視窗
+        HideTray();   // 收尾期間（最多 8 秒）不能再從系統匣叫出已停止運作的視窗
         if (mainForm.Visible)
             Settings.Window = mainForm.CapturePlacement();
         mainForm.Hide();
@@ -1306,12 +1027,7 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         Accounts.Dispose();
         Cli.Dispose();
         Thumbnails.Dispose();
-        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-        DisposeScreenPresence();
-        tray.Visible = false;
-        tray.Dispose();
-        taskbar.Dispose();
-        trayBadge.Dispose();
+        DisposePlatform();
         foreach (var popout in popouts.ToList())
             popout.Close();
         // 另外開的視窗：Exiting 已設定，關閉時留著設定（ExtraClosingAction.Keep）
@@ -1337,19 +1053,6 @@ internal sealed class AppController : ApplicationContext, IAgentHost, IAppUpdate
         Log.Info($"清除上次沒送出的草稿資料夾：{deleted}／{conversationIds.Count}");
     }
 
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-            DisposeScreenPresence();
-            DetachSyncEvents();
-            StopSyncStartTimers();
-            tray.Dispose();
-            http.Dispose();
-        }
-        base.Dispose(disposing);
-    }
 }
 
 /// <summary>Program 交給 AppController 的啟動資訊（app 自我更新）</summary>

@@ -51,7 +51,7 @@ internal static class RemoteExecRunRules
         if (folder.StartsWith(@"\\", StringComparison.Ordinal) || folder.StartsWith("//", StringComparison.Ordinal))
             return "工作資料夾不能是網路路徑";
         if (!Path.IsPathFullyQualified(folder))
-            return "工作資料夾要是完整的路徑（例如 C:\\Users\\me\\project）";
+            return $"工作資料夾要是完整的路徑（例如 {(OperatingSystem.IsWindows() ? "C:\\Users\\me\\project" : "/Users/me/project")}）";
         return exists(folder) ? null : $"這台電腦上沒有資料夾「{folder}」";
     }
 
@@ -98,6 +98,10 @@ internal static class RemoteExecRunRules
                     PowerShellScript(request.Command));
             case RemoteExecRules.Cmd:
                 return new RemoteExecLaunch(cmdPath, [], CmdArguments(request.Command), null, null);
+            case RemoteExecRules.Zsh:
+            case RemoteExecRules.Bash:
+                // nice 20：一開始就是最低的 CPU 優先權，之後開的子程序沿用
+                return new RemoteExecLaunch("/usr/bin/nice", ["-n", "20", "/bin/" + request.Shell, "-c", request.Command], null, null, null);
             default:
                 throw new ArgumentOutOfRangeException(nameof(request), request.Shell, "不認得的殼層");
         }

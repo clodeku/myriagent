@@ -1,3 +1,4 @@
+using Myriagent.Agents;
 using System.Runtime.InteropServices;
 using Myriagent.Core;
 using Myriagent.Remote;
@@ -39,6 +40,7 @@ internal interface IRemoteFolderFileSystem
     string? FinalPath(string normalizedPath);
 }
 
+#if !MACOS
 /// <summary>真的檔案系統（Windows）</summary>
 internal sealed class WindowsRemoteFolderFileSystem : IRemoteFolderFileSystem
 {
@@ -195,6 +197,7 @@ internal sealed class WindowsRemoteFolderFileSystem : IRemoteFolderFileSystem
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
 }
+#endif
 
 /// <summary>
 /// 遠端選的資料夾（setFolder、conversationCreate 的 folder；WP4.4 計畫 D18、設計 8.7）在背景執行緒、整體逾時內檢查：
@@ -216,6 +219,13 @@ internal static class RemoteFolderProbe
     /// <summary>整體逾時（D18）。和這台自己送出時的檢查一樣 5 秒：2 秒在電腦滿載時會把好好的資料夾當成無法存取（2026-12-23）</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>這台電腦的檔案系統（Mac 版的在 Myriagent.Mac 的 Platform/RemoteFiles.Mac.cs）</summary>
+#if MACOS
+    internal static IRemoteFolderFileSystem DefaultFileSystem => Platform.MacRemoteFolderFileSystem.Instance;
+#else
+    internal static IRemoteFolderFileSystem DefaultFileSystem => WindowsRemoteFolderFileSystem.Instance;
+#endif
+
     /// <param name="context">
     /// 禁止清單用的資料夾，在呼叫端（中樞的 UI 執行緒）組好的原始路徑：中樞的狀態只能在 UI 執行緒讀，展開在背景做
     /// </param>
@@ -225,7 +235,7 @@ internal static class RemoteFolderProbe
         ArgumentNullException.ThrowIfNull(context);
         if (!RemoteHandlerRules.LooksLikeLocalDrivePath(path))
             return Task.FromResult(NotLocalPath());
-        return CheckInBackgroundAsync(path!, context, timeout, fileSystem ?? WindowsRemoteFolderFileSystem.Instance);
+        return CheckInBackgroundAsync(path!, context, timeout, fileSystem ?? DefaultFileSystem);
     }
 
     private static async Task<RemoteFolderCheck> CheckInBackgroundAsync(string path, RemoteFolderContext context, TimeSpan timeout, IRemoteFolderFileSystem fs)
@@ -322,7 +332,9 @@ internal static class RemoteFolderProbe
     }
 
     private static RemoteFolderCheck NotLocalPath()
-        => new(RemoteFolderVerdict.Invalid, null, "資料夾要是這台電腦本機磁碟的完整路徑（「磁碟代號:\\」開頭）");
+        => new(RemoteFolderVerdict.Invalid, null, LocalPathRules.Host == LocalPathStyle.Windows
+            ? "資料夾要是這台電腦本機磁碟的完整路徑（「磁碟代號:\\」開頭）"
+            : "資料夾要是這台電腦的完整路徑（「/」開頭）");
 
     private static RemoteFolderCheck Forbidden()
         => new(RemoteFolderVerdict.Policy, null, "這個資料夾不能從遠端選（程式資料、帳戶設定、金鑰或瀏覽器資料）");

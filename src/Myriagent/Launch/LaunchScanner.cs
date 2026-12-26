@@ -93,7 +93,7 @@ internal sealed class LaunchScanner : ILaunchScanner
     {
         try
         {
-            return Path.GetPathRoot(folder) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network;
+            return new DriveInfo(LocalPathRules.VolumeQuery(folder)).DriveType == DriveType.Network;
         }
         catch (Exception ex) when (ex is ArgumentException or IOException)
         {

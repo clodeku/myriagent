@@ -169,8 +169,16 @@ Hub 可以把 `tools/setup/New-Setup.ps1` 建出來的安裝檔（見 [install.m
 1. 以系統管理員把安裝檔複製到 `C:\ProgramData\MyriagentHub\downloads\myriagent\`（資料夾由服務啟動時建立）。
 2. 再把同一次建置的 `setup.json` 放進去、檔名改成 `latest.json`。**先放 exe、最後才放 `latest.json`**：兩者對得上（檔名、大小）服務才給下載。
 3. 刪掉資料夾裡舊版的安裝檔。
+4. 選用：Mac 的 `.dmg`（`tools/mac/Build-MacApp.ps1 -Edition standalone -Version <版本> -Out out\mac`）也可以放在同一個資料夾，檔名不能有空白，同樣最後才放它的說明檔 `latest-mac.json`。下載頁就會同時列出 Windows 與 Mac；沒放就只有 Windows。
 
-不必重啟服務。`/myriagent` 是下載頁（寫版本、大小、SHA-256 與安裝方式），`/myriagent/latest.json` 是目前的版本資訊，`/myriagent/download/<檔名>` 是安裝檔本身（支援續傳；同時最多 4 個下載，超過的回 503 請對方稍後再試）。三個都是匿名的；沒有放檔、或 `latest.json` 不合格時都回 404。要撤下就刪掉 `latest.json`。
+   ```powershell
+   $dir = 'C:\ProgramData\MyriagentHub\downloads\myriagent'; $version = '0.2.900'; $file = "Myriagent-$version.dmg"
+   Copy-Item 'out\mac\Clode Myriagent.dmg' "$dir\$file"
+   [ordered]@{ file = $file; version = $version; size = (Get-Item "$dir\$file").Length; sha256 = (Get-FileHash "$dir\$file").Hash.ToLower() } |
+       ConvertTo-Json | Set-Content "$dir\latest-mac.json" -Encoding ascii
+   ```
+
+不必重啟服務。`/myriagent` 是下載頁（寫版本、大小、SHA-256 與安裝方式），`/myriagent/latest.json`（Mac 是 `latest-mac.json`）是目前的版本資訊，`/myriagent/download/<檔名>` 是安裝檔本身（支援續傳；同時最多 4 個下載，超過的回 503 請對方稍後再試）。三個都是匿名的；沒有放檔、或 `latest.json` 不合格時都回 404。要撤下就刪掉 `latest.json`（只撤下 Mac 的就刪 `latest-mac.json`）。
 
 ### 從其他電腦遠端桌面到 Hub 主機（選用）
 

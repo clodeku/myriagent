@@ -29,7 +29,7 @@ internal static class Packager
     /// 同名的舊輸出（含舊的 .manifest.sig）一律先刪
     /// </summary>
     public static async Task<(PackageOutput? Output, string? Error)> PackAsync(string publishDir, string release, string commit, string outDir,
-        DateTimeOffset createdAt, CancellationToken ct)
+        DateTimeOffset createdAt, CancellationToken ct, string? platform = null)
     {
         if (!ReleaseIdentity.TryParseRelease(release, out var identity))
             return (null, $"release 格式不對：{release}");
@@ -52,22 +52,23 @@ internal static class Packager
                 return (null, $"檔名不符合套件的路徑規則：{path}");
             sources.Add((path, full));
         }
-        if (!sources.Any(s => s.Path == ReleasePackageRules.EntryExecutable))
-            return (null, $"發佈資料夾沒有 {ReleasePackageRules.EntryExecutable}：{root}");
+        var entry = ReleasePackageRules.EntryOf(platform);
+        if (!sources.Any(s => s.Path == entry))
+            return (null, $"發佈資料夾沒有 {entry}：{root}");
         sources.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
         var duplicate = sources.GroupBy(s => s.Path, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (duplicate != null)
             return (null, $"不分大小寫重複的路徑：{duplicate.Key}");
-        var runtimeConfig = new FileInfo(Path.Combine(root, ReleaseRuntimeRules.RuntimeConfigFileName));
+        var runtimeConfig = new FileInfo(Path.Combine(root, ReleaseRuntimeRules.RuntimeConfigPath(platform)));
         if (!runtimeConfig.Exists)
             return (null, $"發佈資料夾沒有 {ReleaseRuntimeRules.RuntimeConfigFileName}（minRuntime 由它決定）：{root}");
         if (runtimeConfig.Length > ReleaseRuntimeRules.MaxRuntimeConfigBytes)
             return (null, $"{ReleaseRuntimeRules.RuntimeConfigFileName} 超過 {ReleaseRuntimeRules.MaxRuntimeConfigBytes} 位元組");
-        if (!ReleaseRuntimeRules.TryReadMinRuntime(await File.ReadAllTextAsync(runtimeConfig.FullName, ct), out var minRuntime, out var runtimeError))
+        if (!ReleaseRuntimeRules.TryReadMinRuntime(await File.ReadAllTextAsync(runtimeConfig.FullName, ct), out var minRuntime, out var runtimeError, platform))
             return (null, $"讀不出 minRuntime：{runtimeError}");
 
         Directory.CreateDirectory(output);
-        var names = ReleasePackageRules.FileNames(release);
+        var names = ReleasePackageRules.FileNames(release, platform);
         var zipPath = Path.Combine(output, names.Zip);
         var manifestPath = Path.Combine(output, names.Manifest);
         File.Delete(zipPath);
@@ -91,8 +92,8 @@ internal static class Packager
             byte[] manifestBytes;
             try
             {
-                manifestBytes = ReleaseManifestRules.Build(identity, commit, createdAt, ReleasePackageRules.EntryExecutable, minRuntime,
-                    SyncProtocol.Version, zipSha256, files);
+                manifestBytes = ReleaseManifestRules.Build(identity, commit, createdAt, entry, minRuntime,
+                    SyncProtocol.Version, zipSha256, files, platform);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -126,11 +127,11 @@ internal static class Packager
     /// Error 是讀檔前就擋下的原因；Result 是 VerifyAsync 的結果（Step 是被哪一步擋下）
     /// </summary>
     public static async Task<(PackageVerification? Result, string? Error)> VerifyDirectoryAsync(string dir, string release,
-        IEnumerable<ReleaseKey> trusted, CancellationToken ct)
+        IEnumerable<ReleaseKey> trusted, CancellationToken ct, string? platform = null)
     {
         if (!ReleaseIdentity.TryParseRelease(release, out _))
             return (null, $"release 格式不對：{release}");
-        var names = ReleasePackageRules.FileNames(release);
+        var names = ReleasePackageRules.FileNames(release, platform);
         var root = Path.GetFullPath(dir);
         var zipPath = Path.Combine(root, names.Zip);
         var manifestPath = Path.Combine(root, names.Manifest);
@@ -155,7 +156,7 @@ internal static class Packager
             return (null, $"{names.Signature} 不是 UTF-8");
         }
         await using var zip = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
-        var result = await ReleasePackageRules.VerifyAsync(manifestBytes, signatureJson, zip, trusted, Array.Empty<string>(), ct);
+        var result = await ReleasePackageRules.VerifyAsync(manifestBytes, signatureJson, zip, trusted, Array.Empty<string>(), ct, platform);
         if (result.Ok && result.Manifest!.Identity.Release != release)
             return (result, $"manifest 的 release 是 {result.Manifest.Identity.Release}，不是檔名的 {release}");
         return (result, null);

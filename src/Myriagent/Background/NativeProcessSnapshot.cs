@@ -11,6 +11,7 @@ internal interface IProcessSnapshotSource
     IReadOnlyList<ProcessRow> Snapshot();
 }
 
+#if !MACOS
 /// <summary>
 /// 以 Win32 列程序（背景程式的偵測，<see cref="BackgroundProgramRules"/>）：<c>NtQuerySystemInformation(SystemProcessInformation)</c> 一次拿到所有程序的
 /// PID、父 PID、建立時間與名稱（不必開任何程序），只看這個工作階段（同一個登入）的程序。每個程序（PID＋建立時間）第一次出現時讀一次環境變數裡的標記
@@ -305,3 +306,4 @@ internal sealed class NativeProcessSnapshot : IProcessSnapshotSource
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool QueryFullProcessImageNameW(IntPtr process, int flags, StringBuilder name, ref int size);
 }
+#endif

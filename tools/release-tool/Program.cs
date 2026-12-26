@@ -138,13 +138,14 @@ internal static class ToolCommands
         用法：myriagent-release <指令> [選項]
           version         --csproj <路徑> --count <N> --commit <40 碼>
                           輸出 version、build、release
-          check-assembly  --publish-dir <資料夾> --release <release> --commit <40 碼>
-          package         --publish-dir <資料夾> --release <release> --commit <40 碼> --out <資料夾> [--created-at <yyyy-MM-ddTHH:mm:ssZ>]
+          check-assembly  --publish-dir <資料夾> --release <release> --commit <40 碼> [--platform osx-arm64]
+          package         --publish-dir <資料夾> --release <release> --commit <40 碼> --out <資料夾> [--created-at <yyyy-MM-ddTHH:mm:ssZ>] [--platform osx-arm64]
+                          （--platform osx-arm64 時發佈資料夾是整個 app 包的內容，tools/mac/Build-MacApp.ps1 的 app 資料夾）
                           輸出 zip_name、zip_sha256、manifest_name、manifest_sha256、file_count、total_bytes
           sign            --manifest <路徑> --out <簽章檔路徑> [--key-file <金鑰檔>]
                           （私鑰從 --key-file 的 DPAPI 金鑰檔讀；沒給就從環境變數 DESKTOP_RELEASE_KEY 讀，PKCS#8 base64）
                           輸出 sig_name、sig_sha256、kid
-          verify          --dir <資料夾> --release <release>
+          verify          --dir <資料夾> --release <release> [--platform osx-arm64]
           keygen          --set-secret <名稱> --repo <owner/repo> | --dpapi-file <金鑰檔> | --dry-run
           selftest
         結束碼：0 成功、1 檢查沒過、2 用法錯。有設定 GITHUB_OUTPUT 時，輸出值另外附加成 key=value。
@@ -153,10 +154,10 @@ internal static class ToolCommands
     private static readonly Dictionary<string, (string[] Values, string[] Flags)> Options = new(StringComparer.Ordinal)
     {
         ["version"] = (["--csproj", "--count", "--commit"], []),
-        ["check-assembly"] = (["--publish-dir", "--release", "--commit"], []),
-        ["package"] = (["--publish-dir", "--release", "--commit", "--out", "--created-at"], []),
+        ["check-assembly"] = (["--publish-dir", "--release", "--commit", "--platform"], []),
+        ["package"] = (["--publish-dir", "--release", "--commit", "--out", "--created-at", "--platform"], []),
         ["sign"] = (["--manifest", "--out", "--key-file"], []),
-        ["verify"] = (["--dir", "--release"], []),
+        ["verify"] = (["--dir", "--release", "--platform"], []),
         ["keygen"] = (["--set-secret", "--repo", "--dpapi-file"], ["--dry-run"]),
         ["selftest"] = ([], []),
     };
@@ -224,7 +225,7 @@ internal static class ToolCommands
         var publishDir = a.Required("--publish-dir");
         var release = a.Required("--release");
         var commit = a.Required("--commit");
-        if (AssemblyChecks.Check(publishDir, release, commit) is { } error)
+        if (AssemblyChecks.Check(publishDir, release, commit, Platform(a)) is { } error)
             return Fail(c, error);
         c.Out.WriteLine($"通過：{AssemblyChecks.DesktopDll} 是 {release}（InformationalVersion 帶完整提交雜湊），沒有測試金鑰的中繼資料");
         return ToolExit.Ok;
@@ -240,7 +241,7 @@ internal static class ToolCommands
         var createdAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         if (a.Optional("--created-at") is { } text && !Packager.TryParseCreatedAt(text, out createdAt))
             throw new UsageException("--created-at 要寫成 yyyy-MM-ddTHH:mm:ssZ（UTC）");
-        var (output, error) = await Packager.PackAsync(publishDir, release, commit, outDir, createdAt, ct);
+        var (output, error) = await Packager.PackAsync(publishDir, release, commit, outDir, createdAt, ct, Platform(a));
         if (error != null)
             return Fail(c, error);
         Emit(c, "zip_name", Path.GetFileName(output!.ZipPath));
@@ -271,7 +272,7 @@ internal static class ToolCommands
     {
         var dir = a.Required("--dir");
         var release = a.Required("--release");
-        var (result, error) = await Packager.VerifyDirectoryAsync(dir, release, c.ProductionKeys, ct);
+        var (result, error) = await Packager.VerifyDirectoryAsync(dir, release, c.ProductionKeys, ct, Platform(a));
         if (error != null)
             return Fail(c, error);
         if (!result!.Ok)
@@ -279,6 +280,10 @@ internal static class ToolCommands
         c.Out.WriteLine($"通過：{release}（簽章金鑰 {result.Signature!.Kid}）");
         return ToolExit.Ok;
     }
+
+    /// <summary>--platform：沒給是 Windows</summary>
+    private static string? Platform(CommandArgs a)
+        => ReleasePlatforms.TryParse(a.Optional("--platform"), out var platform) ? platform : throw new UsageException($"--platform 只收 {ReleasePlatforms.Mac}（Windows 不必給）");
 
     private static void Emit(ToolContext c, string key, string value)
     {

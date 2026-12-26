@@ -183,10 +183,10 @@ internal sealed record CliArgs(string Op, string? Device, string? Shell, string?
         "用法：\n" +
         "  myriagent-remote list [--json]\n" +
         "      列出已配對的電腦：在不在線、能不能在那台執行指令\n" +
-        "  myriagent-remote run <電腦> [--shell powershell|pwsh|cmd] [--cwd <資料夾>] [--timeout <秒>] [--] <指令…>\n" +
+        "  myriagent-remote run <電腦> [--shell <殼層>] [--cwd <資料夾>] [--timeout <秒>] [--] <指令…>\n" +
         "  myriagent-remote run <電腦> [選項] --stdin      （指令從標準輸入讀，適合多行的腳本）\n" +
         "      在那台以登入的使用者、一般權限執行，輸出照樣傳回。<電腦> 是名稱、名稱的開頭或 id\n" +
-        "      --shell    預設 powershell（Windows PowerShell 5.1）；pwsh 要那台裝了 PowerShell 7\n" +
+        "      --shell    Windows：powershell（預設，5.1）、cmd；Mac：zsh（預設）、bash；兩邊都有 pwsh（要那台裝了 PowerShell 7）\n" +
         "      --cwd      那台的工作資料夾（預設是那台使用者的家目錄）\n" +
         "      --timeout  上限秒數（預設 600、最多 86400），超過就停止\n" +
         "  myriagent-remote conversations [<電腦>] [--json]\n" +
@@ -201,7 +201,7 @@ internal sealed record CliArgs(string Op, string? Device, string? Shell, string?
         "      把那台的檔案或資料夾傳回這台（預設放在目前的資料夾）。兩者都要那台開「可以操作」、每個檔不超過 1 GB\n" +
         "\n" +
         "高風險的指令（關機、格式化、改系統設定、要系統管理員權限…）要那台電腦的人按同意才會執行；\n" +
-        "需要系統管理員的操作另外會在那台跳出 Windows 的 UAC。那台要在設定頁開啟「允許其他電腦的代理在這台執行指令」。\n" +
+        "需要系統管理員的操作，Windows 另外會在那台跳出 UAC、Mac 的 sudo 沒有人能輸入密碼會失敗。那台要在設定頁開啟「允許其他電腦的代理在這台執行指令」。\n" +
         "\n" +
         "結束碼：那台程式的結束碼；124 逾時、125 沒有送出或被拒、126 那台的人拒絕、130 已停止、255 結果不明、2 參數不對\n";
 
@@ -258,10 +258,10 @@ internal sealed record CliArgs(string Op, string? Device, string? Shell, string?
             {
                 case "--shell":
                     if (++i >= args.Count)
-                        return Fail("--shell 後面要接 powershell、pwsh 或 cmd");
+                        return Fail("--shell 後面要接 powershell、pwsh、cmd（Windows）或 zsh、bash（Mac）");
                     shell = args[i].ToLowerInvariant();
-                    if (shell is not ("powershell" or "pwsh" or "cmd"))
-                        return Fail("--shell 只能是 powershell、pwsh 或 cmd");
+                    if (shell is not ("powershell" or "pwsh" or "cmd" or "zsh" or "bash"))
+                        return Fail("--shell 只能是 powershell、pwsh、cmd（Windows）或 zsh、bash（Mac）");
                     break;
                 case "--cwd":
                     if (++i >= args.Count)

@@ -37,6 +37,9 @@ internal sealed class AppReleaseStore(IServiceScopeFactory scopes, HubWriteLock 
 
     private volatile ServableRelease? latest;
 
+    /// <summary>有 Mac 套件的可用版本中最新的（Mac 的套件附在同一個版本資料夾裡，見 <see cref="AttachMacAsync"/>）</summary>
+    private volatile ServableRelease? macLatest;
+
     /// <summary>新收的版本寫進資料表、快取更新之後觸發（<see cref="AddAsync"/>；冪等重送不呼叫 AddAsync，所以不觸發）。處理器不可阻塞</summary>
     public event Action<AppReleaseInfo>? Ingested;
 
@@ -46,6 +49,15 @@ internal sealed class AppReleaseStore(IServiceScopeFactory scopes, HubWriteLock 
     /// 撤回或清除之後不另外通知，由之後的 Hello（latestApp）與 latest 端點讀到新的快取。之後要在 latest 改變時通知裝置再訂閱它
     /// </summary>
     public event Action? LatestChanged;
+
+    /// <summary>某個版本的 Mac 套件收進來了（<see cref="AttachMacAsync"/>）：只通知 Mac。處理器不可阻塞</summary>
+    public event Action<AppReleaseInfo>? MacIngested;
+
+    /// <summary>這個平台目前提供的最新版（null＝Windows）</summary>
+    public AppReleaseInfo? LatestFor(string? platform) => platform == ReleasePlatforms.Mac ? macLatest?.Info : Latest;
+
+    /// <summary>這個平台的 latest 端點內容（null＝Windows）</summary>
+    public LatestAppRelease? LatestPayloadFor(string? platform) => platform == ReleasePlatforms.Mac ? macLatest?.Payload : LatestPayload;
 
     /// <summary>目前提供的最新版（Hello 的 latestApp）；沒有就是 null</summary>
     public AppReleaseInfo? Latest => latest?.Info;
@@ -138,6 +150,51 @@ internal sealed class AppReleaseStore(IServiceScopeFactory scopes, HubWriteLock 
     }
 
     /// <summary>
+    /// 把 Mac 的套件附到已經收進來的同一個版本上：從收件的副本資料夾搬進版本資料夾，manifest 最後搬——資料夾裡有它就是整份都到了
+    /// （中途當掉留下的 zip 由重送蓋掉）。不加資料列也不改資料表：回滾到不認得它的伺服器時就只是多了幾個檔，跟著版本一起保存、撤回與清掉。
+    /// 版本不存在或已經不提供回 false。之後觸發 <see cref="MacIngested"/>
+    /// </summary>
+    public async Task<bool> AttachMacAsync(string release, string partial, CancellationToken cancellationToken)
+    {
+        var names = ReleasePackageRules.FileNames(release, ReleasePlatforms.Mac);
+        var attached = await writeLock.RunAsync(async () =>
+        {
+            if (await FindAsync(release, cancellationToken) is not { State: AppReleaseStates.Available })
+                return false;
+            var folder = FolderOf(release);
+            foreach (var name in new[] { names.Zip, names.Signature, names.Manifest })
+                File.Move(Path.Combine(partial, name), Path.Combine(folder, name), overwrite: true);
+            await ReloadAsync(cancellationToken);
+            return true;
+        }, cancellationToken);
+        if (attached && ReleaseIdentity.TryParseRelease(release, out var identity))
+            Raise(MacIngested, new AppReleaseInfo(release, identity!.Version.ToString()));
+        return attached;
+    }
+
+    /// <summary>這個版本已經附上的 Mac 套件的 manifest；沒有、讀不到或不合格回 null</summary>
+    public ReleaseManifest? MacManifestOf(string release)
+    {
+        var bytes = MacManifestBytesOf(release);
+        return bytes != null && ReleaseManifestRules.TryParse(bytes, out var manifest, out _)
+               && manifest.Platform == ReleasePlatforms.Mac && manifest.Identity.Release == release ? manifest : null;
+    }
+
+    public byte[]? MacManifestBytesOf(string release)
+    {
+        try
+        {
+            var file = new FileInfo(ManifestPathOf(release, ReleasePlatforms.Mac));
+            return file.Exists && file.Length <= ReleaseManifestRules.MaxManifestBytes ? File.ReadAllBytes(file.FullName) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning("版本 {Release} 的 Mac manifest 讀不到：{Error}", release, ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// 撤回（擁有者）：available 或 pruned 改成 withdrawn 並記 withdrawn_at；已經撤回的不改。資料夾留給下一次保存刪
     /// （進行中的下載照樣傳完）。最新版變了就觸發 <see cref="LatestChanged"/>
     /// </summary>
@@ -182,11 +239,11 @@ internal sealed class AppReleaseStore(IServiceScopeFactory scopes, HubWriteLock 
             ? Path.Combine(paths.AppReleasesDir, release)
             : throw new ArgumentException($"不是合法的 release 名稱：{release}", nameof(release));
 
-    public string ZipPathOf(string release) => Path.Combine(FolderOf(release), ReleasePackageRules.FileNames(release).Zip);
+    public string ZipPathOf(string release, string? platform = null) => Path.Combine(FolderOf(release), ReleasePackageRules.FileNames(release, platform).Zip);
 
-    public string ManifestPathOf(string release) => Path.Combine(FolderOf(release), ReleasePackageRules.FileNames(release).Manifest);
+    public string ManifestPathOf(string release, string? platform = null) => Path.Combine(FolderOf(release), ReleasePackageRules.FileNames(release, platform).Manifest);
 
-    public string SignaturePathOf(string release) => Path.Combine(FolderOf(release), ReleasePackageRules.FileNames(release).Signature);
+    public string SignaturePathOf(string release, string? platform = null) => Path.Combine(FolderOf(release), ReleasePackageRules.FileNames(release, platform).Signature);
 
     /// <summary>收件途中的副本資料夾 app-releases\.partial-&lt;id&gt;\；id 要通過 IsValidDeployId，否則丟 <see cref="ArgumentException"/></summary>
     public string PartialFolderOf(string id) =>
@@ -254,12 +311,40 @@ internal sealed class AppReleaseStore(IServiceScopeFactory scopes, HubWriteLock 
             candidates = await db.AppReleases.AsNoTracking().Where(r => r.State == AppReleaseStates.Available).ToListAsync(cancellationToken);
         }
         ServableRelease? next = null;
-        while (next is null && AppReleaseRules.PickLatest(candidates) is { } row)
+        ServableRelease? nextMac = null;
+        while ((next is null || nextMac is null) && AppReleaseRules.PickLatest(candidates) is { } row)
         {
-            next = TryLoad(row);
+            next ??= TryLoad(row);
+            nextMac ??= TryLoadMac(row);
             candidates.Remove(row);
         }
         latest = next;
+        macLatest = nextMac;
+    }
+
+    /// <summary>這個版本附上的 Mac 套件；沒有附（或沒附完、對不上）回 null，改看上一個版本。內容的簽章由收件與裝置各驗一次</summary>
+    private ServableRelease? TryLoadMac(AppReleaseRecord row)
+    {
+        try
+        {
+            if (MacManifestOf(row.Release) is null)
+                return null;
+            var signature = new FileInfo(SignaturePathOf(row.Release, ReleasePlatforms.Mac));
+            var zip = new FileInfo(ZipPathOf(row.Release, ReleasePlatforms.Mac));
+            if (!signature.Exists || !zip.Exists || signature.Length > ReleaseManifestRules.MaxSignatureBytes
+                || !ReleaseManifestRules.TryParseSignature(File.ReadAllText(signature.FullName), out var sig))
+            {
+                log.LogError("版本 {Release} 的 Mac 套件缺檔或簽章檔格式不對，不提供", row.Release);
+                return null;
+            }
+            return new ServableRelease(new AppReleaseInfo(row.Release, row.Version),
+                new LatestAppRelease(row.Release, row.Version, row.Build, Convert.ToBase64String(MacManifestBytesOf(row.Release)!), sig, zip.Length));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.LogError(ex, "版本 {Release} 的 Mac 套件讀不到，不提供", row.Release);
+            return null;
+        }
     }
 
     /// <summary>讀 manifest 原文與簽章檔：manifest 的 SHA-256、簽章檔的 kid、zip 的大小都要跟資料表相符，否則記錯誤、回 null（不改資料表）</summary>

@@ -155,6 +155,13 @@ internal sealed record CliManagerOptions
     /// <summary>官方安裝指令（CliManager.ClaudeInstallCommand／AntigravityInstallCommand）開在一個看得到的 PowerShell 視窗</summary>
     private static Process StartOfficialInstaller(string command)
     {
+#if MACOS
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+            environment[(string)entry.Key] = entry.Value as string;
+        AccountRules.ApplyToolEnvironment(environment);
+        return Myriagent.Platform.MacTerminal.StartScript("安裝", command, environment, null);
+#else
         var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = true };
         psi.ArgumentList.Add("-NoProfile");
         psi.ArgumentList.Add("-ExecutionPolicy");
@@ -162,6 +169,7 @@ internal sealed record CliManagerOptions
         psi.ArgumentList.Add("-Command");
         psi.ArgumentList.Add(command);
         return Process.Start(psi) ?? throw new InvalidOperationException("無法開啟安裝視窗");
+#endif
     }
 
     private static IReadOnlyList<int> ListAllProcessIds()
@@ -1061,7 +1069,11 @@ internal sealed class CliManager : IDisposable
     /// agy 官方安裝指令（install.ps1）讀的 Windows x64 manifest：{"version","url","sha512"}。
     /// ARM64 的 manifest 是 windows_arm64.json，版本號相同，查最新版只看 x64 的
     /// </summary>
+#if MACOS
+    internal const string AntigravityManifestUrl = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json";
+#else
     internal const string AntigravityManifestUrl = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json";
+#endif
 
     // ───────────────────────────── 更新與安裝（7.3） ─────────────────────────────
 
@@ -1404,7 +1416,7 @@ internal sealed class CliManager : IDisposable
         SetPhase(provider, CliUpdatePhase.Installing, "下載中…");
         await InstallManagedCodexAsync(p => Update(provider, s => s with { Progress = p }));
         SetPhase(provider, CliUpdatePhase.Verifying, "驗證新版…");
-        run.Note = "GitHub 上的 Windows 版還沒有新版";
+        run.Note = $"GitHub 上的 {(OperatingSystem.IsMacOS() ? "Mac" : "Windows")} 版還沒有新版";
         run.Conclude(await VerifyAfterUpdateAsync(provider, installation), null);
     }
 
@@ -1642,8 +1654,10 @@ internal sealed class CliManager : IDisposable
         {
             var missing = provider switch
             {
-                AgentProvider.Claude => "Claude Code 安裝沒有完成（找不到 claude.exe），請查看安裝視窗裡的訊息",
+                AgentProvider.Claude => $"Claude Code 安裝沒有完成（找不到 {(OperatingSystem.IsMacOS() ? "~/.local/bin/claude" : "claude.exe")}），請查看安裝視窗裡的訊息",
                 AgentProvider.Codex => "Codex 安裝指令已結束，但找不到 codex（npm 的全域資料夾可能不在 PATH 上）",
+                AgentProvider.Antigravity when OperatingSystem.IsMacOS() => "Antigravity 安裝沒有完成（~/.local/bin 找不到 agy），請查看安裝視窗裡的訊息",
+                AgentProvider.Grok when OperatingSystem.IsMacOS() => "Grok Build 安裝沒有完成（~/.grok/bin 找不到 grok），請查看安裝視窗裡的訊息",
                 AgentProvider.Antigravity => @"Antigravity 安裝沒有完成（%LOCALAPPDATA%\agy\bin 找不到 agy.exe），請查看安裝視窗裡的訊息",
                 AgentProvider.Grok => @"Grok Build 安裝沒有完成（%USERPROFILE%\.grok\bin 找不到 grok.exe），請查看安裝視窗裡的訊息",
                 _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
@@ -1741,6 +1755,20 @@ internal sealed class CliManager : IDisposable
         }
     }
 
+#if MACOS
+    /// <summary>Mac 的官方安裝指令（bash）：失敗時停下來等使用者看完，以同樣的結束碼結束</summary>
+    private const string PauseOnFailure =
+        "; code=$?; if [ $code -ne 0 ]; then printf '\n安裝失敗，按 Return 結束'; read -r _; fi; exit $code";
+
+    internal const string ClaudeInstallCommand = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash" + PauseOnFailure;
+
+    /// <summary>已經裝了的不會重裝（腳本自己提示），所以另外檢查執行檔在不在</summary>
+    internal const string AntigravityInstallCommand =
+        "set -o pipefail; curl -fsSL https://antigravity.google/cli/install.sh | bash && [ -x \"$HOME/.local/bin/agy\" ]" + PauseOnFailure;
+
+    internal const string GrokInstallCommand =
+        "set -o pipefail; curl -fsSL https://x.ai/cli/install.sh | bash && [ -x \"$HOME/.grok/bin/grok\" ]" + PauseOnFailure;
+#else
     /// <summary>
     /// Claude 官方安裝指令：下載失敗或安裝程式報錯（它設了 $ErrorActionPreference = Stop，錯誤會直接中止）時，
     /// 視窗停下來等使用者看完並以結束碼 1 結束；成功的話 5 秒後自動關閉
@@ -1772,6 +1800,8 @@ internal sealed class CliManager : IDisposable
         + "if (-not (Test-Path (Join-Path $env:USERPROFILE '.grok\\bin\\grok.exe'))) { Read-Host '安裝沒有完成，按 Enter 關閉視窗'; exit 1 }; "
         + "Start-Sleep -Seconds 5";
 
+#endif
+
     // ───────────────────────────── npm（7.3.1） ─────────────────────────────
 
     /// <summary>
@@ -1781,7 +1811,12 @@ internal sealed class CliManager : IDisposable
     /// </summary>
     private async Task<CliRunResult> RunNpmAsync(AgentProvider provider, string npmCmd, string package)
     {
+#if MACOS
+        // npm 是 node 腳本（第一行 env node），直接執行就好
+        var cmd = new AgentLauncher(npmCmd, Array.Empty<string>());
+#else
         var cmd = new AgentLauncher(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Array.Empty<string>());
+#endif
         CancellationTokenSource? tracking = null;
         try
         {
@@ -1880,12 +1915,24 @@ internal sealed class CliManager : IDisposable
     /// </summary>
     private async Task InstallManagedCodexAsync(Action<string> progress)
     {
+#if MACOS
+        // 整包的版面：bin/codex 與同目錄的輔助程式、codex-path/rg、codex-resources（codex 以自己的位置找它們），不改名
+        const string installedExe = "bin/codex";
+        var (assetName, mainExe) = RuntimeInformation.OSArchitecture switch
+        {
+            Architecture.Arm64 => ("codex-package-aarch64-apple-darwin.tar.gz", installedExe),
+            Architecture.X64 => ("codex-package-x86_64-apple-darwin.tar.gz", installedExe),
+            _ => throw new PlatformNotSupportedException($"Codex 沒有提供 {RuntimeInformation.OSArchitecture} 架構的 Mac 版本"),
+        };
+#else
+        const string installedExe = "codex.exe";
         var (assetName, mainExe) = RuntimeInformation.OSArchitecture switch
         {
             Architecture.X64 => ("codex-x86_64-pc-windows-msvc.exe.zip", "codex-x86_64-pc-windows-msvc.exe"),
             Architecture.Arm64 => ("codex-aarch64-pc-windows-msvc.exe.zip", "codex-aarch64-pc-windows-msvc.exe"),
             _ => throw new PlatformNotSupportedException($"Codex 沒有提供 {RuntimeInformation.OSArchitecture} 架構的 Windows 版本"),
         };
+#endif
 
         progress("取得最新版本資訊…");
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/openai/codex/releases/latest");
@@ -1950,11 +1997,18 @@ internal sealed class CliManager : IDisposable
             progress("解壓縮中…");
             if (Directory.Exists(stagingDir))
                 Directory.Delete(stagingDir, recursive: true);
+#if MACOS
+            Directory.CreateDirectory(stagingDir);
+            await using (var archive = new System.IO.Compression.GZipStream(File.OpenRead(zipPath), CompressionMode.Decompress))
+                await System.Formats.Tar.TarFile.ExtractToDirectoryAsync(archive, stagingDir, overwriteFiles: false);
+#else
             ZipFile.ExtractToDirectory(zipPath, stagingDir);
+#endif
             var exe = Path.Combine(stagingDir, mainExe);
             if (!File.Exists(exe))
                 throw new InvalidDataException($"安裝檔內找不到 {mainExe}");
-            File.Move(exe, Path.Combine(stagingDir, "codex.exe"));
+            if (mainExe != installedExe)
+                File.Move(exe, Path.Combine(stagingDir, installedExe));
 
             // 舊版整個資料夾先改名移開再放新版：執行中的 codex.exe 不能刪、但所在的資料夾可以改名
             // （直接 Directory.Delete 會先刪光同目錄的輔助程式才失敗，留下只剩主程式的殘缺安裝）

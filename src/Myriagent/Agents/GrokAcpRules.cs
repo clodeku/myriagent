@@ -678,13 +678,13 @@ internal static class GrokAcpRules
             return false;
         }
         // 磁碟代號之後的冒號是 NTFS 串流語法：.git::$INDEX_ALLOCATION\hooks 實際寫進 .git\hooks，檔名:串流 寫進看不到的資料串流
-        if (full.IndexOf(':', 2) >= 0 || !full.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
+        if (OperatingSystem.IsWindows() && full.IndexOf(':', 2) >= 0 || !full.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
             return false;
-        var segments = full[baseDir.Length..].Split('\\', '/', StringSplitOptions.RemoveEmptyEntries);
+        var segments = full[baseDir.Length..].Split(OperatingSystem.IsWindows() ? ['\\', '/'] : ['/'], StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length == 0 || segments.Any(s => ProtectedFolders.Contains(s.TrimEnd('.', ' '), StringComparer.OrdinalIgnoreCase)))
             return false;
         // 工作資料夾之下的交接點、符號連結（git 簽出的 symlink）會讓寫入落到別處：一層層查已存在的部分（不存在的部分之後也不會存在）
-        var current = baseDir.TrimEnd('\\');
+        var current = baseDir.TrimEnd(Path.DirectorySeparatorChar);
         foreach (var segment in segments)
         {
             current = current + Path.DirectorySeparatorChar + segment;
@@ -1126,7 +1126,9 @@ internal static class GrokAcpRules
             return;
         for (int i = 0; i + 3 < text.Length; i++)
         {
-            if (!char.IsAsciiLetter(text[i]) || text[i + 1] != ':' || text[i + 2] is not ('\\' or '/'))
+            // Mac：單字開頭的「/」（網址的「//」、相對路徑中間的不算）
+            var posix = !OperatingSystem.IsWindows() && text[i] == '/' && text[i + 1] is not ('/' or ' ') && (i == 0 || IsMediaPathStop(text[i - 1]) || text[i - 1] is '(' or '[' or '=' or ':');
+            if (!posix && (!char.IsAsciiLetter(text[i]) || text[i + 1] != ':' || text[i + 2] is not ('\\' or '/')))
                 continue;
             int end = i + 3;
             while (end < text.Length && !IsMediaPathStop(text[end]))

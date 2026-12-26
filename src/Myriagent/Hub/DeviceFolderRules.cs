@@ -1,3 +1,5 @@
+using Myriagent.Agents;
+
 namespace Myriagent.Hub;
 
 /// <summary>
@@ -61,16 +63,26 @@ internal static class DeviceFolderRules
         return string.Join('\\', parts.Select(p => PeerFileRules.SafeFileName(p)));
     }
 
-    /// <summary>完整路徑 <paramref name="full"/> 相對於 <paramref name="root"/> 的路徑（不在底下回 null）</summary>
+    /// <summary>
+    /// 完整路徑 <paramref name="full"/> 相對於 <paramref name="root"/> 的路徑（不在底下回 null）：線上一律用反斜線，Mac 上名稱本身帶反斜線的檔寫不出來、
+    /// 也回 null（不列）
+    /// </summary>
     public static string? RelativeTo(string root, string full)
     {
-        var prefix = root.EndsWith('\\') ? root : root + "\\";
-        return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && full.Length > prefix.Length ? full[prefix.Length..] : null;
+        if (!LocalPathRules.IsUnder(full, root))
+            return null;
+        var posix = LocalPathRules.StyleOf(root) == LocalPathStyle.Posix;
+        var relative = full[(root.TrimEnd(posix ? '/' : '\\').Length + 1)..];
+        if (!posix)
+            return relative;
+        return relative.Contains('\\') ? null : relative.Replace('/', '\\');
     }
 
     /// <summary>資料夾的顯示名稱（磁碟根目錄是「C」、網路分享是分享名稱）</summary>
     public static string FolderName(string path)
     {
+        if (LocalPathRules.StyleOf(path) == LocalPathStyle.Posix)
+            return LocalPathRules.IsRoot(path) ? "Mac" : PeerFileRules.SafeFileName(LocalPathRules.NameOf(path));
         var trimmed = path.TrimEnd('\\');
         var name = Path.GetFileName(trimmed);
         if (string.IsNullOrEmpty(name))

@@ -824,7 +824,7 @@ internal sealed class AccountManager : IDisposable
         {
             var config = Path.GetFullPath(account.ConfigDirectory!.TrimEnd('\\', '/'));
             var root = Path.GetDirectoryName(config);
-            var accountsDir = Path.GetFullPath(AppPaths.AccountsDirectory).TrimEnd('\\');
+            var accountsDir = Path.GetFullPath(AppPaths.AccountsDirectory).TrimEnd('\\', '/');
             if (root == null || !string.Equals(Path.GetDirectoryName(root), accountsDir, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(Path.GetFileName(root), account.Id, StringComparison.OrdinalIgnoreCase))
                 return null;
@@ -1191,7 +1191,7 @@ internal sealed class AccountManager : IDisposable
                 break;
             case ClaudeUsageOutcome.NoCredentials:
                 MarkStale(account.Id, conservative.Contains(account.Id)
-                    ? "登入憑證存在 Windows 認證管理員，app 讀不到；用量改由對話回報"
+                    ? $"登入憑證存在{OsText.AfterText(OsText.CredentialStore)}，app 讀不到；用量改由對話回報"
                     : "找不到登入憑證（API Key 或第三方登入沒有訂閱用量）");
                 break;
             default:
@@ -1616,7 +1616,7 @@ internal sealed class AccountManager : IDisposable
     }
 
     /// <summary>Windows 認證管理員的登入（保守模式）的狀態文字</summary>
-    internal const string CredentialManagerStatusText = "已登入（憑證在 Windows 認證管理員）";
+    internal static readonly string CredentialManagerStatusText = $"已登入（憑證在{OsText.AfterText(OsText.CredentialStore)}）";
 
     /// <summary>
     /// 讀 Claude CLI 的全域設定檔（AccountRules.GetClaudeGlobalConfigPaths；以 ReadWrite｜Delete 共用模式開檔，不擋 CLI 寫入或改名覆寫）。

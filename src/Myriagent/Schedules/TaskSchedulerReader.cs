@@ -54,6 +54,7 @@ internal interface IScheduleReader
     void SetEnabled(string path, bool enabled);
 }
 
+#if !MACOS
 /// <summary>
 /// 工作排程器的 COM（Schedule.Service）：只讀、一般權限。逐資料夾列出（含隱藏的工作），\Microsoft\ 不進去；
 /// 實測（2026-10-26，這台 28 個工作）連線加列出約 110 ms，第二次以後約 6 ms。讀不到的工作（權限不足）記成 Error 照樣列出。
@@ -265,6 +266,7 @@ internal sealed class TaskSchedulerReader(IReadOnlyList<string>? workRoots = nul
             if (e.Key is string k && e.Value is string v)
                 vars[k] = v;
         }
-        return new ScheduleEnvironment(Environment.UserName, Environment.MachineName, vars, workRoots);
+        return new ScheduleEnvironment(Environment.UserName, HostName.Value, vars, workRoots);
     }
 }
+#endif

@@ -276,7 +276,9 @@ internal static partial class CliInstallStabilityRules
             && image.IndexOf("claude", StringComparison.OrdinalIgnoreCase) < 0
             && image.IndexOf(installLock.ExecutablePath, StringComparison.OrdinalIgnoreCase) < 0)
             return false;
-        return true;
+        // Mac：claude 直接從 versions\<版本> 執行，跑著的時候也拿著自己那一版的鎖（<版本>.lock 與 <版本>#<PID>.lock）——那是「正在用」，不是正在安裝。
+        // 更新時鎖的是另一版（執行檔的檔名和鎖的版本不同）；Windows 的執行檔固定叫 claude.exe，不會走到
+        return !string.Equals(LocalPathRules.NameOf(h.ImagePath ?? string.Empty), installLock.Version, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -521,18 +523,18 @@ internal static partial class CliInstallStabilityRules
                 plan.Add(new CliWatchTarget(CliWatchArea.ClaudeLocks, locks, "*.lock", false, "locks"));
                 break;
             }
-            case CliInstallKind.Npm when Path.GetDirectoryName(installation.DisplayPath) is { } prefix:
+            case CliInstallKind.Npm when CliLocator.GetNpmPrefix(installation) is { } prefix && Path.GetDirectoryName(installation.DisplayPath) is { } shims:
             {
                 var claude = installation.Provider == AgentProvider.Claude;
-                var scope = Path.Combine(prefix, "node_modules", claude ? "@anthropic-ai" : "@openai");
+                var scope = CliUpdateRules.NpmScopeDirectory(installation.Provider, prefix);
                 var shim = claude ? "claude" : "codex";
                 plan.Add(new CliWatchTarget(CliWatchArea.NpmPackages, scope, "*", true, claude ? "claude-code" : "codex"));
-                plan.Add(new CliWatchTarget(CliWatchArea.NpmShims, prefix, shim + "*", false, shim));
+                plan.Add(new CliWatchTarget(CliWatchArea.NpmShims, shims, shim + "*", false, shim));
                 break;
             }
-            case CliInstallKind.Managed when exeDirectory != null && Path.GetDirectoryName(exeDirectory) is { } root:
+            case CliInstallKind.Managed when ManagedHome(exeDirectory) is { } home && Path.GetDirectoryName(home) is { } root:
             {
-                var folder = Path.GetFileName(exeDirectory);
+                var folder = Path.GetFileName(home);
                 plan.Add(new CliWatchTarget(CliWatchArea.ManagedRoot, root, folder + "*", false, folder));
                 break;
             }
@@ -543,6 +545,10 @@ internal static partial class CliInstallStabilityRules
         }
         return plan;
     }
+
+    /// <summary>受管 Codex 的資料夾：Mac 的主程式在它底下的 bin 裡，Windows 就在它裡面</summary>
+    private static string? ManagedHome(string? exeDirectory)
+        => string.Equals(Path.GetFileName(exeDirectory), "bin", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(exeDirectory) : exeDirectory;
 
     /// <summary>
     /// Claude 原生安裝的 versions 與 locks 資料夾（照 2.1.296 的安裝程式：versions＝(XDG_DATA_HOME ?? ~\.local\share)\claude\versions、
@@ -645,7 +651,8 @@ internal static partial class CliInstallStabilityRules
         var first = separator >= 0 ? relativePath[..separator] : relativePath;
         return SameName(first, package)
                || first.StartsWith("." + package + "-", StringComparison.OrdinalIgnoreCase)
-               || first.StartsWith(package + "-win32-", StringComparison.OrdinalIgnoreCase);
+               || first.StartsWith(package + "-win32-", StringComparison.OrdinalIgnoreCase)
+               || first.StartsWith(package + "-darwin-", StringComparison.OrdinalIgnoreCase);
     }
 
     // ───────────────────────────── 給更新協調（WP1.5）：判定 → CliVersionChange ─────────────────────────────

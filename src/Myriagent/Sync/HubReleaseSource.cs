@@ -42,7 +42,7 @@ internal sealed class HubReleaseSource(Func<DeviceHttpClient?> client) : IAppRel
 
     public async Task<ReleaseOffer?> GetLatestAsync(CancellationToken ct)
     {
-        using var response = await SendAsync(() => new HttpRequestMessage(HttpMethod.Get, AppReleaseRoutes.Latest), ct).ConfigureAwait(false);
+        using var response = await SendAsync(() => new HttpRequestMessage(HttpMethod.Get, AppReleaseRoutes.LatestFor(ReleasePlatforms.Current)), ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NoContent)
             return null;
         if (response.StatusCode != HttpStatusCode.OK)
@@ -69,7 +69,7 @@ internal sealed class HubReleaseSource(Func<DeviceHttpClient?> client) : IAppRel
         var etag = HubReleaseRules.ZipETag(offer.ManifestBytes);
         using var response = await SendAsync(() =>
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, AppReleaseRoutes.Package(offer.Release));
+            var request = new HttpRequestMessage(HttpMethod.Get, AppReleaseRoutes.Package(offer.Release, ReleasePlatforms.Current));
             if (existing > 0)
             {
                 request.Headers.Range = new RangeHeaderValue(existing, null);

@@ -1,3 +1,4 @@
+using Myriagent.Core;
 using System.Security.Cryptography;
 using System.Text;
 using Myriagent.Remote;
@@ -11,7 +12,7 @@ namespace Myriagent.RemoteExec;
 /// <param name="SupportsExec">那台目前在線的連線協商出 exec1（版本夠新）</param>
 /// <param name="AllowRemoteExec">那台開了「允許其他電腦的代理在這台執行指令」（Hello 回報的政策，層級是 Control 才會是 true）</param>
 internal sealed record RemoteExecDevice(string Id, string Name, string? MachineName, bool Self, bool Online, bool Revoked, bool SupportsExec,
-    string RemoteControlLevel, bool AllowRemoteExec);
+    string RemoteControlLevel, bool AllowRemoteExec, bool Mac = false);
 
 /// <summary>同步的現況（UI 執行緒取的快照）</summary>
 /// <param name="Live">這台目前的連線交握完成、協商出 peer1 與 exec1（能送遠端執行指令）</param>
@@ -105,7 +106,8 @@ internal static class RemoteExecPipeRules
     {
         ArgumentException.ThrowIfNullOrEmpty(dataRoot);
         var normalized = Path.GetFullPath(dataRoot).TrimEnd('\\', '/').ToLowerInvariant();
-        return "myriagent-agent-remote-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..16];
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+        return OperatingSystem.IsWindows() ? "myriagent-agent-remote-" + hash[..16] : LocalPipeNames.For("myriagent-remote-" + hash[..12]);
     }
 
     /// <summary>對話的權杖：HMAC-SHA256(這次執行的亂數, 對話 id) 的十六進位</summary>
@@ -160,7 +162,7 @@ internal static class RemoteExecPipeRules
         {
             Timed = o["timed"] as JObject,
             Target = Str(o, "target"),
-            Paths = o["paths"] is JArray paths ? paths.Select(p => p is JValue { Type: JTokenType.String, Value: string s } ? s : null).ToList()! : null,
+            Paths = o["paths"] is JArray paths ? paths.Select(p => p is JValue { Type: JTokenType.String, Value: string s } ? s : null!).ToList() : null,
             To = Str(o, "to"),
         };
         if (op == OpTimed && request.Timed == null)
@@ -197,7 +199,7 @@ internal static class RemoteExecPipeRules
             if (request.Command.Length > RemoteExecRules.MaxCommandLength)
                 return (null, $"指令超過 {RemoteExecRules.MaxCommandLength} 字");
             if (request.Shell is { } shell && !RemoteExecRules.Shells.Contains(shell, StringComparer.Ordinal))
-                return (null, "--shell 只能是 powershell、pwsh 或 cmd");
+                return (null, "--shell 只能是 " + RemoteExecRules.ShellList);
         }
 
         return (request, null);
@@ -258,7 +260,7 @@ internal static class RemoteExecPipeRules
         {
             ["cmd"] = RemoteCommandCatalog.RemoteExec,
             ["deviceId"] = device.Id,
-            ["shell"] = request.Shell ?? RemoteExecRules.PowerShell,
+            ["shell"] = request.Shell ?? RemoteExecRules.DefaultShell(device.Mac),
             ["command"] = request.Command,
         };
         if (!string.IsNullOrWhiteSpace(request.Cwd))
@@ -297,6 +299,7 @@ internal static class RemoteExecPipeRules
                 ["exec"] = d.SupportsExec,
                 ["level"] = d.RemoteControlLevel,
                 ["allowExec"] = d.AllowRemoteExec,
+                ["platform"] = d.Mac ? "mac" : "windows",
             });
         }
 

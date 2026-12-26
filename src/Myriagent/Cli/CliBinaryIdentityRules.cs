@@ -22,7 +22,7 @@ internal readonly record struct CliFileStamp(ulong VolumeSerial, UInt128 FileId,
 /// 見 CliBinaryIdentityRulesTests 的「讀身分與版本時另一個程序改名不會失敗」）。
 /// </para>
 /// </summary>
-internal static class CliBinaryIdentityRules
+internal static partial class CliBinaryIdentityRules
 {
     private const uint FILE_READ_ATTRIBUTES = 0x0080;
     private const uint FILE_ATTRIBUTE_DIRECTORY = 0x0010;
@@ -53,6 +53,7 @@ internal static class CliBinaryIdentityRules
             : new CliBinaryIdentity(provider, kind, nativeExecutable, normalized, stamp.VolumeSerial, stamp.FileId, stamp.Size, stamp.LastWriteUtc);
     }
 
+#if !MACOS
     /// <summary>
     /// 讀檔案的身分欄位：只要 FILE_READ_ATTRIBUTES、共用 ReadWrite|Delete 開檔（不擋換檔），讀完立即關。
     /// 不存在、是資料夾、打不開回 null
@@ -75,6 +76,7 @@ internal static class CliBinaryIdentityRules
         var written = DateTime.FromFileTimeUtc(((long)info.LastWriteTimeHigh << 32) | info.LastWriteTimeLow);
         return new CliFileStamp(volume, fileId, size, written);
     }
+#endif
 
     /// <summary>
     /// 純函式：FILE_ID_INFO.FileId（FILE_ID_128 的 16 個位元組）依 little-endian 解讀成 128 位元整數。
@@ -97,8 +99,13 @@ internal static class CliBinaryIdentityRules
             return null;
         try
         {
+#if MACOS
+            // Mac 的執行檔沒有版本資源；原生安裝是連結，連到的檔名就是版本（~/.local/share/claude/versions/2.1.358）
+            return File.ResolveLinkTarget(exePath, returnFinalTarget: true) is { } target ? CliVersionRules.ParseVersion(target.Name) : null;
+#else
             var info = FileVersionInfo.GetVersionInfo(exePath);
             return ParseFileVersion(info.FileVersion, info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
+#endif
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -162,6 +169,7 @@ internal static class CliBinaryIdentityRules
     private static bool SamePath(string a, string b)
         => string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
 
+#if !MACOS
     [StructLayout(LayoutKind.Sequential)]
     private struct BY_HANDLE_FILE_INFORMATION
     {
@@ -191,4 +199,5 @@ internal static class CliBinaryIdentityRules
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass, [Out] byte[] information, uint bufferSize);
+#endif
 }

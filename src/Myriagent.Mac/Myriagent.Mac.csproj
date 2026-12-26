@@ -1,0 +1,109 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Clode Myriagent 的 macOS 版。原則：和 Windows 版（src/Myriagent）編譯同一份原始碼，這裡只放兩種東西——
+      Shell/     視窗、WKWebView、選單列圖示、對話框（原生的部分在 Native/ 的 libmacshell.dylib，以 tools/mac/build-native.sh 在 Mac 上建）
+      Platform/  作業系統的部分（程序、排程、鑰匙、安裝…），和 Windows 版的類別同名、同樣的介面
+    Windows 專屬的檔在下面的 Remove 清單拿掉；一個檔裡只有一段是 Windows 的，在那個檔以 #if !MACOS 包起來。
+    這個專案在 Myriagent.slnx 裡：在 Windows 上建置就會一起編譯，新增共用程式碼用到 Windows 才有的東西時馬上編譯失敗（兩個平台要一起維護）。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <RootNamespace>Myriagent</RootNamespace>
+    <AssemblyName>Myriagent</AssemblyName>
+    <!-- 兩個命令列工具（myriagent-remote、myriagent-schedule）也編進來，各有自己的 Main：進入點是 app 的 -->
+    <StartupObject>Myriagent.Program</StartupObject>
+    <Product>Clode Myriagent</Product>
+    <Version>0.2.0</Version>
+    <MyriagentStampCommitTime>true</MyriagentStampCommitTime>
+    <DefineConstants>$(DefineConstants);MACOS</DefineConstants>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <TieredPGO>true</TieredPGO>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <!-- 理由同 Windows 版（src/Myriagent/Myriagent.csproj）；Mac 的核心少，堆數減半 -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <!-- 以環境判斷的平台相容性警告在這個專案沒有意義：Windows 的 API 都已經換成同名的 Mac 實作 -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="4" />
+    <RuntimeHostConfigurationOption Include="System.GC.NoAffinitize" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0Size" Value="8388608" />
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="8388608" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 版本要和 Windows 版一致 -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.13" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Protocols.NewtonsoftJson" Version="10.0.13" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
+    <ProjectReference Include="..\Myriagent.Protocol\Myriagent.Protocol.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Windows Forms 的最小同名型別在 Shell/WinForms.cs：共用的 AppController 等不必分兩份 -->
+    <Using Include="System.Drawing" />
+    <Using Include="System.Windows.Forms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="**\*.cs" Exclude="bin\**;obj\**" />
+    <Compile Include="..\Myriagent\**\*.cs" Exclude="..\Myriagent\bin\**;..\Myriagent\obj\**" LinkBase="Shared" />
+    <Compile Include="..\MyriagentRemote\Program.cs" Link="Shared\Tools\MyriagentRemote.cs" />
+    <Compile Include="..\MyriagentSchedule\Program.cs" Link="Shared\Tools\MyriagentSchedule.cs" />
+    <Compile Include="..\Myriagent.Host\HostProtocol.cs" Link="Shared\Agents\HostProtocol.cs" />
+
+    <!-- Windows 專屬、Mac 另有同名實作（Shell/、Platform/）的檔 -->
+    <Compile Remove="..\Myriagent\UI\AgentWebView.cs" />
+    <Compile Remove="..\Myriagent\UI\AppController.Windows.cs" />
+    <Compile Remove="..\Myriagent\UI\AppIcons.cs" />
+    <Compile Remove="..\Myriagent\UI\AutoStartRegistration.cs" />
+    <Compile Remove="..\Myriagent\UI\MainForm.cs" />
+    <Compile Remove="..\Myriagent\UI\NativeMethods.cs" />
+    <Compile Remove="..\Myriagent\UI\PopoutForm.cs" />
+    <Compile Remove="..\Myriagent\UI\ProbeRunner.cs" />
+    <Compile Remove="..\Myriagent\UI\RemoteDeskBanner.cs" />
+    <Compile Remove="..\Myriagent\UI\RemoteExecConfirmer.cs" />
+    <Compile Remove="..\Myriagent\RemoteExec\RemoteExecJob.cs" />
+    <Compile Remove="..\Myriagent\UI\ScreenPresence.cs" />
+    <Compile Remove="..\Myriagent\UI\SingleInstance.cs" />
+    <Compile Remove="..\Myriagent\UI\TaskbarProgress.cs" />
+    <Compile Remove="..\Myriagent\UI\TrayIconBadge.cs" />
+    <Compile Remove="..\Myriagent\RemoteDesk\DeskCursorReader.cs" />
+    <Compile Remove="..\Myriagent\RemoteDesk\DeskDiagnostics.cs" />
+    <Compile Remove="..\Myriagent\RemoteDesk\DeskFrameEncoder.cs" />
+    <Compile Remove="..\Myriagent\RemoteDesk\DeskSystem.cs" />
+    <Compile Remove="..\Myriagent\RemoteDesk\DxgiDeskScreen.cs" />
+    <Compile Remove="..\Myriagent\RemoteDesk\GdiDeskScreen.cs" />
+    <Compile Remove="..\Myriagent\SystemStatus\CpuTemperatureReader.cs" />
+    <Compile Remove="..\Myriagent\SystemStatus\GpuReader.cs" />
+    <Compile Remove="..\Myriagent\SystemStatus\NativeStats.cs" />
+    <Compile Remove="..\Myriagent\SystemStatus\NetworkTotals.cs" />
+    <Compile Remove="..\Myriagent\SystemStatus\PdhQuery.cs" />
+    <Compile Remove="..\Myriagent\Update\CurrentVersion.cs" />
+    <Compile Remove="..\Myriagent\Update\Junction.cs" />
+    <Compile Remove="..\Myriagent\Update\SelfInstaller.cs" />
+    <Compile Remove="..\Myriagent\Update\ShellLink.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\Myriagent\Web\**\*" LogicalName="Web/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\Myriagent\app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Myriagent.Mac.Tests" />
+    <!-- 同 Windows 版：換版測試金鑰（tools/update-e2e）與單機版（tools/setup）只由建置參數帶進來 -->
+    <AssemblyMetadata Include="MyriagentUpdateTestKeySpki" Value="$(MyriagentUpdateTestKeySpki)" Condition="'$(MyriagentUpdateTestKeySpki)' != ''" />
+    <AssemblyMetadata Include="AppEdition" Value="$(AppEdition)" Condition="'$(AppEdition)' != ''" />
+  </ItemGroup>
+
+</Project>

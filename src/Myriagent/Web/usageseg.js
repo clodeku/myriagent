@@ -7,6 +7,7 @@ import { post, state, isHub } from './store.js';
 import { toast } from './ui.js';
 import { fmtShort, fmtTokens } from './tokenrules.js';
 import { segView, pct, rangeText, observedText, durationText, totalOf, modelCounts, csvOf, summaryTip, barFracs, modelShares, sharesTip, segProgress } from './usagesegrules.js';
+import { FILE_MANAGER } from './platform.js';
 
 /** 請宿主送目前的紀錄（切到儀表板與每分鐘；之後結了新的一筆宿主會主動送） */
 export function requestUsageSegments() {
@@ -48,7 +49,7 @@ export function createUsageSegmentsSection() {
     if (!v || !v.records.length) { toast('還沒有紀錄可以複製'); return; }
     if (await copyToClipboard(csvOf(v.records), (t) => post({ cmd: 'copyText', text: t }))) toast('已複製最近 ' + v.records.length + ' 筆紀錄（CSV）', 'success');
   });
-  const reveal = iconButton('folderOpen', '在檔案總管中顯示紀錄檔（records.jsonl，一行一筆，全部的紀錄）', () => {
+  const reveal = iconButton('folderOpen', '在' + FILE_MANAGER + '中顯示紀錄檔（records.jsonl，一行一筆，全部的紀錄）', () => {
     const v = segView(state.usageSegments);
     if (v && v.path) post({ cmd: 'revealPath', path: v.path });
   }, 'us-reveal');

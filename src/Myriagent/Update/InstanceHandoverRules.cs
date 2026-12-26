@@ -61,7 +61,7 @@ internal static class InstanceHandoverRules
     public const string HandedOverArgument = "--handed-over";
 
     /// <summary>執行檔名稱（交棒請求只收這個名稱的檔）</summary>
-    public const string ExecutableName = "Myriagent.exe";
+    public static readonly string ExecutableName = OperatingSystem.IsMacOS() ? "Myriagent" : "Myriagent.exe";
 
     /// <summary>交棒請求多久之後作廢（新版寫完請求就等對方確認，最多幾秒）</summary>
     public static readonly TimeSpan RequestMaxAge = TimeSpan.FromSeconds(30);

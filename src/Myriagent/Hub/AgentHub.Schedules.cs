@@ -48,7 +48,7 @@ internal sealed partial class AgentHub
     internal Func<DateTime> ScheduleClock { get; set; } = () => DateTime.Now;
 
     /// <summary>這台的名稱（排程頁與說明裡的電腦名稱；測試可換）</summary>
-    internal string ScheduleMachineName { get; set; } = Environment.MachineName;
+    internal string ScheduleMachineName { get; set; } = HostName.Value;
 
     /// <summary>一個對話這一輪的工具指令碰到了排程：讀到的變更記成它做的</summary>
     private sealed class ScheduleTouch
@@ -627,11 +627,14 @@ internal sealed partial class AgentHub
     }
 
     internal static string ScheduleCreatePrompt(string machine)
-        => $"這是 Clode Myriagent 排程頁交給你的工作：幫我在這台電腦（{machine}）建立一個 Windows 排程。\n\n"
+        => $"這是 Clode Myriagent 排程頁交給你的工作：幫我在這台電腦（{machine}）建立一個{(OperatingSystem.IsMacOS() ? " launchd " : " Windows ")}排程。\n\n"
            + "## 要做的事\n\n（請在這裡寫要定時做什麼、多久一次，例如「每天 03:00 備份這個資料夾的資料庫」）\n\n"
            + "## 規則\n\n"
-           + "- 用 `schtasks` 或 PowerShell 的 Register-ScheduledTask 建立；要執行的腳本放在這個工作資料夾（有 git 就一起提交）。\n"
-           + "- 預設以目前的使用者、只在登入時執行；要「不論是否登入」、系統管理員權限或電腦睡眠時喚醒，先問我。\n"
+           + (OperatingSystem.IsMacOS()
+               ? "- 寫成 ~/Library/LaunchAgents 的 plist（Label 用看得懂的名稱），以 `launchctl bootstrap gui/$(id -u) <plist>` 載入；要執行的腳本放在這個工作資料夾（有 git 就一起提交）。\n"
+                 + "- plist 裡用完整路徑，並設好 PATH（launchd 不讀 .zshrc）。要用系統層級的 LaunchDaemon（root、沒登入也執行）先問我。\n"
+               : "- 用 `schtasks` 或 PowerShell 的 Register-ScheduledTask 建立；要執行的腳本放在這個工作資料夾（有 git 就一起提交）。\n"
+                 + "- 預設以目前的使用者、只在登入時執行；要「不論是否登入」、系統管理員權限或電腦睡眠時喚醒，先問我。\n")
            + "- 腳本要寫記錄檔（失敗時找得到原因），結束碼 0 才代表成功。\n"
            + "- 建好之後手動執行一次確認成功；Myriagent 會在這一輪結束後自動掃描，排程頁會顯示這個排程與這個對話。\n";
 

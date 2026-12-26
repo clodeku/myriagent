@@ -66,12 +66,16 @@ internal static class RemoteExecRiskRules
         (Disk, R($@"{B}convert(\.exe)?\s+[a-z]:\s*/fs")),
         (Disk, R($@"{B}dd\s+[^\n;|&]*\bof=")),
 
+        (Disk, R($@"{B}(diskutil\s+(erase\w*|partitiondisk|reformat|secureerase|zerodisk|randomdisk|resizevolume|apfs\s+(delete|erase|resize)\w*)|newfs_\w+|asr\s+restore){E}")),
+
+        (Boot, R($@"{B}(nvram|bless|tmutil\s+(delete\w*|disable\w*|removedestination)|startosinstall){E}")),
         (Boot, R($@"{B}(bcdedit|bcdboot|bootrec|bootsect|reagentc)(\.exe)?{E}")),
         (Boot, R($@"{B}(vssadmin|wbadmin)(\.exe)?\b[^\n;|&]*\b(delete|resize)\b")),
         (Boot, R($@"{B}wmic(\.exe)?\b[^\n;|&]*shadowcopy[^\n;|&]*\bdelete\b")),
         (Boot, R($@"{B}(disable-computerrestore|enable-computerrestore|restore-computer){E}")),
 
         (Elevation, R($@"{B}(runas|sudo|gsudo|psexec|psexec64|paexec)(\.exe)?{E}")),
+        (Elevation, R(@"with\s+administrator\s+privileges")),
         (Elevation, R(@"-verb\s*:?\s*['""]?runas")),
         (Elevation, R($@"{B}nircmd\w*(\.exe)?\s+elevate")),
         (Elevation, R($@"{B}schtasks(\.exe)?\b[^\n;|&]*/(rl\s+highest|ru\s+['""]?(system|nt authority))")),
@@ -86,10 +90,13 @@ internal static class RemoteExecRiskRules
 
         (Accounts, R($@"{B}net1?(\.exe)?\s+(user|localgroup|accounts)\s+\S")),
         (Accounts, R($@"{B}((new|remove|set|enable|disable|rename)-localuser|(add|remove)-localgroupmember|(new|remove|rename|set)-localgroup){E}")),
+        (Accounts, R($@"{B}(dscl|sysadminctl|dseditgroup|passwd|chpass){E}")),
+        (Accounts, R($@"{B}(chown|chmod|chflags)\b[^\n;|&]*\s-\w*r\w*\b[^\n;|&]*\s(/|~/?|\$home/?|/(users|system|library|applications|usr|etc|bin|sbin|private)(/[^\s/]*)?)(?=$|[\s;|&])")),
         (Accounts, R($@"{B}(takeown|cacls)(\.exe)?{E}")),
         (Accounts, R($@"{B}icacls(\.exe)?\b[^\n;|&]*\s/(grant|deny|remove|setowner|reset|inheritance|restore|setintegritylevel){E}")),
         (Accounts, R($@"{B}set-acl{E}")),
 
+        (Security, R($@"{B}(csrutil|spctl|fdesetup|pfctl|socketfilterfw|tccutil\s+reset|security\s+(delete|unlock|set|add|import|dump)\S*|systemsetup){E}")),
         (Security, R($@"{B}(set|add|remove)-mppreference{E}")),
         (Security, R($@"{B}netsh(\.exe)?\b[^\n;|&]*\b(advfirewall|firewall)\b[^\n;|&]*\b(set|add|delete|reset|import)\b")),
         (Security, R($@"{B}(set|new|remove|disable|enable)-netfirewall(profile|rule){E}")),
@@ -100,12 +107,20 @@ internal static class RemoteExecRiskRules
         (Security, R($@"{B}(clear-eventlog|set-processmitigation){E}")),
 
         (Services, R($@"{B}sc(\.exe)?\s+(create|delete|config|failure|sdset){E}")),
+        (Services, R($@"{B}(kextload|kextunload|kextutil|kmutil\s+(load|unload|install)|systemextensionsctl){E}")),
+        (Services, R($@"{B}launchctl\b[^\n;|&]*(\bsystem/|/library/launchdaemons)")),
         (Services, R($@"{B}(new|remove|set)-service{E}")),
         (Services, R($@"{B}pnputil(\.exe)?\b[^\n;|&]*/(delete-driver|add-driver|remove-device|disable-device){E}")),
         (Services, R($@"{B}dism(\.exe)?\b[^\n;|&]*/(disable-feature|remove-package|remove-capability|remove-driver|set-edition){E}")),
         (Services, R($@"{B}(disable-windowsoptionalfeature|uninstall-windowsfeature|remove-windowscapability){E}")),
 
+        // Mac：刪系統資料夾（含底下）、使用者資料夾與磁碟的根。只看同一個指令裡 rm 後面的位置：前後另外執行 /usr/bin 的程式很常見
+        (Delete, R($@"{B}(rm|rmdir|srm|shred|unlink)\b[^\n;|&]*\s['""]?/(system|library|usr|bin|sbin|etc|private/etc|private/var/db|var/db|opt/homebrew)(?=$|[/\s'"";|&),*])")),
+        (Delete, R($@"{B}(rm|rmdir|srm|shred|unlink)\b[^\n;|&]*\s['""]?/(applications|users|volumes)(/[^\s/'"";|&),*]*)?/?\*?{End}")),
+        (Delete, R($@"{B}find\s+['""]?(/|~/?|\$home/?|/(users|system|library|applications)(/[^\s/]*)?)['""]?\s[^\n;|&]*(-delete|-exec\s+(rm|srm)){E}")),
+
         (Uninstall, R($@"{B}winget(\.exe)?\s+(uninstall|remove|rm){E}")),
+        (Uninstall, R($@"{B}brew\s+(uninstall|remove|rm|autoremove){E}")),
         (Uninstall, R($@"{B}msiexec(\.exe)?\b[^\n;|&]*\s[/-]x")),
         (Uninstall, R($@"{B}(uninstall-package|remove-appxpackage|remove-appxprovisionedpackage|uninstall-module){E}")),
         (Uninstall, R($@"{B}(choco|scoop)(\.exe)?\s+uninstall{E}")),

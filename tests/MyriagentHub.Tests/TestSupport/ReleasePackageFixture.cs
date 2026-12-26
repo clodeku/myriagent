@@ -32,6 +32,14 @@ internal sealed class ReleasePackageFixture : IDisposable
         ["Web/app.js"] = "console.log('fake');",
     };
 
+    /// <summary>Mac 的套件：整個 app 包的內容</summary>
+    private static readonly IReadOnlyDictionary<string, string> MacContents = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [ReleasePackageRules.MacEntryExecutable] = "fake mac exe",
+        ["Contents/Resources/app/Myriagent.dll"] = "fake dll",
+        ["Contents/Info.plist"] = "fake plist",
+    };
+
     private readonly ECDsa signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     private readonly List<ECDsa> otherKeys = [];
     private int builds;
@@ -67,12 +75,13 @@ internal sealed class ReleasePackageFixture : IDisposable
         string entry = ReleasePackageRules.EntryExecutable,
         int protocolVersion = SyncProtocol.Version,
         DateTimeOffset? createdAt = null,
-        ECDsa? key = null)
+        ECDsa? key = null,
+        string? platform = null)
     {
         if (!ReleaseIdentity.TryParseRelease(release, out var identity))
             throw new ArgumentException($"不是合法的 release：{release}", nameof(release));
         var publish = Path.Combine(WorkDir, "publish-" + Interlocked.Increment(ref builds).ToString(CultureInfo.InvariantCulture));
-        var contents = new Dictionary<string, string>(DefaultContents, StringComparer.Ordinal);
+        var contents = new Dictionary<string, string>(platform == ReleasePlatforms.Mac ? MacContents : DefaultContents, StringComparer.Ordinal);
         foreach (var (path, content) in extraFiles ?? new Dictionary<string, string>())
             contents[path] = content;
         var files = new List<ReleaseFile>();
@@ -87,9 +96,10 @@ internal sealed class ReleasePackageFixture : IDisposable
         var zip = CreateZip(publish, files, zipOnlyFile);
         // 完整提交雜湊：build 加上由 release 算出的 33 個十六進位字（同一個 release 一定得到同一個 commit）
         var commit = identity!.Build + ReleaseManifestRules.Sha256Hex(Encoding.UTF8.GetBytes(release))[..33];
-        var manifest = ReleaseManifestRules.Build(identity, commit, createdAt ?? DefaultCreatedAt, entry, MinRuntime, protocolVersion,
-            ReleaseManifestRules.Sha256Hex(zip), files);
-        return new Package(release, zip, manifest, Sign(manifest, key));
+        var manifest = ReleaseManifestRules.Build(identity, commit, createdAt ?? DefaultCreatedAt,
+            platform == ReleasePlatforms.Mac ? ReleasePackageRules.MacEntryExecutable : entry, MinRuntime, protocolVersion,
+            ReleaseManifestRules.Sha256Hex(zip), files, platform);
+        return new Package(release, zip, manifest, Sign(manifest, key), platform);
     }
 
     /// <summary>.manifest.sig 的內容（{"kid","sig"}）；預設以 <see cref="Keys"/> 那把金鑰簽</summary>
@@ -110,14 +120,17 @@ internal sealed class ReleasePackageFixture : IDisposable
     public static void Write(string inboxDir, string id, long requestedAt, Package package)
     {
         WriteFiles(inboxDir, package);
-        WriteRequest(inboxDir, id, package.Release, requestedAt);
+        if (package.Platform is { } platform)
+            WriteRawRequest(inboxDir, JsonSerializer.Serialize(new { id, release = package.Release, requestedAt, platform }));
+        else
+            WriteRequest(inboxDir, id, package.Release, requestedAt);
     }
 
     /// <summary>以 <paramref name="asRelease"/>（預設是套件自己的 release）的檔名寫三個檔；資料夾不存在就建，同名的檔覆寫</summary>
     public static void WriteFiles(string dir, Package package, string? asRelease = null)
     {
         Directory.CreateDirectory(dir);
-        var names = ReleasePackageRules.FileNames(asRelease ?? package.Release);
+        var names = ReleasePackageRules.FileNames(asRelease ?? package.Release, package.Platform);
         File.WriteAllBytes(Path.Combine(dir, names.Zip), package.Zip);
         File.WriteAllBytes(Path.Combine(dir, names.Manifest), package.Manifest);
         File.WriteAllText(Path.Combine(dir, names.Signature), package.Signature, new UTF8Encoding(false));
@@ -184,7 +197,7 @@ internal sealed class ReleasePackageFixture : IDisposable
     }
 
     /// <summary>一個套件的三個檔的內容（Signature 是 .manifest.sig 的文字）</summary>
-    public sealed record Package(string Release, byte[] Zip, byte[] Manifest, string Signature)
+    public sealed record Package(string Release, byte[] Zip, byte[] Manifest, string Signature, string? Platform = null)
     {
         public string ManifestSha256 => ReleaseManifestRules.Sha256Hex(Manifest);
 

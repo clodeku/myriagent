@@ -5,9 +5,12 @@
 深藍的圓角方形上，光點排成缺口朝右的 C（萬個代理同時工作），中心是 AI 星芒；光點從 C 的下端到上端越來越亮
 （同標題列靜止時亮光停的位置）。越小的尺寸光點越少越大（16～24 px 一圈、32～48 px 兩圈、64 px 起三圈），縮小才不會糊成一圈。
 以 4 倍超取樣繪製再縮小，邊緣平滑。輸出固定（不依賴亂數與系統字型），重跑會得到同一個檔案。
+Mac 版的圖示（src/*.Mac/Resources/AppIcon.icns：照 Apple 的格線，圓角方形是畫布的 824/1024、四周留白加陰影）與選單列圖示
+（tray.png：單色的範本圖，系統照選單列的深淺上色）也由這裡產生。
 favicon 是同一張圖的小尺寸子集（分頁、書籤用；桌面與瀏覽器版共用 Web 資料夾），每個尺寸與 app.ico 的同尺寸逐位元組相同
 （tests/Myriagent.Tests/UI/WebFaviconTests.cs 把關）。
 """
+import glob
 import math
 import os
 import sys
@@ -19,6 +22,7 @@ OUT = os.path.join(ROOT, "src", "Myriagent", "app.ico")
 SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 FAVICON_OUT = os.path.join(ROOT, "src", "Myriagent", "Web", "favicon.ico")
 FAVICON_SIZES = [16, 24, 32, 48, 64]
+MAC_SIZES = [16, 32, 64, 128, 256, 512, 1024]
 
 # 以 24 為邊長的座標：[(圈的半徑, 間隔數, 光點半徑, 顏色)]，C 從 40° 順時針排到 320°（缺口朝右；16～24 px 缺口開到 ±55° 才看得出是 C）
 RINGS_SMALL = [(7.6, 7, 1.45, (56, 189, 248))]
@@ -108,10 +112,53 @@ def save_ico(path, images):
     print("已產生", path, os.path.getsize(path), "bytes")
 
 
+def render_mac(canvas):
+    """Mac 的 app 圖示：圓角方形佔畫布的 824/1024、置中、下方一層柔和的陰影（小尺寸沒有餘裕，照樣留白）"""
+    inner = max(1, round(canvas * 824 / 1024))
+    icon = render(inner)
+    offset = (canvas - inner) // 2
+    image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    if canvas >= 64:
+        shadow = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+        shadow.paste((0, 0, 0, 76), (offset, offset + round(canvas * 0.012)), icon.split()[3])
+        image = Image.alpha_composite(image, shadow.filter(ImageFilter.GaussianBlur(canvas * 0.012)))
+    image.alpha_composite(icon, (offset, offset))
+    return image
+
+
+def render_tray(size=36):
+    """選單列圖示（18 點的 2 倍圖）：一圈光點排成 C、中間星芒，只有黑色與透明"""
+    s = size * 8
+    k = s / 24
+    mask = Image.new("L", (s, s), 0)
+    d = ImageDraw.Draw(mask)
+    for r, n, dot, _ in [(9.4, 7, 1.75, None)]:
+        for i in range(n + 1):
+            a = math.radians(50 + 260 * i / n)
+            x, y, rr = s / 2 + r * k * math.cos(a), s / 2 + r * k * math.sin(a), dot * k
+            d.ellipse((x - rr, y - rr, x + rr, y + rr), fill=255)
+    d.polygon(spark_points(s / 2, s / 2, 5.6 * k), fill=255)
+    image = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    image.putalpha(mask)
+    return image.resize((size, size), Image.LANCZOS)
+
+
+def save_mac():
+    for folder in glob.glob(os.path.join(ROOT, "src", "*.Mac")):
+        out = os.path.join(folder, "Resources")
+        os.makedirs(out, exist_ok=True)
+        images = {size: render_mac(size) for size in MAC_SIZES}
+        icns = os.path.join(out, "AppIcon.icns")
+        images[1024].save(icns, format="ICNS", append_images=[images[size] for size in MAC_SIZES[:-1]])
+        render_tray().save(os.path.join(out, "tray.png"), optimize=True)
+        print("已產生", icns, os.path.getsize(icns), "bytes")
+
+
 def main():
     images = {size: render(size) for size in SIZES}
     save_ico(OUT, images)
     save_ico(FAVICON_OUT, {size: images[size] for size in FAVICON_SIZES})
+    save_mac()
     if len(sys.argv) > 1:
         # 預覽：各尺寸並排存成一張 PNG（不進 repo）
         sheet = Image.new("RGBA", (sum(SIZES) + 10 * len(SIZES) + 10, 276), (245, 247, 250, 255))

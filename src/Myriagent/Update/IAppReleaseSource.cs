@@ -58,10 +58,11 @@ internal sealed class FileReleaseSource : IAppReleaseSource
         var release = (JObject.Parse(await File.ReadAllTextAsync(latest, ct))["release"] as JValue)?.Value as string;
         if (string.IsNullOrWhiteSpace(release) || !ReleaseIdentity.TryParseRelease(release, out _))
             return null;
-        var manifestPath = Path.Combine(directory, $"myriagent-{release}.manifest.json");
+        var names = ReleasePackageRules.FileNames(release, ReleasePlatforms.Current);
+        var manifestPath = Path.Combine(directory, names.Manifest);
         EnsureSize(manifestPath, ReleaseManifestRules.MaxManifestBytes);
         var manifest = await File.ReadAllBytesAsync(manifestPath, ct);
-        var signaturePath = Path.Combine(directory, $"myriagent-{release}.manifest.sig");
+        var signaturePath = Path.Combine(directory, names.Signature);
         EnsureSize(signaturePath, ReleaseManifestRules.MaxSignatureBytes);
         var signature = await File.ReadAllTextAsync(signaturePath, ct);
         return new ReleaseOffer(release, manifest, signature);

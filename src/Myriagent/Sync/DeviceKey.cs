@@ -19,6 +19,7 @@ internal interface IDeviceSigner : IDisposable
     string Sign(ReadOnlySpan<byte> data);
 }
 
+#if !MACOS
 /// <summary>
 /// CNG 的持久裝置金鑰（使用者金鑰存放區）。名稱是 <c>Myriagent.Device.{26 字亂數}</c>，記在 device.json：
 /// 產生金鑰時（/pair/start 之前）還沒有 deviceId（設計 14.5 第 4 列）。重新配對一律產生新金鑰——伺服器拒收配對過或撤銷過的公鑰。
@@ -201,3 +202,4 @@ internal sealed class DeviceKey : IDeviceSigner
         }
     }
 }
+#endif

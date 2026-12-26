@@ -1,4 +1,6 @@
+#if !MACOS
 using Microsoft.Win32;
+#endif
 
 namespace Myriagent.UI;
 
@@ -26,6 +28,7 @@ internal static class ScreenPresenceRules
     /// <summary>WTS_CONNECTSTATE_CLASS：4 是 WTSDisconnected（工作階段還在、沒有接在任何螢幕上）。只有 4 算沒接上</summary>
     public static bool DetachedFromConnectState(int state) => state == 4;
 
+#if !MACOS
     /// <summary>工作階段切換事件之後的狀態（不相干的事件不變）</summary>
     public static ScreenPresenceState Apply(ScreenPresenceState state, SessionSwitchReason reason) => reason switch
     {
@@ -35,6 +38,7 @@ internal static class ScreenPresenceRules
         SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect => state with { Detached = false },
         _ => state,
     };
+#endif
 
     /// <summary>
     /// 沒有人看得到：鎖定、沒接在螢幕上，或螢幕關閉。螢幕關閉但這台正被 app 的遠端桌面看著（<paramref name="beingViewed"/>）時算看得到

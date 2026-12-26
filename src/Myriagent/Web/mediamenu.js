@@ -6,6 +6,7 @@ import { post, isHub } from './store.js';
 import { openMenu, toast } from './ui.js';
 import { shareMedia, saveViaShare, shareAvailable } from './share.js';
 import { shareableUrl } from './sharerules.js';
+import { FILE_MANAGER } from './platform.js';
 
 /**
  * openPath／revealPath／saveFile／copyMedia 的訊息：對話裡開的帶 conversationId（WP4.6 步 10），
@@ -78,7 +79,7 @@ export function mediaMenuItems(m) {
   const items = [];
   if (m.kind === 'video') {
     items.push(local
-      ? { label: '複製影片', icon: 'copy', desc: '貼到檔案總管或其他程式', onSelect: () => post(mediaPathCmd('copyMedia', m.path, m.conversationId)) }
+      ? { label: '複製影片', icon: 'copy', desc: '貼到' + FILE_MANAGER + '或其他程式', onSelect: () => post(mediaPathCmd('copyMedia', m.path, m.conversationId)) }
       : { label: '複製影片', icon: 'copy', disabled: true, desc: isHub ? '瀏覽器不能複製影片，請改用下載' : '這部影片不在這台電腦上，不能複製' });
   } else {
     items.push({ label: '複製圖片', icon: 'copy', onSelect: () => copyImage(m) });
@@ -91,7 +92,7 @@ export function mediaMenuItems(m) {
   if (local) {
     items.push({ type: 'sep' });
     items.push({ label: '用預設程式開啟', icon: 'popout', onSelect: () => post(mediaPathCmd('openPath', m.path, m.conversationId)) });
-    items.push({ label: '在檔案總管顯示', icon: 'folderOpen', onSelect: () => post(mediaPathCmd('revealPath', m.path, m.conversationId)) });
+    items.push({ label: '在' + FILE_MANAGER + '顯示', icon: 'folderOpen', onSelect: () => post(mediaPathCmd('revealPath', m.path, m.conversationId)) });
   }
   return items;
 }

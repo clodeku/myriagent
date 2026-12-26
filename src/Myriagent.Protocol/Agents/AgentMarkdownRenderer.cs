@@ -20,7 +20,7 @@ namespace Myriagent.Agents;
 /// 安全：停用原始 HTML（回覆裡的 &lt;script&gt; 等一律當文字）、不開 GenericAttributes 這類能塞屬性的擴充；
 /// 連結只放行 http／https／mailto，其他（javascript:、data: 等）一律改成「#」；
 /// 外站圖片不自動載入（改成連結）——代理被惡意網頁誘導時，可能把資料藏在圖片網址裡外送；
-/// 本機路徑（只認磁碟代號開頭，UNC 一律不認；相對路徑以對話的工作資料夾解析）的圖片改走 /media 端點、連結改走 /open（由宿主決定怎麼開）；
+/// 本機路徑（只認這台電腦的寫法：Windows 是磁碟代號開頭、Mac 是「/」開頭，UNC 一律不認；其他電腦的項目兩種都認，IMediaUrlBuilder.AnyPlatform；相對路徑以對話的工作資料夾解析）的圖片改走 /media 端點、連結改走 /open（由宿主決定怎麼開）；
 /// 這兩種網址也可以由呼叫端以 IMediaUrlBuilder 指定（伺服器改成 /m/{ref}、/f/{ref}）。
 /// 文字裡直接寫出、或整段行內程式碼就是的本機完整路徑也變成檔案連結（LocalPathInlineParser、LinkCodePath），網址實作沒有網址可給時照原文顯示。
 /// 網頁另有 CSP（img-src 只允許本頁來源）當第二道防線。
@@ -30,16 +30,25 @@ internal static partial class AgentMarkdownRenderer
     /// <summary>WebView2 載入介面的虛擬網域</summary>
     public const string Host = "myriagent.local";
 
-    public const string Origin = "https://" + Host;
+    /// <summary>Mac 版網頁的自訂網址（WKWebView 不能攔 https；是安全來源，加密與麥克風照常可用）</summary>
+    public const string MacScheme = "myriagent-agent";
+
+    public static readonly string Origin = (OperatingSystem.IsMacOS() ? MacScheme : "https") + "://" + Host;
 
     // 強調只開 GFM 的「~~刪除線~~」：預設的下標「~」、上標「^」、插入「++」、標記「==」會把「3~5 天」「O(n^2)」「C++20」裡的符號吃掉
-    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
+    // 兩條只差文字裡直接寫出的路徑認哪一種寫法（LocalPathInlineParser）：這台自己的對話只認這台的，其他電腦的項目兩種都認
+    private static readonly MarkdownPipeline HostPipeline =
+        BuildPipeline(windows: LocalPathRules.Host == LocalPathStyle.Windows, posix: LocalPathRules.Host == LocalPathStyle.Posix);
+
+    private static readonly MarkdownPipeline AnyPlatformPipeline = BuildPipeline(windows: true, posix: true);
+
+    private static MarkdownPipeline BuildPipeline(bool windows, bool posix) => new MarkdownPipelineBuilder()
         .UsePipeTables()
         .UseTaskLists()
         .UseAlertBlocks()
         .Use<GitHubAlertExtension>()
         .Use<CjkAutoLinkExtension>()
-        .Use<LocalPathLinkExtension>()
+        .Use(new LocalPathLinkExtension(windows, posix))
         .UseEmphasisExtras(EmphasisExtraOptions.Strikethrough)
         .UseSoftlineBreakAsHardlineBreak()
         .DisableHtml()
@@ -64,9 +73,11 @@ internal static partial class AgentMarkdownRenderer
         if (string.IsNullOrEmpty(markdown))
             return string.Empty;
 
-        var document = Markdown.Parse(markdown, Pipeline);
+        var any = urls?.AnyPlatform == true;
+        var pipeline = any ? AnyPlatformPipeline : HostPipeline;
+        var document = Markdown.Parse(markdown, pipeline);
         foreach (var code in document.Descendants<CodeInline>().ToList())
-            LinkCodePath(code);
+            LinkCodePath(code, any);
 
         foreach (var link in document.Descendants<LinkInline>().ToList())
         {
@@ -91,7 +102,7 @@ internal static partial class AgentMarkdownRenderer
             }
 
             // 本機路徑先用原文判斷：CommonMark 把「\」接 ASCII 標點當跳脫，解析後的 C:\app\.github 會變成 C:\app.github
-            var localPath = link.IsAutoLink ? null : ResolveLocalPath(SourceUrl(markdown, link), baseDirectory) ?? ResolveLocalPath(url, baseDirectory);
+            var localPath = link.IsAutoLink ? null : ResolveLocalPath(SourceUrl(markdown, link), baseDirectory, any) ?? ResolveLocalPath(url, baseDirectory, any);
             if (link.IsImage)
             {
                 if (localPath == null)
@@ -106,7 +117,7 @@ internal static partial class AgentMarkdownRenderer
                     // （2026-12-12 使用者回報對話框播不了影片），改成檔案連結；影片另由中樞記進媒體、接在訊息下方播放（AddInlineMedia）
                     link.IsImage = false;
                     if (link.FirstChild == null)
-                        link.AppendChild(new LiteralInline(Path.GetFileName(localPath)));
+                        link.AppendChild(new LiteralInline(LocalPathRules.NameOf(localPath)));
                     var href = LinkUrl(localPath, urls);
                     if (href == "#")
                         Unwrap(link);
@@ -120,7 +131,7 @@ internal static partial class AgentMarkdownRenderer
                     // 沒有網址可給（別台電腦的對話、伺服器）：不畫成 <img src="#">（破圖，網頁還會回報載入失敗），照原文顯示說明文字，
                     // 沒有說明就寫檔名（同伺服器 ItemSanitizer 把不合格的 img 換成 alt 文字）
                     if (link.FirstChild == null)
-                        link.AppendChild(new LiteralInline($"圖片：{Path.GetFileName(localPath)}"));
+                        link.AppendChild(new LiteralInline($"圖片：{LocalPathRules.NameOf(localPath)}"));
                     Unwrap(link);
                     continue;
                 }
@@ -141,7 +152,7 @@ internal static partial class AgentMarkdownRenderer
 
         using var writer = new StringWriter();
         var renderer = new HtmlRenderer(writer);
-        Pipeline.Setup(renderer);
+        pipeline.Setup(renderer);
         renderer.Render(document);
         writer.Flush();
         return writer.ToString();
@@ -159,7 +170,7 @@ internal static partial class AgentMarkdownRenderer
         MarkdownDocument document;
         try
         {
-            document = Markdown.Parse(markdown, Pipeline);
+            document = Markdown.Parse(markdown, HostPipeline);
         }
         catch (ArgumentException)
         {
@@ -204,7 +215,7 @@ internal static partial class AgentMarkdownRenderer
         if (!isImage && trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
             return trimmed;
 
-        var localPath = TryGetLocalPath(trimmed);
+        var localPath = TryGetLocalPath(trimmed, urls?.AnyPlatform == true);
         if (localPath != null)
             return isImage ? ImageUrl(localPath, urls) : LinkUrl(localPath, urls);
 
@@ -229,8 +240,26 @@ internal static partial class AgentMarkdownRenderer
            && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
            && !url.StartsWith(Origin, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>本機磁碟路徑或 file:/// 網址 → Windows 路徑；UNC 與其他回 null</summary>
-    internal static string? TryGetLocalPath(string? url)
+    /// <summary>
+    /// 這個完整路徑算不算：這台的寫法一律算；<paramref name="any"/>（其他電腦的項目）時另一種寫法也算，但「/」開頭的要是 Mac 常見的根
+    /// （<see cref="IsKnownPosixPath"/>）——回覆裡「/docs/x」多半是網站的路徑
+    /// </summary>
+    private static bool Accepts(string path, bool any) => LocalPathRules.StyleOf(path) switch
+    {
+        null => false,
+        var style when style == LocalPathRules.Host => true,
+        LocalPathStyle.Windows => any,
+        _ => any && IsKnownPosixPath(path),
+    };
+
+    /// <summary>Mac 上檔案會在的根：文字裡直接寫出的「/…」只有這些才當成檔案（「/usage」「/api/v1/x」是指令與網址）</summary>
+    private static readonly string[] PosixRoots =
+        ["/Users/", "/Volumes/", "/Applications/", "/Library/", "/System/", "/private/", "/tmp/", "/var/", "/opt/", "/usr/", "/etc/"];
+
+    private static bool IsKnownPosixPath(string path) => PosixRoots.Any(root => path.Length > root.Length && path.StartsWith(root, StringComparison.Ordinal));
+
+    /// <summary>本機磁碟路徑或 file:/// 網址 → 完整路徑（分隔字元統一）；UNC 與其他回 null</summary>
+    internal static string? TryGetLocalPath(string? url, bool any = false)
     {
         if (string.IsNullOrWhiteSpace(url))
             return null;
@@ -255,14 +284,14 @@ internal static partial class AgentMarkdownRenderer
             }
         }
 
-        // 分隔字元一律換成單一「\」（照 CommonMark 寫成「\\」的路徑也是同一個檔案）
-        return AgentAttachmentRules.IsLocalDrivePath(value) ? Separators().Replace(value, "\\") : null;
+        // 連續的分隔字元統一成一個（照 CommonMark 寫成「\\」的 Windows 路徑也是同一個檔案）
+        return Accepts(value, any) ? LocalPathRules.Unify(value) : null;
     }
 
     /// <summary>相對路徑 → 以工作資料夾解析成完整路徑；錨點、根目錄或 UNC 開頭、含「:」（網址、磁碟代號、資料流）的不認</summary>
-    internal static string? TryResolveRelativePath(string? url, string? baseDirectory)
+    internal static string? TryResolveRelativePath(string? url, string? baseDirectory, bool any = false)
     {
-        if (string.IsNullOrWhiteSpace(url) || !AgentAttachmentRules.IsLocalDrivePath(baseDirectory))
+        if (string.IsNullOrWhiteSpace(url) || !(any ? LocalPathRules.IsAnyPath(baseDirectory) : LocalPathRules.IsHostPath(baseDirectory)))
             return null;
 
         string value;
@@ -276,6 +305,8 @@ internal static partial class AgentMarkdownRenderer
         }
         if (value.Length == 0 || value[0] is '/' or '\\' or '#' or '~' || value.Contains(':'))
             return null;
+        if (!LocalPathRules.IsHostPath(baseDirectory))
+            return LocalPathRules.Resolve(baseDirectory, value);
 
         try
         {
@@ -289,12 +320,12 @@ internal static partial class AgentMarkdownRenderer
     }
 
     /// <summary>連結目的地 → 本機檔案（完整路徑、file:/// 網址或相對於工作資料夾的路徑），先去掉 #L42、#L3-L5 這類行號錨點</summary>
-    private static string? ResolveLocalPath(string? url, string? baseDirectory)
+    private static string? ResolveLocalPath(string? url, string? baseDirectory, bool any = false)
     {
         if (string.IsNullOrWhiteSpace(url))
             return null;
         var path = LineAnchor().Replace(url.Trim(), string.Empty);
-        return TryGetLocalPath(path) ?? TryResolveRelativePath(path, baseDirectory);
+        return TryGetLocalPath(path, any) ?? TryResolveRelativePath(path, baseDirectory, any);
     }
 
     /// <summary>
@@ -313,33 +344,33 @@ internal static partial class AgentMarkdownRenderer
     }
 
     /// <summary>
-    /// 文字或行內程式碼裡寫出的路徑 → 連結目的地：去掉行號（C:\a.cs:42、C:\a.cs:42:7、C:\a.cs#L42）、分隔字元統一成單一「\」；
+    /// 文字或行內程式碼裡寫出的路徑 → 連結目的地：去掉行號（C:\a.cs:42、C:\a.cs:42:7、C:\a.cs#L42）、分隔字元統一；「/」開頭的只認 Mac 常見的根；
     /// 不是本機磁碟的完整路徑、或磁碟代號後面什麼都沒有回 null。不做網址解碼：文字裡的 %20 就是檔名的一部分
     /// </summary>
-    internal static string? WrittenPathTarget(string? written)
+    internal static string? WrittenPathTarget(string? written, bool any = false)
     {
-        if (written == null || written.Length <= 3 || !AgentAttachmentRules.IsLocalDrivePath(written))
+        if (written == null || written.Length <= 3 || !Accepts(written, any) || (written[0] == '/' && !IsKnownPosixPath(written)))
             return null;
         var path = LineAnchor().Replace(LineSuffix().Replace(written, string.Empty), string.Empty);
-        return path.Length > 3 ? Separators().Replace(path, "\\") : null;
+        return path.Length > 3 ? LocalPathRules.Unify(path) : null;
     }
 
     /// <summary>
     /// 整段都是本機完整路徑的行內程式碼（`C:\out\報表 v2.xlsx`，可含空白）→ 連結目的地；
     /// 含路徑不能有的字元、帶參數的指令（`C:\tools\x.exe --help`）不算，回 null
     /// </summary>
-    internal static string? CodePathTarget(string? content)
+    internal static string? CodePathTarget(string? content, bool any = false)
     {
         var value = content?.Trim();
         if (value == null || value.Any(c => char.IsControl(c) || c is '<' or '>' or '|' or '"' or '?' or '*') || CommandArgument().IsMatch(value))
             return null;
-        return WrittenPathTarget(value);
+        return WrittenPathTarget(value, any);
     }
 
     /// <summary>行內程式碼包進檔案連結（網址等連結都處理完再由 ToHtml 換上）；已在連結裡的不動</summary>
-    private static void LinkCodePath(CodeInline code)
+    private static void LinkCodePath(CodeInline code, bool any)
     {
-        if (CodePathTarget(code.Content) is not { } path)
+        if (CodePathTarget(code.Content, any) is not { } path)
             return;
         for (var parent = code.Parent; parent != null; parent = parent.Parent)
         {
@@ -374,12 +405,12 @@ internal static partial class AgentMarkdownRenderer
         public string Path { get; }
     }
 
-    private sealed class LocalPathLinkExtension : IMarkdownExtension
+    private sealed class LocalPathLinkExtension(bool windows, bool posix) : IMarkdownExtension
     {
         public void Setup(MarkdownPipelineBuilder pipeline)
         {
             if (!pipeline.InlineParsers.Contains<LocalPathInlineParser>())
-                pipeline.InlineParsers.Add(new LocalPathInlineParser());
+                pipeline.InlineParsers.Add(new LocalPathInlineParser(windows, posix));
         }
 
         public void Setup(MarkdownPipeline pipeline, IMarkdownRenderer renderer)
@@ -391,6 +422,7 @@ internal static partial class AgentMarkdownRenderer
     /// 文字裡的本機完整路徑（C:\…、C:/…）。觸發字元是「:」而不是磁碟代號（每個英文字母都觸發的話，一般文字每個字都要多跑一次判斷）：
     /// 磁碟代號已經在前一段文字的結尾，確認後從那段拿掉、整段路徑改成連結。
     /// 路徑以原文為準（反斜線接 ASCII 標點不當跳脫、底線不當強調），延伸到空白、引號、角括號、括號、全形標點為止（同 AgentHubRules.ExtractLocalPaths），
+    /// 「/」開頭的（Mac）觸發字元就是「/」，只認常見的根（/Users/、/Volumes/…）。
     /// 尾端的句號逗號等標點不算；含空白的路徑只能靠反引號或 Markdown 連結。前面接著英數字或網址字元（abC:\、/C:/）、在連結文字裡的不認
     /// </summary>
     private sealed class LocalPathInlineParser : InlineParser
@@ -404,11 +436,24 @@ internal static partial class AgentMarkdownRenderer
         /// <summary>磁碟代號前面是這些字元時不是路徑的開頭（網址、檔名、參數的一部分）</summary>
         private const string InvalidPrevious = "_/\\:.-%$@&#";
 
-        public LocalPathInlineParser() => OpeningCharacters = new[] { ':' };
+        private readonly bool any;
+
+        public LocalPathInlineParser(bool windows, bool posix)
+        {
+            any = windows && posix;
+            OpeningCharacters = (windows, posix) switch
+            {
+                (true, true) => [':', '/'],
+                (false, true) => ['/'],
+                _ => [':'],
+            };
+        }
 
         public override bool Match(InlineProcessor processor, ref StringSlice slice)
         {
             var text = slice.Text;
+            if (slice.CurrentChar == '/')
+                return MatchPosix(processor, ref slice);
             int start = slice.Start - 1;
             if (start < 0 || !char.IsAsciiLetter(text[start]) || slice.PeekChar(1) is not ('\\' or '/'))
                 return false;
@@ -419,13 +464,9 @@ internal static partial class AgentMarkdownRenderer
                 || previous.Content.End != start || previous.Content.Start > start || IsInLinkLabel(processor))
                 return false;
 
-            int end = slice.Start + 2;
-            while (end <= slice.End && !char.IsWhiteSpace(text[end]) && !char.IsControl(text[end]) && !Terminators.Contains(text[end]))
-                end++;
-            while (end > start && TrailingPunctuation.Contains(text[end - 1]) && !(text[end - 1] == ']' && text.AsSpan(start, end - start).Contains('[')))
-                end--;
+            int end = PathEnd(slice, start, slice.Start + 2);
             var written = text[start..end];
-            if (WrittenPathTarget(written) is not { } path)
+            if (WrittenPathTarget(written, any) is not { } path)
                 return false;
 
             previous.Content.End--;
@@ -433,13 +474,47 @@ internal static partial class AgentMarkdownRenderer
             if (previous.Content.IsEmpty)
                 previous.Remove();
 
+            Append(processor, ref slice, path, written, start, end);
+            return true;
+        }
+
+        /// <summary>「/Users/…」：前面不能接英數字或網址字元（https://x/Users、a/b、~/x），在連結文字裡的不認</summary>
+        private bool MatchPosix(InlineProcessor processor, ref StringSlice slice)
+        {
+            var text = slice.Text;
+            int start = slice.Start;
+            if (start > 0 && (char.IsAsciiLetterOrDigit(text[start - 1]) || InvalidPrevious.Contains(text[start - 1]) || text[start - 1] is '~' or '<'))
+                return false;
+            if (IsInLinkLabel(processor))
+                return false;
+            int end = PathEnd(slice, start, start + 1);
+            var written = text[start..end];
+            if (!IsKnownPosixPath(written) || WrittenPathTarget(written, any) is not { } path)
+                return false;
+            Append(processor, ref slice, path, written, start, end);
+            return true;
+        }
+
+        /// <summary>路徑的結尾（不含）：到空白、引號、括號、全形標點為止，尾端的標點不算</summary>
+        private static int PathEnd(StringSlice slice, int start, int from)
+        {
+            var text = slice.Text;
+            int end = from;
+            while (end <= slice.End && !char.IsWhiteSpace(text[end]) && !char.IsControl(text[end]) && !Terminators.Contains(text[end]))
+                end++;
+            while (end > start && TrailingPunctuation.Contains(text[end - 1]) && !(text[end - 1] == ']' && text.AsSpan(start, end - start).Contains('[')))
+                end--;
+            return end;
+        }
+
+        private static void Append(InlineProcessor processor, ref StringSlice slice, string path, string written, int start, int end)
+        {
             int position = processor.GetSourcePosition(start, out int line, out int column);
             var span = new SourceSpan(position, position + written.Length - 1);
             var link = new LocalPathLinkInline(path) { Span = span, Line = line, Column = column };
             link.AppendChild(new LiteralInline(written) { Span = span, Line = line, Column = column, IsClosed = true });
             processor.Inline = link;
             slice.Start = end;
-            return true;
         }
 
         /// <summary>還沒配對的「[」裡（可能是 Markdown 連結的文字）：連結不能包連結（同 Markdig 的 AutoLinkParser）</summary>
@@ -461,9 +536,6 @@ internal static partial class AgentMarkdownRenderer
     /// <summary>指令接參數：空白後接「-」或「/」</summary>
     [GeneratedRegex(@"\s[-/]")]
     private static partial Regex CommandArgument();
-
-    [GeneratedRegex(@"[\\/]+")]
-    private static partial Regex Separators();
 
     [GeneratedRegex(@"#L[0-9]+(?:C[0-9]+)?(?:-L?[0-9]+(?:C[0-9]+)?)?$")]
     private static partial Regex LineAnchor();

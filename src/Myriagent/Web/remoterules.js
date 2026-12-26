@@ -365,7 +365,7 @@ export function deviceCliView(view) {
 
 /**
  * 同步小點：sync 是 null → null（不顯示）。confirm 不是 null 時一律錯誤色「要在這台確認伺服器身分」；
- * clockSkewMs 有值時提示同步 Windows 時間。回傳 { state, text, tone, title }
+ * clockSkewMs 有值時提示同步系統時間。回傳 { state, text, tone, title }
  */
 export function syncDot(sync) {
   if (!isObj(sync)) return null;
@@ -392,7 +392,7 @@ export function syncDot(sync) {
   if (pairingError) lines.push(pairingError);
   const skew = num(sync.clockSkewMs);
   if (skew !== null) {
-    lines.push(`這台和伺服器的時間差了約 ${Math.max(1, Math.round(Math.abs(skew) / MINUTE))} 分鐘，請同步 Windows 時間`);
+    lines.push(`這台和伺服器的時間差了約 ${Math.max(1, Math.round(Math.abs(skew) / MINUTE))} 分鐘，請同步系統時間`);
     if (tone === 'ok' || tone === 'info' || tone === 'muted') tone = 'warn';
   }
   return { state, text, tone, title: lines.join('\n') };

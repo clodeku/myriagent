@@ -28,6 +28,9 @@
          "already gone": .NET treats a missing file as deleted). The receipt is read once more either way: the
          service writes it before it closes and deletes request.json.
 
+    -Platform osx-arm64 hands over the Mac package of a release the service already has (the file names carry the
+    platform and request.json gets a platform field); without it the package is the Windows one.
+
     Every run ends with a RESULT line: copies, writes and deletes use [System.IO.File] inside try/catch, so a
     failure is exit 1 (whatever was half written is cleared by the next run), never an unhandled error.
 
@@ -43,6 +46,7 @@
 
     Contract with the service (docs/release.md; AppReleaseInterfaceTests guards the two sides):
       DataRoot\admin-inbox\app-release\request.json     {"id":"<id>","release":"<release>","requestedAt":"<ISO 8601 UTC>"}
+                                                          (plus "platform":"osx-arm64" for the Mac package)
                                                           written last, next to the three files
       DataRoot\status\app-release.json                  {"id","ok","release","message","processedAt"}
 
@@ -56,6 +60,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$ArtifactDir,
     [Parameter(Mandatory = $true)][string]$Release,
+    [ValidateSet('', 'osx-arm64')][string]$Platform = '',
     [Parameter(Mandatory = $true)][string]$ZipSha256,
     [Parameter(Mandatory = $true)][string]$ManifestSha256,
     [Parameter(Mandatory = $true)][string]$SigSha256,
@@ -149,7 +154,7 @@ function Complete-WithReceipt($receipt) {
 # ------------------------------------------------------------------------------------------------
 # 1. Parameters and hashes (nothing is written before these pass)
 # ------------------------------------------------------------------------------------------------
-Write-Log ('Publish-DesktopRelease release={0} id={1} dataRoot={2} timeout={3}s dryRun={4}' -f $Release, $RequestId, $DataRoot, $TimeoutSec, $dryRun)
+Write-Log ('Publish-DesktopRelease release={0} platform={5} id={1} dataRoot={2} timeout={3}s dryRun={4}' -f $Release, $RequestId, $DataRoot, $TimeoutSec, $dryRun, $(if ($Platform) { $Platform } else { 'windows' }))
 if ($Release -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})-[0-9a-f]{7}\z') {
     Complete 1 'refused' ('invalid release {0}: expected <major>.<minor>.<patch>-<7 lower-case hex>' -f $Release)
 }
@@ -167,10 +172,12 @@ if (-not (Test-Path -LiteralPath $ArtifactDir -PathType Container)) { Complete 1
 try { $ArtifactDir = (Get-Item -LiteralPath $ArtifactDir -Force).FullName }
 catch { Complete 1 'refused' ('cannot open the artifact folder {0}: {1}' -f $ArtifactDir, $_.Exception.GetBaseException().Message) }
 
+$stem = 'myriagent-{0}' -f $Release
+if ($Platform) { $stem = '{0}-{1}' -f $stem, $Platform }
 $files = @(
-    [pscustomobject]@{ Kind = 'zip'; Name = ('myriagent-{0}.zip' -f $Release); Expected = $ZipSha256.ToLowerInvariant() },
-    [pscustomobject]@{ Kind = 'manifest'; Name = ('myriagent-{0}.manifest.json' -f $Release); Expected = $ManifestSha256.ToLowerInvariant() },
-    [pscustomobject]@{ Kind = 'signature'; Name = ('myriagent-{0}.manifest.sig' -f $Release); Expected = $SigSha256.ToLowerInvariant() }
+    [pscustomobject]@{ Kind = 'zip'; Name = ($stem + '.zip'); Expected = $ZipSha256.ToLowerInvariant() },
+    [pscustomobject]@{ Kind = 'manifest'; Name = ($stem + '.manifest.json'); Expected = $ManifestSha256.ToLowerInvariant() },
+    [pscustomobject]@{ Kind = 'signature'; Name = ($stem + '.manifest.sig'); Expected = $SigSha256.ToLowerInvariant() }
 )
 foreach ($f in $files) {
     $source = Join-Path $ArtifactDir $f.Name
@@ -189,7 +196,9 @@ if (-not [System.IO.Directory]::Exists($inbox)) {
     Complete 1 'refused' ('inbox {0} is missing or this account cannot see it: start MyriagentHub once (the service creates the inbox at startup) and run this script as Administrator' -f $inbox)
 }
 $requestedAt = [DateTime]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
-$requestJson = ConvertTo-Json -InputObject ([ordered]@{ id = $RequestId; release = $Release; requestedAt = $requestedAt }) -Compress
+$request = [ordered]@{ id = $RequestId; release = $Release; requestedAt = $requestedAt }
+if ($Platform) { $request.platform = $Platform }
+$requestJson = ConvertTo-Json -InputObject $request -Compress
 $leftovers = @('request.json.tmp', 'request.json.retracted-*', 'myriagent-*.zip', 'myriagent-*.manifest.json', 'myriagent-*.manifest.sig')
 
 if ($dryRun) {

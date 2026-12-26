@@ -46,6 +46,9 @@ internal class HubMediaUrls : IMediaUrlBuilder
     /// <summary>瀏覽器版本機檔案連結的錨點前綴（網頁 filelinkrules.js 的 LOCAL_MARKER）</summary>
     public const string LocalFilePrefix = "#local-file=";
 
+    /// <summary>伺服器上的項目來自各台電腦（Windows 與 Mac）</summary>
+    public bool AnyPlatform => true;
+
     public void AllowMarkdownImage(string path)
     {
     }

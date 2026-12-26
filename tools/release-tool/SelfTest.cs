@@ -114,6 +114,7 @@ internal sealed partial class SelfTest
             Check(false, "竄改：前一節沒有產生合格的套件，無法測");
         }
         await SectionAsync("打包的守門", () => PackageGuardsAsync(ct));
+        await SectionAsync("Mac 的套件", () => MacPackageAsync(a, pkcs8A, ct));
         await SectionAsync("組件檢查", () => CheckAssemblyAsync(ct));
         await SectionAsync("產生金鑰", () => KeyGenAsync(ct));
         await SectionAsync("產生金鑰交給 gh", () => KeyGenSecretAsync(ct));
@@ -416,6 +417,60 @@ internal sealed partial class SelfTest
         var badTime = await RunToolAsync([], null, ct, "package", "--publish-dir", publish, "--release", Release, "--commit", Commit,
             "--out", Path.Combine(_work, "out-bad-time"), "--created-at", "2026-10-20 03:12:00");
         Check(badTime.Exit == ToolExit.Usage, "package：--created-at 不是 yyyy-MM-ddTHH:mm:ssZ 是用法錯", badTime.All);
+    }
+
+    // ---------------------------------------------------------------- Mac 的套件
+
+    /// <summary>--platform osx-arm64：發佈資料夾是整個 app 包，檔名與 manifest 帶平台；兩個平台的套件不能互相冒充</summary>
+    private async Task MacPackageAsync(ReleaseKey a, string pkcs8A, CancellationToken ct)
+    {
+        const string mac = ReleasePlatforms.Mac;
+        const string config = "{\"runtimeOptions\":{\"tfm\":\"net10.0\",\"includedFrameworks\":[{\"name\":\"Microsoft.NETCore.App\",\"version\":\"10.0.5\"}]}}";
+        (string, string)[] files =
+        [
+            (ReleasePackageRules.MacEntryExecutable, "exe"),
+            ("Contents/Info.plist", "plist"),
+            ("Contents/Resources/app/Myriagent.dll", "dll"),
+            (ReleaseRuntimeRules.RuntimeConfigPath(mac), config),
+            ("Contents/_CodeSignature/CodeResources", "sealed"),
+        ];
+        var names = ReleasePackageRules.FileNames(Release, mac);
+        var publish = WritePublishDir("mac-app", files);
+        var outDir = Path.Combine(_work, "out-mac");
+        var package = await RunToolAsync([a], null, ct, "package", "--publish-dir", publish, "--release", Release, "--commit", Commit,
+            "--out", outDir, "--created-at", CreatedAt, "--platform", mac);
+        var manifestPath = Path.Combine(outDir, names.Manifest);
+        ReleaseManifest? manifest = null;
+        var parsed = File.Exists(manifestPath) && ReleaseManifestRules.TryParse(await File.ReadAllBytesAsync(manifestPath, ct), out manifest, out _);
+        Check(package.Exit == ToolExit.Ok && parsed && manifest!.Platform == mac && manifest.Entry == ReleasePackageRules.MacEntryExecutable && manifest.Zip == names.Zip
+            && manifest.MinRuntime == new ReleaseRuntime(ReleaseRuntimeRules.MacFramework, new ReleaseVersion(10, 0, 5)),
+            "package --platform osx-arm64：檔名與 manifest 帶平台、entry 是包裡的執行檔、minRuntime 是自帶的 .NET", package.All);
+        if (!parsed)
+            return;
+        var sign = await RunToolAsync([a], pkcs8A, ct, "sign", "--manifest", manifestPath, "--out", Path.Combine(outDir, names.Signature));
+        var verify = await RunToolAsync([a], null, ct, "verify", "--dir", outDir, "--release", Release, "--platform", mac);
+        Check(sign.Exit == ToolExit.Ok && verify.Exit == ToolExit.Ok, "sign、verify --platform osx-arm64：通過", sign.All + verify.All);
+
+        // 三個檔改名成 Windows 的：簽章是真的，內容卻是 Mac 的
+        var disguised = Path.Combine(_work, "mac-as-windows");
+        Directory.CreateDirectory(disguised);
+        var windows = ReleasePackageRules.FileNames(Release);
+        File.Copy(Path.Combine(outDir, names.Zip), Path.Combine(disguised, windows.Zip));
+        File.Copy(manifestPath, Path.Combine(disguised, windows.Manifest));
+        File.Copy(Path.Combine(outDir, names.Signature), Path.Combine(disguised, windows.Signature));
+        await ExpectStepAsync(disguised, [a], ReleasePackageSteps.Policy, "verify：Mac 的套件改名成 Windows 的 → 在 policy 擋下", ct);
+
+        var windowsAsMac = await RunToolAsync([], null, ct, "package", "--publish-dir", WritePublishDir("windows-as-mac", PublishFiles), "--release", Release,
+            "--commit", Commit, "--out", Path.Combine(_work, "out-windows-as-mac"), "--created-at", CreatedAt, "--platform", mac);
+        Check(windowsAsMac.Exit == ToolExit.Failed, "package --platform osx-arm64：發佈資料夾不是 app 包 → 拒絕", windowsAsMac.All);
+        var frameworkDependent = WritePublishDir("mac-app-framework-dependent", files.Select(f => f.Item1.EndsWith(ReleaseRuntimeRules.RuntimeConfigFileName, StringComparison.Ordinal)
+            ? (f.Item1, RuntimeConfig("10.0.0")) : f));
+        var dependentRun = await RunToolAsync([], null, ct, "package", "--publish-dir", frameworkDependent, "--release", Release, "--commit", Commit,
+            "--out", Path.Combine(_work, "out-mac-dependent"), "--created-at", CreatedAt, "--platform", mac);
+        Check(dependentRun.Exit == ToolExit.Failed, "package --platform osx-arm64：沒有自帶 .NET → 拒絕", dependentRun.All);
+        var unknown = await RunToolAsync([], null, ct, "package", "--publish-dir", publish, "--release", Release, "--commit", Commit,
+            "--out", Path.Combine(_work, "out-unknown-platform"), "--platform", "linux-x64");
+        Check(unknown.Exit == ToolExit.Usage, "package：不認得的 --platform 是用法錯", unknown.All);
     }
 
     // ---------------------------------------------------------------- 組件檢查

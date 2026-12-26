@@ -41,27 +41,37 @@ internal static class ReleasePackageRules
     /// <summary>D11：entry 一律是它（桌面備妥的版本缺 exe 時會一直重試）</summary>
     public const string EntryExecutable = "Myriagent.exe";
 
+    /// <summary>Mac 的套件是整個 app 包的內容（<c>Contents/…</c>），entry 是包裡的執行檔</summary>
+    public const string MacEntryExecutable = "Contents/MacOS/Myriagent";
+
+    /// <summary>這個平台的 entry</summary>
+    public static string EntryOf(string? platform) => platform == ReleasePlatforms.Mac ? MacEntryExecutable : EntryExecutable;
+
     /// <summary>D11：桌面自己寫在版本資料夾根目錄的檔（AppUpdateManager.ManifestFileName、SignatureFileName），套件不得帶同名的檔</summary>
     public static IReadOnlyList<string> ReservedRootFiles { get; } = ["release.manifest.json", "release.manifest.sig"];
 
     /// <summary>
     /// 套件的三個檔名（設計 6.2）：myriagent-&lt;release&gt;.zip、.manifest.json、.manifest.sig。
+    /// Mac 的在版本後面多一段平台：myriagent-&lt;release&gt;-osx-arm64.zip。
     /// release 必須通過 <see cref="ReleaseIdentity.TryParseRelease"/>，否則丟 <see cref="ArgumentException"/>（不讓呼叫端拿沒驗證過的字串組路徑）
     /// </summary>
-    public static (string Zip, string Manifest, string Signature) FileNames(string release)
+    public static (string Zip, string Manifest, string Signature) FileNames(string release, string? platform = null)
     {
         if (!ReleaseIdentity.TryParseRelease(release, out _))
             throw new ArgumentException($"不是合法的 release 名稱：{release}", nameof(release));
-        var stem = $"myriagent-{release}";
+        if (!ReleasePlatforms.TryParse(platform, out platform))
+            throw new ArgumentException($"不認得的平台：{platform}", nameof(platform));
+        var stem = platform == null ? $"myriagent-{release}" : $"myriagent-{release}-{platform}";
         return ($"{stem}.zip", $"{stem}.manifest.json", $"{stem}.manifest.sig");
     }
 
-    /// <summary>D11 的發佈政策：entry 必須是 <see cref="EntryExecutable"/>；清單不得含 <see cref="ReservedRootFiles"/>（只看根目錄、不分大小寫）。通過回 null，否則回原因</summary>
+    /// <summary>D11 的發佈政策：entry 必須是那個平台的（<see cref="EntryOf"/>）；清單不得含 <see cref="ReservedRootFiles"/>（只看根目錄、不分大小寫）。通過回 null，否則回原因</summary>
     public static string? CheckPublishPolicy(ReleaseManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        if (!string.Equals(manifest.Entry, EntryExecutable, StringComparison.Ordinal))
-            return $"entry 必須是 {EntryExecutable}（manifest 寫的是 {manifest.Entry}）";
+        var expected = EntryOf(manifest.Platform);
+        if (!string.Equals(manifest.Entry, expected, StringComparison.Ordinal))
+            return $"entry 必須是 {expected}（manifest 寫的是 {manifest.Entry}）";
         var reserved = manifest.Files.FirstOrDefault(f => ReservedRootFiles.Contains(f.Path, StringComparer.OrdinalIgnoreCase));
         return reserved == null ? null : $"清單不得含桌面保留的檔名：{reserved.Path}";
     }
@@ -70,10 +80,11 @@ internal static class ReleasePackageRules
     /// 桌面驗伺服器給的新版（U3 的 AppUpdateManager；PROTO-1）：依序 signature（TryParseSignature＋VerifySignature，對原文位元組）→ manifest（TryParse）→ policy。
     /// 不看 protocolVersion：新版的協定比執行中的這一版新是正常的，那是伺服器收件與發佈工具的規則（<see cref="VerifyManifest"/>）。
     /// 撤銷清單是桌面 updater-state.json 的 RevokedKids（U2 設計 D1 之後一直是空的，照樣讀它，不分大小寫比對）。
-    /// 呼叫端讀檔之前要先比過大小（MaxManifestBytes、MaxSignatureBytes）
+    /// 呼叫端讀檔之前要先比過大小（MaxManifestBytes、MaxSignatureBytes）。
+    /// <paramref name="platform"/> 是要哪個平台的（null＝Windows）：別的平台的套件算 policy 沒過，不會裝起來
     /// </summary>
     public static ManifestVerification VerifyOffer(byte[] manifestBytes, string? signatureJson,
-        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids)
+        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, string? platform = null)
     {
         ArgumentNullException.ThrowIfNull(manifestBytes);
         ArgumentNullException.ThrowIfNull(trusted);
@@ -84,6 +95,9 @@ internal static class ReleasePackageRules
             return new ManifestVerification(null, signature, ReleasePackageSteps.Signature, signatureError);
         if (!ReleaseManifestRules.TryParse(manifestBytes, out var manifest, out var parseError))
             return new ManifestVerification(null, signature, ReleasePackageSteps.Manifest, parseError);
+        if (manifest.Platform != platform)
+            return new ManifestVerification(manifest, signature, ReleasePackageSteps.Policy,
+                $"這是 {ReleasePlatforms.Describe(manifest.Platform)} 的套件，不是 {ReleasePlatforms.Describe(platform)} 的");
         if (CheckPublishPolicy(manifest) is { } policyError)
             return new ManifestVerification(manifest, signature, ReleasePackageSteps.Policy, policyError);
         return new ManifestVerification(manifest, signature, null, null);
@@ -96,9 +110,9 @@ internal static class ReleasePackageRules
     /// 呼叫端讀檔之前要先比過大小（MaxManifestBytes、MaxSignatureBytes）
     /// </summary>
     public static ManifestVerification VerifyManifest(byte[] manifestBytes, string? signatureJson,
-        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids)
+        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, string? platform = null)
     {
-        var offer = VerifyOffer(manifestBytes, signatureJson, trusted, revokedKids);
+        var offer = VerifyOffer(manifestBytes, signatureJson, trusted, revokedKids, platform);
         if (!offer.Ok)
             return offer;
         var manifest = offer.Manifest!;
@@ -138,10 +152,10 @@ internal static class ReleasePackageRules
 
     /// <summary>整包驗證：<see cref="VerifyManifest"/> 通過才 <see cref="VerifyZipAsync"/>。zip 不可定位時一開始就丟 <see cref="ArgumentException"/></summary>
     public static async Task<PackageVerification> VerifyAsync(byte[] manifestBytes, string? signatureJson, Stream zip,
-        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, CancellationToken cancellationToken)
+        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, CancellationToken cancellationToken, string? platform = null)
     {
         RequireSeekable(zip);
-        var checkedManifest = VerifyManifest(manifestBytes, signatureJson, trusted, revokedKids);
+        var checkedManifest = VerifyManifest(manifestBytes, signatureJson, trusted, revokedKids, platform);
         if (!checkedManifest.Ok)
             return new PackageVerification(checkedManifest.Manifest, checkedManifest.Signature, checkedManifest.Step, checkedManifest.Error);
         var zipFailure = await VerifyZipAsync(checkedManifest.Manifest!, zip, cancellationToken);

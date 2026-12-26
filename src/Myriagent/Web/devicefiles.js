@@ -15,6 +15,7 @@ import { controlMenuItems } from './devicecontrol.js';
 import { syncMenuItem, restoreMenuItem } from './layoutsync.js';
 import { isHandheld } from './voicemsgrules.js';
 import { saveViaShare, shareMedia } from './share.js';
+import { FILE_MANAGER, joinPath, isMac } from './platform.js';
 
 const FOLDER_KEY = 'myriagent.app.xfer.folder.v1';
 const coarseMq = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
@@ -118,7 +119,7 @@ function buildDialog(s) {
   const name = nameOf(s.deviceId);
   s.up = iconBtn('up', '上一層', () => browse(s, s.parent));
   s.home = iconBtn('desktop', '磁碟與常用資料夾', () => browse(s, null));
-  s.input = h('input', { type: 'text', class: 'df-path', spellcheck: false, placeholder: '輸入路徑（例如 D:\\資料）後按 Enter', 'aria-label': '路徑' });
+  s.input = h('input', { type: 'text', class: 'df-path', spellcheck: false, placeholder: '輸入路徑（例如 D:\\資料、/Users/me/資料）後按 Enter', 'aria-label': '路徑' });
   s.input.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
@@ -283,7 +284,7 @@ export function pickDeviceFolder(deviceId, { current = null, recent = [], askRec
   };
   s.up = iconBtn('up', '上一層', () => browse(s, s.parent));
   s.home = iconBtn('desktop', '磁碟與常用資料夾', () => browse(s, null));
-  s.input = h('input', { type: 'text', class: 'df-path', spellcheck: false, placeholder: '輸入路徑（例如 D:\\專案）後按 Enter', 'aria-label': '路徑', dataset: { field: 'pickInput' } });
+  s.input = h('input', { type: 'text', class: 'df-path', spellcheck: false, placeholder: '輸入路徑（例如 D:\\專案、/Users/me/專案）後按 Enter', 'aria-label': '路徑', dataset: { field: 'pickInput' } });
   s.input.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
@@ -513,7 +514,7 @@ function renderFooter(s) {
   const parts = [];
   if (folders.length) parts.push(folders.length + ' 個資料夾');
   if (files.length) parts.push(files.length + ' 個檔案（' + fmtBytes(bytes) + '）');
-  s.selInfo.textContent = parts.length ? '已選 ' + parts.join('、') : '點檔案選取，勾選資料夾可整個下載；Shift 連選、Ctrl 加選，雙擊直接下載';
+  s.selInfo.textContent = parts.length ? '已選 ' + parts.join('、') : '點檔案選取，勾選資料夾可整個下載；Shift 連選、' + (isMac ? '⌘' : 'Ctrl') + ' 加選，雙擊直接下載';
   s.downloadBtn.disabled = !files.length && !folders.length;
   s.downloadBtn.querySelector('.df-dl-text').textContent = parts.length ? '下載 ' + (folders.length ? folders.length + ' 個資料夾' + (files.length ? '與 ' : '') : '') + (files.length ? files.length + ' 個檔案' : '') : '下載';
   s.uploadBtn.disabled = !R.canUploadHere(s.path);
@@ -527,7 +528,7 @@ function renderDest(s) {
   s.dest.title = (folder || '「下載」資料夾') + '（按一下換這台的別的資料夾）';
 }
 
-const baseLabel = (p) => { const parts = String(p).split('\\').filter(Boolean); return parts.length ? parts[parts.length - 1] : p; };
+const baseLabel = (p) => { const parts = String(p).split(/[\\/]/).filter(Boolean); return parts.length ? parts[parts.length - 1] : p; };
 
 function destFolder() {
   try { return localStorage.getItem(FOLDER_KEY) || null; } catch { return null; }
@@ -757,7 +758,7 @@ export function onFileTree(m) {
   if (!files.length) { g.state = 'done'; g.empty = true; renderXfers(); return true; }
   const children = files.map((f) => {
     const { name } = R.splitRelative(f.path);
-    const t = { id: ++seq, group: g.id, dir: 'down', deviceId: g.deviceId, name, rel: f.path, path: m.root + '\\' + f.path, size: f.size, total: f.size, done: 0,
+    const t = { id: ++seq, group: g.id, dir: 'down', deviceId: g.deviceId, name, rel: f.path, path: joinPath(m.root, f.path), size: f.size, total: f.size, done: 0,
       state: 'waiting', subfolder: R.downloadSubfolder(folderName, f.path), dirHandle: g.dirHandle };
     transfers.push(t);
     return t;
@@ -1129,7 +1130,7 @@ function rowActions(t, children) {
   else if (R.canPause(t, isHub, children) && !t.pausing) actions.append(iconBtn('pause', folder ? '暫停整個資料夾' : (t.dir === 'up' ? '暫停（繼續時這個檔從頭上傳）' : '暫停'), () => pause(t)));
   const finished = folder ? ['done', 'failed', 'cancelled'].includes(R.folderProgress(t, children).state) : R.isFinished(t);
   if (!finished && t.state !== 'receiving' && t.state !== 'sending') actions.append(iconBtn('x', folder ? '中止整個資料夾' : '中止', () => cancel(t)));
-  if (!folder && t.dir === 'down' && t.state === 'done' && t.transferId && !isHub) actions.append(iconBtn('folderOpen', '在檔案總管顯示', () => post({ cmd: 'peerXferReveal', transferId: t.transferId })));
+  if (!folder && t.dir === 'down' && t.state === 'done' && t.transferId && !isHub) actions.append(iconBtn('folderOpen', '在' + FILE_MANAGER + '顯示', () => post({ cmd: 'peerXferReveal', transferId: t.transferId })));
   return actions;
 }
 

@@ -1,6 +1,6 @@
 # 安裝 Clode Myriagent（桌面 app）
 
-這份文件說明怎麼在一台 Windows 電腦上建置、安裝與更新桌面 app。只用一台電腦的話，看完這份就能開始使用；要讓多台電腦同步、用手機操作，另外照 [hub-setup.md](hub-setup.md) 架設 MyriagentHub。
+這份文件說明怎麼在一台電腦上建置、安裝與更新桌面 app。第 1～7 節是 Windows，**Mac 版見第 9 節**；第 8 節的安全須知兩種都適用。只用一台電腦的話，看完這份就能開始使用；要讓多台電腦同步、用手機操作，另外照 [hub-setup.md](hub-setup.md) 架設 MyriagentHub。
 
 ## 1. 準備
 
@@ -85,7 +85,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup/New-Setup.ps1   
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup/New-Setup.ps1 -Edition full   # 一般的 app（可以配對 Hub）
 ```
 
-輸出在 `out\setup\`（安裝檔與 `setup.json`）。對方執行安裝檔、按「安裝」就好；已經裝過的話會換成這一版，帳戶與對話都保留。安裝檔沒有程式碼簽章，第一次執行時 Windows SmartScreen 會警告。兩種版本的差別、運作方式與測試方法見 [tools/setup/README.md](../tools/setup/README.md)；要放在自己的 Hub 給人下載，見 [hub-setup.md](hub-setup.md) 的「放安裝檔給人下載」。
+輸出在 `out\setup\`（安裝檔與 `setup.json`）。對方執行安裝檔、按「安裝」就好；已經裝過的話會換成這一版，帳戶與對話都保留。安裝檔沒有程式碼簽章，第一次執行時 Windows SmartScreen 會警告。Mac 的 DMG 用 `tools/mac/Build-MacApp.ps1` 或 `tools/mac/build-on-mac.sh` 建（第 9 節）。單機版與一般版的差別、運作方式與測試方法見 [tools/setup/README.md](../tools/setup/README.md)；要放在自己的 Hub 給人下載，見 [hub-setup.md](hub-setup.md) 的「放安裝檔給人下載」。
 
 ## 5. 更新
 
@@ -122,5 +122,61 @@ out\desktop\Myriagent.exe
 
 - 子程序一律剝除 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`XAI_API_KEY` 等環境變數，確保走訂閱額度，不會意外產生 API 費用。
 - app 不會自己更新（refresh）Claude 的 OAuth 權杖，以免把 CLI 登出。閒置帳戶的權杖過期時，會借用同一個身分的其他權杖唯讀查用量；借不到時，會開一個不送訊息的 Claude 程序代查。後者每個帳戶每小時最多一次，可以在設定關掉。
-- 介面有嚴格的 CSP，代理回覆的 Markdown 停用原始 HTML，外站圖片不自動載入；執行檔與腳本只在檔案總管中選取，不直接執行；UNC 路徑一律不處理。
+- 介面有嚴格的 CSP，代理回覆的 Markdown 停用原始 HTML，外站圖片不自動載入；執行檔與腳本只在檔案總管（Mac 是 Finder）中選取，不直接執行；UNC 路徑一律不處理。
 - 「完全自動」權限模式下，代理會不經詢問就執行指令、修改檔案。只在你信任、而且有備份的工作資料夾使用。
+
+## 9. Mac 版
+
+Mac 版和 Windows 版是同一份原始碼、同一個版本號，功能也相同，差別列在這一節最後。
+
+### 需要什麼
+
+| 項目 | 說明 |
+|---|---|
+| 系統 | macOS 14 以上、Apple 晶片（M 系列）。Intel 的 Mac 沒有 |
+| 執行 | 不必另外安裝任何東西：.NET 包在 app 裡，畫面用系統內建的 WebKit |
+| 代理 CLI | 同第 1 節，至少一種；也可以先不裝，開啟 app 後在「設定 → CLI」安裝 |
+| 建置 | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 與 Xcode。也可以在 Windows 上建，再經 `ssh` 把簽章與打包交給一台裝了 Xcode 的 Mac（那台不必裝 .NET） |
+
+### 建置
+
+在 Mac 上：
+
+```bash
+git clone https://github.com/clodeku/myriagent.git
+cd myriagent
+tools/mac/build-on-mac.sh                       # 一般的 app，輸出在 out/mac：Clode Myriagent.app 與 .dmg
+EDITION=standalone tools/mac/build-on-mac.sh    # 單機版（不配對、不同步、不自動更新）
+```
+
+這樣建出來的是開發版：功能完整，但不會自己更新。要讓 Mac 也自動更新，由有簽章金鑰的 Windows 電腦連同 Mac 的套件一起發佈（[release.md](release.md) 的「Mac 版」）。
+
+### 安裝
+
+1. 打開 `.dmg`，把「Clode Myriagent」拖進「應用程式」，之後從那裡開啟。
+2. 從網路下載的 app 第一次打開會被系統擋下（app 沒有 Apple 的公證）：到「系統設定 → 隱私權與安全性」，往下找到這個 app、按「仍要打開」。自己建的、用 `scp` 或隨身碟拿過去的通常不會。
+3. 用到語音訊息、遠端桌面時，系統會問要不要允許麥克風、螢幕錄製、輔助使用。沒用到就不會問。
+4. 想要登入時自動啟動，在「設定 → 一般」打開。
+
+關掉視窗後 app 留在選單列（畫面右上角），對話照樣在背景執行；要結束按 ⌘Q。
+
+### 資料放在哪裡
+
+| 位置 | 內容 |
+|---|---|
+| `~/Library/Application Support/Myriagent/` | 資料根目錄，內容同第 6 節 |
+| `~/Library/Application Support/Myriagent/app/` | 自動更新下載的版本、前一版與更新的狀態 |
+| `~/Library/LaunchAgents/app.myriagent.autostart.plist` | 打開「登入時自動啟動」才有 |
+| `~/.claude`、`~/.codex`、`~/.grok` | 這台 Mac 原本的 CLI 帳戶，直接沿用、不搬移 |
+
+### 移除
+
+先在設定關掉「登入時自動啟動」，結束 app，再把「應用程式」裡的「Clode Myriagent」丟進垃圾桶。資料根目錄會保留；確定不要了再手動刪除。
+
+### 和 Windows 版不同的地方
+
+- 沒有「執行中的對話在換版時不停下來」的代理主機：換版時對話停在安全點，由新版自動接續。
+- 遠端桌面看得到、也能操作這台 Mac，但鎖定畫面不行。
+- 電腦狀態面板沒有 CPU 溫度；檔案傳輸沒有「網路芳鄰」（已經掛載的網路磁碟可以）。
+- 排程頁讀的是你自己的 launchd 排程（`~/Library/LaunchAgents`）。
+- 快速鍵的 Ctrl 換成 ⌘。

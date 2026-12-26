@@ -21,11 +21,20 @@ internal static class Program
             using var output = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
             return Agents.DelegationMcpBridge.RunAsync(args[1], input, output).GetAwaiter().GetResult();
         }
+#if MACOS
+        // 給對話裡的代理用的小工具（myriagent-remote、myriagent-schedule）在 app 包裡是轉呼叫這個執行檔的腳本
+        if (args.Length > 0 && Platform.MacTools.Run(args) is { } toolExit)
+            return toolExit;
+        Platform.MacEnvironment.Prepare();
+#endif
         var startup = System.Diagnostics.Stopwatch.StartNew();
         var options = StartupOptions.Parse(args);
         // 資料夾正規化成完整路徑並固定下來：相對路徑不會隨工作目錄改變，結尾斜線、正反斜線不同的寫法視為同一個資料夾
         var root = ShellRules.NormalizeDataRoot(options.DataRoot ?? AppPaths.Root);
         AppPaths.Override(root);
+#if MACOS
+        Platform.MacEnvironment.SettleWorkingDirectory(root);
+#endif
 
         if (options.ApplyUpdate)
             return RunApplier(options);
@@ -35,10 +44,23 @@ internal static class Program
             return InstallPackage(options);
 
         var layout = InstallLayout.Resolve();
-        var managedRelease = InstallLayoutRules.ManagedRelease(AppContext.BaseDirectory, layout, Junction.GetTarget(layout.Current));
+#if MACOS
+        // 使用者自己把 app 拖進「應用程式」的：記成已安裝的這一版，之後才能自動更新與退回
+        try
+        {
+            CurrentVersion.Adopt(layout, AppVersionInfo.Current);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"記不下已安裝的版本，這次不能自動更新：{ex.Message}");
+        }
+#endif
+        var managedRelease = InstallLayoutRules.ManagedRelease(InstallLayout.VersionFolderOf(AppContext.BaseDirectory), layout, CurrentVersion.GetTarget(layout));
+#if !MACOS
         // 和開始選單捷徑同一個 AppUserModelID：工作列釘選綁在捷徑，不綁版本資料夾裡的 exe；要在任何視窗建立之前設定（設計 8.1）
         if (managedRelease != null)
             NativeMethods.SetAppUserModelId(ShellLink.AppUserModelId);
+#endif
         if (options.Uninstall)
             return Uninstall(layout, managedRelease);
 

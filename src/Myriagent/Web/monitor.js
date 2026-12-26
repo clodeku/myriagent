@@ -14,6 +14,7 @@ import * as R from './monitorrules.js';
 import * as flow from './monitorflow.js';
 import { wakeAt } from './fxclock.js';
 import { openCardMenu } from './devicefiles.js';
+import { keyLabel } from './platform.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 /** 走勢圖的座標系（preserveAspectRatio="none" 拉滿寬度；線用 non-scaling-stroke） */
@@ -81,7 +82,7 @@ const setSegFill = (el, pct) => setStyle(el, 'transform', 'scaleX(' + Math.round
  */
 export function initMonitor(anchor, onClose) {
   onCloseFn = onClose;
-  const close = h('button', { type: 'button', class: 'ibtn mon-close', title: '隱藏電腦狀態（Ctrl+Shift+M）', 'aria-label': '隱藏電腦狀態' }, icon('x'));
+  const close = h('button', { type: 'button', class: 'ibtn mon-close', title: keyLabel('隱藏電腦狀態（Ctrl+Shift+M）'), 'aria-label': '隱藏電腦狀態' }, icon('x'));
   close.addEventListener('click', () => { if (onCloseFn) onCloseFn(); });
   countEl = h('span', { class: 'mon-count', 'aria-live': 'polite' });
   const head = headEl = h('div', { class: 'mon-head' },
@@ -708,6 +709,26 @@ function hoverAt(ch) {
 
 // ───── 外圈刻度環的轉動（一直轉的合成動畫，CPU、記憶體越高轉越快） ─────
 
+/**
+ * WebKit（Mac 版、iPhone 與 Safari 的瀏覽器版）只要動畫的倍速不是 1 就不交給合成器，改由主執行緒每一格推進、那一塊每一格重畫：
+ * 閒著的面板三個程序合計約 37% 的一顆核心。所以在 WebKit 倍速一律留在 1，改成換動畫的長度、照比例改目前的時間（位置一樣連續）
+ */
+const RATE_BY_DURATION = typeof CSS !== 'undefined' && CSS.supports('font', '-apple-system-body');
+
+/** 改成 rate 倍速，目前的位置不變 */
+function setRate(a, rate) {
+  if (!RATE_BY_DURATION) {
+    if (typeof a.updatePlaybackRate === 'function') a.updatePlaybackRate(rate);
+    else a.playbackRate = rate;
+    return;
+  }
+  const t = a.effect.getTiming();
+  const base = a._monBase ?? (a._monBase = t.duration);
+  const at = a.currentTime;
+  a.effect.updateTiming({ duration: base / rate });
+  if (typeof at === 'number') a.currentTime = t.delay + (at - t.delay) * (base / rate / t.duration);
+}
+
 /** 停在目前的角度、不轉（資料過時、捲出面板） */
 function pauseSpin(g) { if (g.spin && g.spin.playState === 'running') g.spin.pause(); }
 
@@ -715,7 +736,8 @@ function pauseSpin(g) { if (g.spin && g.spin.playState === 'running') g.spin.pau
 function stopSpin(g) {
   if (!g.spin) return;
   const t = g.spin.currentTime;
-  if (typeof t === 'number') g.spinAt = t % R.SPIN_LOOP_MS;
+  const loop = g.spin.effect.getTiming().duration;
+  if (typeof t === 'number') g.spinAt = ((t % loop) / loop) * R.SPIN_LOOP_MS;
   g.spin.cancel();
   g.spin = null;
 }
@@ -729,12 +751,13 @@ function runSpin(g, degPerSec) {
   if (!rate) { pauseSpin(g); return; }
   if (!g.spin) {
     g.spin = g.spinEl.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: R.SPIN_LOOP_MS, iterations: Infinity });
-    g.spin.playbackRate = rate;
     if (g.spinAt) g.spin.currentTime = g.spinAt;
+    if (RATE_BY_DURATION) setRate(g.spin, rate);
+    else g.spin.playbackRate = rate;
     g.spinRate = rate;
     return;
   }
-  if (R.rateWorthChanging(g.spinRate, rate)) { g.spin.updatePlaybackRate(rate); g.spinRate = rate; }
+  if (R.rateWorthChanging(g.spinRate, rate)) { setRate(g.spin, rate); g.spinRate = rate; }
   if (g.spin.playState === 'paused') g.spin.play();
 }
 
@@ -766,8 +789,7 @@ function setAnimRates(pairs) {
       const cur = a._monRate ?? a.playbackRate;
       if (!R.rateWorthChanging(cur, rate)) continue;
       a._monRate = rate;
-      if (typeof a.updatePlaybackRate === 'function') a.updatePlaybackRate(rate);
-      else a.playbackRate = rate;
+      setRate(a, rate);
     }
   }
 }

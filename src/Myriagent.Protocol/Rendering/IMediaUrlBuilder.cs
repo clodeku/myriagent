@@ -27,4 +27,10 @@ internal interface IMediaUrlBuilder
     /// 實作只能放行可直接顯示的圖片與影片（AgentAttachmentRules.IsDisplayableMedia）：其他副檔名放行了，也只會讓縮圖端點替任意檔案產生外殼縮圖
     /// </summary>
     void AllowMarkdownImage(string path);
+
+    /// <summary>
+    /// 項目可能是其他電腦的（複本、伺服器）：文字裡 Windows 與 Mac 兩種寫法的完整路徑都當成檔案連結（<see cref="Myriagent.Agents.LocalPathRules"/>）；
+    /// 這台自己的對話只認這台的寫法
+    /// </summary>
+    bool AnyPlatform => false;
 }

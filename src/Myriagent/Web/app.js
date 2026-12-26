@@ -79,6 +79,7 @@ import { longPressAsContextMenu } from './longpress.js';
 import { isMediaTarget } from './mediamenu.js';
 import { onComposerDrafts } from './draftsync.js';
 import { quickChatButton, refreshQuickChat, onQuickChatHistory, focusQuickChat, quickChatReconnected } from './quickchat.js';
+import { keyLabel, accel } from './platform.js';
 
 // 錯誤回報最先裝上（之後的初始化出錯也收得到）
 installErrorReporting();
@@ -119,6 +120,7 @@ btnSidebar.append(icon('sidebar'));
 btnSidebar.addEventListener('click', () => toggleSidebar());
 $('btnSettings').append(icon('gear'));
 $('btnSettings').addEventListener('click', () => openSettings());
+$('btnSettings').title = keyLabel('設定（Ctrl+,）');
 /** 檢視鈕的圖示：各頁各一個（手機寬度只剩圖示，app.css 的 .view-switch，要分得出來） */
 const VIEW_ICON = { chat: 'chat', dashboard: 'gauge', schedules: 'clock' };
 for (const b of document.querySelectorAll('#viewSwitch [data-view]')) {
@@ -377,13 +379,13 @@ function applyChrome() {
   if (phone && state.sidebarCollapsed && sidebarEl.contains(document.activeElement)) document.activeElement.blur(); // 鍵盤不留在看不到的搜尋框
   setAccountsFoldable(phone || handheld());
   btnSidebar.setAttribute('aria-pressed', String(!state.sidebarCollapsed));
-  btnSidebar.title = (state.sidebarCollapsed ? '顯示側欄' : '隱藏側欄') + '（Ctrl+B）';
+  btnSidebar.title = (state.sidebarCollapsed ? '顯示側欄' : '隱藏側欄') + keyLabel('（Ctrl+B）');
   const monShown = monitorShown();
   const monInChat = !popout && monitorOpen();
   setHidden(monitorEl, !monShown && !(park && monInChat) && !held(monitorEl));
   setParked(monitorEl, park && monInChat && !held(monitorEl));
   btnMonitor.setAttribute('aria-pressed', String(monShown));
-  btnMonitor.title = (monShown ? '隱藏電腦狀態' : '顯示電腦狀態') + '（Ctrl+Shift+M）';
+  btnMonitor.title = (monShown ? '隱藏電腦狀態' : '顯示電腦狀態') + keyLabel('（Ctrl+Shift+M）');
   btnMonitor.setAttribute('aria-label', monShown ? '隱藏電腦狀態' : '顯示電腦狀態');
   mon.setShown(monShown || held(monitorEl));
   for (const b of document.querySelectorAll('#viewSwitch [data-view]')) {
@@ -689,7 +691,7 @@ function handle(m) {
     // 〔桌面〕要你回來看的對話：一直閃到使用者點它（attnflash.js）；speaking＝語音通知開始念它，還在閃就讓標頭另外閃三下
     case 'flash': if (!m.speaking) startFlash(id); else if (isFlashing(id)) ws.flashConversation(id); break;
     case 'conversationReads': onConversationReads(m); break; // 在其他電腦或別的瀏覽器看過的對話：停下閃爍（readmark.js）
-    case 'showView': if (state.mode !== 'popout') setView(m.view); break; // 系統匣選單「帳戶儀表板」
+    case 'showView': if (m.view === 'settings') openSettings(); else if (state.mode !== 'popout') setView(m.view); break; // 系統匣選單「帳戶儀表板」、Mac 選單的「設定…」
     case 'files': { if (devfiles.onFiles(m)) break; const cv = ws.getConv(id); if (cv && cv.drawer) cv.drawer.apply(m); break; } // 電腦狀態面板的檔案傳輸（deviceBrowse）：conversationId 是 null
     case 'fileSearch': { const cv = ws.getConv(id); if (cv) cv.composer.applyFileSearch(m); break; }
     case 'composerDrafts': onComposerDrafts(m, (cid) => ws.getConv(cid)); break; // 其他電腦、瀏覽器版、這台其他視窗打到一半的字（draftsync.js）
@@ -978,7 +980,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !e.defaultPrevented) {
     if (handleEscape()) { e.preventDefault(); return; }
   }
-  if (!e.ctrlKey || e.altKey || e.metaKey) return;
+  // 換分頁在 Mac 也是 Ctrl+Tab（⌘Tab 是切換 app），其他的在 Mac 是 ⌘
+  if (!accel(e) && !(e.key === 'Tab' && e.ctrlKey && !e.altKey && !e.metaKey)) return;
   if (hasLayer()) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const popout = state.mode === 'popout';

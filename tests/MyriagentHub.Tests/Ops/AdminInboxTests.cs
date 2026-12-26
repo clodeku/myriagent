@@ -278,7 +278,7 @@ public sealed class AdminInboxTests
         result.GetProperty("message").GetString().Should().Contain(newer.Release, "訊息寫出目前提供的版本");
         var data = result.GetProperty("data").EnumerateArray().ToList();
         data.Select(r => r.GetProperty("release").GetString()).Should().Equal([newer.Release, older.Release], "收件時間由新到舊");
-        data[0].EnumerateObject().Select(p => p.Name).Should().Equal("release", "version", "build", "commit", "zipBytes", "kid", "state", "ingestedAt", "withdrawnAt");
+        data[0].EnumerateObject().Select(p => p.Name).Should().Equal("release", "version", "build", "commit", "zipBytes", "kid", "state", "ingestedAt", "withdrawnAt", "mac");
         data[1].GetProperty("state").GetString().Should().Be(AppReleaseStates.Available);
         data[1].GetProperty("zipBytes").GetInt64().Should().Be(older.ZipBytes);
     }

@@ -10,6 +10,7 @@ import { post, state, accountOf, providerInfo, isHub } from './store.js';
 import { openMenu, openDialog, spinner } from './ui.js';
 import { levelOf, levelLabel, accountHealthOf, stripText, instructionsVisible, docStatus, coveragePct, coverageText, fixCandidates, FIX_TASKS, itemFixTask, healthCells,
   skillRows, skillFlagged, skillSourceLabel, skillTokensText, filterSkills, skillCounts } from './healthrules.js';
+import { FILE_MANAGER } from './platform.js';
 
 let ws = null;
 /** 開著的明細對話框：{ accountId, render }（health 訊息到了重畫） */
@@ -208,7 +209,7 @@ function skillRow(r, ui) {
 function skillPath(path) {
   const open = h('button', { type: 'button', class: 'hd-path mono', text: path, title: '用預設程式開啟\n' + path });
   open.addEventListener('click', () => post({ cmd: 'openPath', path }));
-  const reveal = iconButton('folderOpen', '在檔案總管中顯示', () => post({ cmd: 'revealPath', path }), 'hd-reveal');
+  const reveal = iconButton('folderOpen', '在' + FILE_MANAGER + '中顯示', () => post({ cmd: 'revealPath', path }), 'hd-reveal');
   return h('div', { class: 'hd-sk-path' }, open, reveal);
 }
 
@@ -217,7 +218,7 @@ function fileRow(f) {
   const level = levelOf(f.level);
   const open = h('button', { type: 'button', class: 'hd-path mono', text: f.path, title: '用預設程式開啟\n' + f.path });
   open.addEventListener('click', () => post({ cmd: 'openPath', path: f.path }));
-  const reveal = iconButton('folderOpen', '在檔案總管中顯示', () => post({ cmd: 'revealPath', path: f.target || f.path }), 'hd-reveal');
+  const reveal = iconButton('folderOpen', '在' + FILE_MANAGER + '中顯示', () => post({ cmd: 'revealPath', path: f.target || f.path }), 'hd-reveal');
   return h('li', { class: 'hd-file', dataset: { level } },
     h('div', { class: 'hd-file-line' },
       h('span', { class: 'hd-file-dot', dataset: { level } }),
@@ -302,7 +303,7 @@ function docCard(doc) {
   const pct = coveragePct(doc);
   const open = h('button', { type: 'button', class: 'hx-path mono', text: doc.path, title: doc.exists ? '用預設程式開啟\n' + doc.path : '這個檔案不存在：' + doc.path, disabled: !doc.exists });
   open.addEventListener('click', () => post({ cmd: 'openPath', path: doc.path }));
-  const reveal = iconButton('folderOpen', '在檔案總管中顯示', () => post({ cmd: 'revealPath', path: doc.exists ? (doc.target || doc.path) : doc.path.replace(/[\\/][^\\/]*$/, '') }), 'hx-reveal');
+  const reveal = iconButton('folderOpen', '在' + FILE_MANAGER + '中顯示', () => post({ cmd: 'revealPath', path: doc.exists ? (doc.target || doc.path) : doc.path.replace(/[\\/][^\\/]*$/, '') }), 'hx-reveal');
   const missing = Array.isArray(doc.missing) ? doc.missing : [];
   const unique = Array.isArray(doc.unique) ? doc.unique : [];
   const card = h('article', { class: 'hx-card', dataset: { tone: st.tone } },

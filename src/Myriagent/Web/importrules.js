@@ -1,6 +1,8 @@
 // 匯入本機外部 CLI 歷史對話的純函式規則（篩選、關鍵字比對、資料夾簡稱與計數摘要）。
 // 沒有 import、不碰 DOM、不讀時鐘：可直接匯入由單元測試驗證。
 
+import { isPosixPath, separatorOf } from './platform.js';
+
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
 
@@ -77,7 +79,7 @@ export function filterExternalItems(items, providerFilter, query) {
 export function formatExternalFolder(workingDirectory) {
   const p = str(workingDirectory);
   if (!p) return '預設工作區';
-  const parts = p.replace(/\//g, '\\').replace(/\\+$/, '').split('\\').filter(Boolean);
-  if (parts.length <= 2) return parts.join('\\') || p;
-  return parts.slice(-2).join('\\');
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2 && isPosixPath(p)) return p;
+  return parts.slice(-2).join(separatorOf(p)) || p;
 }

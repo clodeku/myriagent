@@ -9,6 +9,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup/New-Setup.ps1 -E
 
 輸出在 `out\setup\`：`Myriagent-Setup-<版本>.exe` 與 `setup.json`（檔名、版本、大小、SHA-256）。版本是 csproj 的「主.次」加 HEAD 的提交數（同桌面發佈）；不在 git 工作樹裡建置時要給 `-Commit`、`-CommitCount`（與選填的 `-CommitTime`）。
 
+Mac 的對應是 `tools/mac/Build-MacApp.ps1`（`-Edition standalone`＝單機版）：輸出 `.dmg`，用法見 [tools/mac/README.md](../mac/README.md)。
+
 ## 兩種版本
 
 | | 單機版（`standalone`） | 一般（`full`） |

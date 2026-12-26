@@ -17,9 +17,9 @@ internal sealed class ReplicaMediaUrls : IMediaUrlBuilder
     /// <summary>登記各最多保留幾個鍵（最久沒用到的先移除，畫面重繪時會再登記）</summary>
     internal const int MaxAllowedKeys = 20_000;
 
-    public const string MediaPrefix = AgentMarkdownRenderer.Origin + "/m/";
+    public static readonly string MediaPrefix = AgentMarkdownRenderer.Origin + "/m/";
 
-    public const string ThumbPrefix = AgentMarkdownRenderer.Origin + "/t/";
+    public static readonly string ThumbPrefix = AgentMarkdownRenderer.Origin + "/t/";
 
     private RecentSet allowedMedia = new(MaxAllowedKeys, StringComparer.Ordinal);
     private RecentSet allowedThumbs = new(MaxAllowedKeys, StringComparer.Ordinal);
@@ -46,6 +46,9 @@ internal sealed class ReplicaMediaUrls : IMediaUrlBuilder
     public string MarkdownImageUrl(string path) => "#";
 
     public string MarkdownLinkUrl(string path) => "#";
+
+    /// <summary>複本來自其他電腦（Windows 或 Mac）</summary>
+    public bool AnyPlatform => true;
 
     public void AllowMarkdownImage(string path)
     {

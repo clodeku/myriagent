@@ -6,9 +6,9 @@ namespace MyriagentHub.Releases;
 
 /// <summary>
 /// 收件匣的一個要求（admin-inbox\app-release\request.json）：id 與 release 都驗證過。
-/// 規格的 requestedAt 照收不看，也沒有過期；重送安全只靠 release 唯一與冪等（U2 設計 D14、D21）
+/// platform 是哪個平台的套件（沒有＝Windows；Mac 的附在已經收進來的同一個版本上）。規格的 requestedAt 照收不看，也沒有過期；重送安全只靠 release 唯一與冪等（U2 設計 D14、D21）
 /// </summary>
-internal sealed record AppReleaseRequest(string Id, string Release);
+internal sealed record AppReleaseRequest(string Id, string Release, string? Platform = null);
 
 /// <summary>
 /// 收件的回執（status\app-release.json）：以 StatusJson.Options 寫成 {"id","ok","release","message","processedAt"}，送件腳本比對 id。
@@ -44,6 +44,9 @@ internal static class AppReleaseIngestCodes
     /// <summary>同名的版本收過（撤回或清除過、或 manifest 不同）：同名的版本永遠不再收（D14）</summary>
     public const string ReleaseExists = "release_exists";
 
+    /// <summary>送來的是 Mac 的套件，但同名的版本還沒收進來（或已經不提供）：先送 Windows 的</summary>
+    public const string ReleaseMissing = "release_missing";
+
     /// <summary>版本不比所有可用版本新</summary>
     public const string NotNewer = "not_newer";
 
@@ -71,16 +74,16 @@ internal static class AppReleaseIngestRules
     /// </summary>
     public static AppReleaseRequest? ParseRequest(string json)
     {
-        if (!TryReadStrings(json, out var id, out var release))
+        if (!TryReadStrings(json, out var id, out var release, out var platformText))
             return null;
-        return AdminInboxRules.IsValidDeployId(id) && ReleaseIdentity.TryParseRelease(release, out _)
-            ? new AppReleaseRequest(id!, release!)
+        return AdminInboxRules.IsValidDeployId(id) && ReleaseIdentity.TryParseRelease(release, out _) && ReleasePlatforms.TryParse(platformText, out var platform)
+            ? new AppReleaseRequest(id!, release!, platform)
             : null;
     }
 
     /// <summary>request 不合格時回執用的 id：解析得出合法的 id 就回它，否則 null（回執寫空字串）</summary>
     public static string? ReadId(string json) =>
-        TryReadStrings(json, out var id, out _) && AdminInboxRules.IsValidDeployId(id) ? id : null;
+        TryReadStrings(json, out var id, out _, out _) && AdminInboxRules.IsValidDeployId(id) ? id : null;
 
     /// <summary>讀檔之前先比大小：超過 <paramref name="maxBytes"/> 回 <see cref="AppReleaseIngestCodes.TooLarge"/>，否則 null</summary>
     public static string? CheckSize(long length, long maxBytes) => length > maxBytes ? AppReleaseIngestCodes.TooLarge : null;
@@ -103,9 +106,10 @@ internal static class AppReleaseIngestRules
     /// </summary>
     public static bool IsBusyFolder(int hresult) => IsLockedFile(hresult) || hresult == AccessDenied;
 
-    /// <summary>JSON 物件的 id 與 release（字串才算）；不是 JSON 物件回 false</summary>
-    private static bool TryReadStrings(string json, out string? id, out string? release)
+    /// <summary>JSON 物件的 id、release 與 platform（字串才算）；不是 JSON 物件回 false</summary>
+    private static bool TryReadStrings(string json, out string? id, out string? release, out string? platform)
     {
+        platform = null;
         id = null;
         release = null;
         try
@@ -115,6 +119,7 @@ internal static class AppReleaseIngestRules
                 return false;
             id = StringProperty(doc.RootElement, "id");
             release = StringProperty(doc.RootElement, "release");
+            platform = StringProperty(doc.RootElement, "platform");
             return true;
         }
         catch (JsonException)

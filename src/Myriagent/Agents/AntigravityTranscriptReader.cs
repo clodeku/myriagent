@@ -163,7 +163,7 @@ internal static class AntigravityTranscriptRules
         return list;
     }
 
-    /// <summary>把 file:///C:/... URI 或本機路徑轉成乾淨的 Windows 本機路徑；UNC 或非檔案 URI 回 null</summary>
+    /// <summary>把 file:///C:/... URI 或本機路徑轉成這台的本機路徑；UNC 或非檔案 URI 回 null</summary>
     public static string? TryResolveLocalPath(string? uriOrPath)
     {
         if (string.IsNullOrWhiteSpace(uriOrPath))
@@ -175,8 +175,7 @@ internal static class AntigravityTranscriptRules
                 return uri.LocalPath;
             return null;
         }
-        var normalized = text.Replace('/', '\\');
-        return AgentAttachmentRules.IsLocalDrivePath(normalized) ? normalized : null;
+        return AgentAttachmentRules.IsLocalDrivePath(text) ? OperatingSystem.IsWindows() ? text.Replace('/', '\\') : text : null;
     }
 
     /// <summary>

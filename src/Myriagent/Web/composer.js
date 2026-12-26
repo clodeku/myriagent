@@ -32,6 +32,7 @@ import { createVoiceMessage } from './voicemsg.js';
 import { LEDS, LED_LABEL, LED_HOLD_MS, LED_HOLD_CALM_MS, ledPulse, ledTitle, CPU_WAVE_STEP, CPU_WAVE_WIN, CPU_WAVE_HEIGHT, CPU_WAVE_CANVAS, CPU_WAVE_SPEED, CPU_WAVE_PERIOD, CPU_WAVE_LOOP_MS, CPU_STALE_MS, CPU_SLOW_DRAW_MS, cpuOf, pushCpu, cpuWaveScale, cpuWaveEnter, cpuWaveLayout, cpuWavePoints, cpuWaveCopies, cpuColor, cpuText, cpuTitle, memOf, memText } from './activityrules.js';
 import { wakeAt, cancelWake } from './fxclock.js';
 import { styleLabel, styleMenu, showStyle, agentLocked, defaultAgentDesc, steeredLabel, canReadSteerNow, modelSwitchView, modelLimitView, claudeTermsView, agentChipShown, styleChipShown, claudeMenuEntries, cacheResumeWarning, quotaWaitView, cacheCountdown, quotaWaitCells } from './claudeoptrules.js';
+import { keyLabel, isMac } from './platform.js';
 
 const MAX_PASTE = 30 * 1024 * 1024;
 /** Chromium 把剪貼簿裡的點陣圖（截圖、Office 複製時附帶的 CF_DIB）包成這個檔名的 image/png */
@@ -1456,7 +1457,7 @@ export class Composer {
     if (hd && hd.accountMissing && !this.isReplica()) p = '這個對話的帳戶已被移除，請先更換帳戶';
     else if (this.runningNow()) p = this.steers() ? '執行中，送出的訊息會直接插入這一輪，代理下一步就讀到' : '執行中，可以先輸入下一則訊息';
     else if (this.queuePaused()) p = '佇列已暫停：按送出從第一則繼續，或輸入新的訊息';
-    else p = enter ? '要代理做什麼？' : '要代理做什麼？（Ctrl+Enter 送出）';
+    else p = enter ? '要代理做什麼？' : '要代理做什麼？（' + keyLabel('Ctrl+Enter') + ' 送出）';
     this.ta.placeholder = p;
   }
 
@@ -1516,7 +1517,7 @@ export class Composer {
     this.hadContent = has;
     if (armed && this.userTyping && !this.sendBtn.disabled && !this.sendBtn.hidden && !calmMotion()) replayClass(this.sendBtn, 'fx-armed', 620);
     const steer = running && this.steers();
-    const sendTitle = enterSendTitle(currentEnterMode());
+    const sendTitle = keyLabel(enterSendTitle(currentEnterMode()));
     this.sendBtn.title = steer ? '插入這一輪（不等這一輪完成，代理下一步就讀到）' : running ? '加入佇列（這一輪完成後送出）' : resume ? '從佇列第一則繼續送出' : sendTitle;
     this.sendBtn.classList.toggle('queueing', running); // 不叫 queue：會套到佇列面板 .queue 的 margin、padding、虛線框（chat.css）
     this.sendBtn.classList.toggle('resume', resume);
@@ -1818,7 +1819,7 @@ export class Composer {
     if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); this.cyclePermission(); return; }
     if (e.key !== 'Enter') return;
     const hand = isEnterHandheld();
-    if (enterSends({ shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey,
+    if (enterSends({ shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || (isMac && e.metaKey), metaKey: e.metaKey, altKey: e.altKey,
       enterToSend: state.settings.enterToSend, handheld: hand, handheldEnterToSend: hand && enterOnHandheld() })) { e.preventDefault(); this.send(); }
   }
 
@@ -1999,7 +2000,7 @@ export class Composer {
       row.addEventListener('click', () => this.acceptSuggest(i));
       box.append(row);
     });
-    box.append(h('div', { class: 'sg-foot', text: s.type === 'cmd' ? '↑↓ 選擇　Enter 插入指令　Esc 關閉' : s.error && !s.items.length ? ({ enter: 'Enter 送出訊息　Esc 關閉', ctrl: 'Ctrl+Enter 送出訊息　Esc 關閉' }[currentEnterMode()] || 'Esc 關閉') : '↑↓ 選擇　Enter／Tab 插入帳戶或路徑　Esc 關閉' }));
+    box.append(h('div', { class: 'sg-foot', text: s.type === 'cmd' ? '↑↓ 選擇　Enter 插入指令　Esc 關閉' : s.error && !s.items.length ? ({ enter: 'Enter 送出訊息　Esc 關閉', ctrl: keyLabel('Ctrl+Enter 送出訊息　Esc 關閉') }[currentEnterMode()] || 'Esc 關閉') : '↑↓ 選擇　Enter／Tab 插入帳戶或路徑　Esc 關閉' }));
     box.hidden = false;
     // 往上展開的高度不超過輸入框上緣到視窗頂端（留 8px）：2×2 上排窗格放不下 300px 時，最前面（已選取）的幾項不會跑到視窗外
     box.style.maxHeight = Math.max(80, Math.min(300, Math.floor(this.box.getBoundingClientRect().top) - 6 - 8)) + 'px';

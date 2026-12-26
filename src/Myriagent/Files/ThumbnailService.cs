@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+#if !MACOS
 using System.Drawing;
 using System.Drawing.Imaging;
+#endif
 using System.Runtime.InteropServices;
 using Myriagent.Core;
 
@@ -10,7 +12,7 @@ namespace Myriagent.Files;
 /// 縮圖：用 Windows 外殼的縮圖（IShellItemImageFactory，圖片與影片都有，Windows 自己有快取所以很快），輸出 PNG（保留透明）。
 /// 外殼 COM 物件要在 STA 執行緒呼叫：專用一條 STA 背景執行緒排隊處理，不佔 UI 執行緒；結果放記憶體快取（以路徑＋修改時間＋大小為鍵）。
 /// </summary>
-internal sealed class ThumbnailService : IDisposable
+internal sealed partial class ThumbnailService : IDisposable
 {
     private const int MaxCacheEntries = 400;
 
@@ -24,7 +26,9 @@ internal sealed class ThumbnailService : IDisposable
     public ThumbnailService()
     {
         worker = new Thread(Run) { IsBackground = true, Name = "Thumbnails" };
+#if !MACOS
         worker.SetApartmentState(ApartmentState.STA);
+#endif
         worker.Start();
     }
 
@@ -82,6 +86,7 @@ internal sealed class ThumbnailService : IDisposable
         }
     }
 
+#if !MACOS
     private static byte[]? Render(string path, int size)
     {
         IShellItemImageFactory? factory = null;
@@ -179,12 +184,14 @@ internal sealed class ThumbnailService : IDisposable
         g.DrawImage(source, 0, 0, w, h);
         return result;
     }
+#endif
 
     public void Dispose()
     {
         queue.CompleteAdding();
     }
 
+#if !MACOS
     [Flags]
     private enum SIIGBF
     {
@@ -258,4 +265,5 @@ internal sealed class ThumbnailService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+#endif
 }

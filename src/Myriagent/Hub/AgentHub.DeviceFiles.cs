@@ -206,6 +206,8 @@ internal sealed partial class AgentHub
                 entries.Add(RenderRemoteEntry(new FileEntry(name, directory, "dir", null, DateTime.MinValue, false), null));
         }
 
+        if (LocalPathRules.Host != LocalPathStyle.Windows)
+            return FilesMessage(source, requestId, null, null, entries, false, null);
         // 網路芳鄰：對應的網路磁碟機（「Z: (\\NAS\資料)」）與「網路」這一層
         var mapped = await s.Network.RunRefAsync(() => s.Network.Shares.MappedDrives(), ct).ConfigureAwait(false) ?? [];
         foreach (var (root, target) in mapped)
@@ -429,7 +431,7 @@ internal sealed partial class AgentHub
             }
 
             root = directory;
-            var kind = RemoteFileGuard.QueryDriveKind(Path.GetPathRoot(directory) ?? directory);
+            var kind = RemoteFileGuard.QueryDriveKind(LocalPathRules.VolumeQuery(directory));
             forbiddenDirectory = d => RemoteFolderRules.IsForbidden(d, kind, scope.Folders);
         }
 
@@ -542,7 +544,7 @@ internal sealed partial class AgentHub
                 continue;
             }
 
-            var full = Path.Combine(root, relative);
+            var full = LocalPathRules.JoinRelative(root, relative);
             GuardedFile? file;
             if (network)
                 (file, _) = await s.Network.OpenAsync(full, ct).ConfigureAwait(false);
@@ -685,7 +687,7 @@ internal sealed partial class AgentHub
         var (baseDirectory, code, message) = await CheckPutBaseAsync(s, folder, total, ct).ConfigureAwait(false);
         if (baseDirectory is null || subfolder.Length == 0)
             return (baseDirectory, code, message);
-        var target = Path.Combine(baseDirectory, subfolder);
+        var target = LocalPathRules.JoinRelative(baseDirectory, subfolder);
         if (s.Network.IsNetworkPath(baseDirectory))
         {
             var created = await s.Network.RunAsync(() => TryCreateDirectory(target), ct).ConfigureAwait(false);
@@ -696,7 +698,7 @@ internal sealed partial class AgentHub
         }
 
         var scope = await DeviceTransferScope.BuildAsync(s.Folders, s.Drives, s.Guard, ct).ConfigureAwait(false);
-        if (RemoteFolderRules.IsForbidden(target, RemoteFileGuard.QueryDriveKind(Path.GetPathRoot(target) ?? target), scope.Folders))
+        if (RemoteFolderRules.IsForbidden(target, RemoteFileGuard.QueryDriveKind(LocalPathRules.VolumeQuery(target)), scope.Folders))
             return (null, RemoteResultCodes.Policy, DeviceTransferRules.RefusedPathMessage);
         if (!TryCreateDirectory(target))
             return (null, RemoteResultCodes.Conflict, "建不了子資料夾（沒有寫入權限）");

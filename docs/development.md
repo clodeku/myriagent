@@ -5,10 +5,12 @@
 | 路徑 | 內容 |
 |---|---|
 | `src/Myriagent` | 桌面 app：WinForms 殼＋WebView2。`Hub/`（中樞：對話、佇列、換帳戶、接續…）、`Agents/`（各 CLI 的會話層）、`Accounts/`、`Cli/`、`Sync/`（同步引擎）、`Update/`（自我更新）、`Web/`（網頁介面，純顯示層） |
+| `src/Myriagent.Mac` | Mac 版：編譯 `src/Myriagent` 的同一份檔案，另放 `Shell/`（視窗、WKWebView、選單列）、`Platform/`（程序、安裝、金鑰、launchd）與 `Native/`（Objective-C）；見下方「兩個平台」 |
 | `src/Myriagent.Protocol` | 桌面與伺服器共用的模型、純函式規則、同步協定 DTO、信任與簽章、項目渲染（只能參考 BCL、Markdig、Newtonsoft.Json，不能有 P/Invoke 或啟動程序的程式碼） |
 | `src/MyriagentHub` | 同步伺服器：ASP.NET Core＋SignalR＋SQLite，Windows 服務；`wwwroot/` 是登入與管理頁，網頁版 `/app/` 是嵌入的 `src/Myriagent/Web/**` |
 | `src/MyriagentRemote`、`src/MyriagentSchedule` | 給代理用的命令列工具（經具名管道和這台的 app 說話） |
 | `tests/Myriagent.Tests`、`tests/MyriagentHub.Tests` | xUnit 單元與整合測試 |
+| `tests/Myriagent.Mac.Tests` | 要在 Mac 上才測得到的部分（`tools/mac/Test-Mac.ps1` 經 ssh 執行） |
 | `tools/` | 端到端、探針、部署與發佈工具（各自建置，用法見各自的 README） |
 | `docs/` | 使用與營運文件、協定文件 |
 
@@ -61,6 +63,16 @@ node remote-control.mjs     # 瀏覽器遠端操作
 - 這些工具都在暫存資料夾、自動挑選的高埠、Development 環境執行，不需要系統管理員，也不碰 443。
 - 部署腳本的乾跑：`powershell -NoProfile -ExecutionPolicy Bypass -File tools/deploy/Test-MyriagentHubDeploy.ps1`（假服務、假 healthz）。
 
+### Mac 版
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/mac/Test-Mac.ps1        # 對真的 macOS 的測試（經 ssh，約 15 秒）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/mac/Build-MacApp.ps1 -Out out/mac   # 建 app 與 DMG
+node tools/mac/update-e2e.mjs                                                      # 自動換版的端到端（約 2 分鐘，那台 Mac 會出現 app 視窗）
+```
+
+在 Mac 上直接從原始碼建、在真的 app 裡操作、簽章與踩過的陷阱，見 [tools/mac/README.md](../tools/mac/README.md)。
+
 ### app 自我更新
 
 ```powershell
@@ -70,6 +82,16 @@ dotnet run --project tools/release-tool -c Release -- selftest   # 打包、簽�
 ```
 
 改到 `src/Myriagent/Update/`、`Program.cs` 的啟動參數或換版流程時一定要跑 update-e2e。它只用暫存資料夾；測試金鑰只經 `-p:MyriagentUpdateTestKeySpki` 注入，app 只在 `MYRIAGENT_UPDATE_E2E=1` 時認。
+
+## 兩個平台（Windows 與 Mac）
+
+app 有 Windows 與 Mac 兩種版本，**改功能、修錯誤一律兩個版本一起**：同一份原始碼、同一個版本號、同一次發佈。Mac 專案在 slnx 裡，在 Windows 上建置就會一起編譯，共用程式碼用到 Windows 才有的東西會讓建置失敗。
+
+- **新增 Windows 專屬的程式時**：能共用的規則留在共用的檔；一整個檔都是 Windows 的，在 `Myriagent.Mac.csproj` 加一行 `Compile Remove`，並在 `Platform/` 或 `Shell/` 寫同名同介面的 Mac 實作；一個檔裡只有一段是，用 `#if !MACOS`；只差一個判斷就用 `OperatingSystem.IsWindows()`。Mac 上做不到的功能要讓畫面說得出來，不能按了沒反應。
+- **路徑**：可能是 `C:\…` 或 `/Users/…`，判斷一律經 `LocalPathRules`；在電腦之間傳的相對路徑一律反斜線，收到的那一台轉成自己的。
+- **畫面上的字與按鍵**：檔案總管／Finder、Ctrl／⌘ 這類隨平台不同的，C# 經 `Core/OsText.cs`、網頁經 `Web/platform.js`。
+- **網頁**要同時能在 Chromium（Windows、Android）與 WebKit（Mac、iPhone）執行：沒把握的 CSS 與 API 先查支援度，不支援的要有退路。
+- **協定**：功能旗標 `mac1` 表示那台是 Mac；發佈的 manifest 多 `platform`（沒有＝Windows），見 [sync-protocol.md](sync-protocol.md) 14.24 與第 15 節。
 
 ## 設計重點
 

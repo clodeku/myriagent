@@ -1,3 +1,4 @@
+using Myriagent.Agents;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using Myriagent.Core;
@@ -187,7 +188,7 @@ internal sealed class AppUpdateManager : IDisposable
                 return (false, null);
             }
             // 桌面的入口（PROTO-1）：簽章、格式、發佈政策，不看 protocolVersion（新版的協定比自己新是正常的；VerifyManifest 是伺服器收件用的）
-            var verified = ReleasePackageRules.VerifyOffer(offer.ManifestBytes, offer.SignatureJson, trustedKeys, state.RevokedKids);
+            var verified = ReleasePackageRules.VerifyOffer(offer.ManifestBytes, offer.SignatureJson, trustedKeys, state.RevokedKids, ReleasePlatforms.Current);
             if (verified.Step == ReleasePackageSteps.Signature)
             {
                 var reason = $"簽章不符：{verified.Error}";
@@ -507,6 +508,8 @@ internal sealed class AppUpdateManager : IDisposable
                 if (Convert.ToHexStringLower(hash.GetHashAndReset()) != file.Sha256)
                     return $"檔案雜湊不符：{path}";
             }
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(full, UnixModeRules.ModeOf(full));
             actual.Add((path, written));
         }
         return ReleaseManifestRules.CheckFileSet(manifest.Files, actual);
@@ -523,7 +526,7 @@ internal sealed class AppUpdateManager : IDisposable
     {
         try
         {
-            return Junction.GetTarget(layout.Current) is { } target
+            return CurrentVersion.GetTarget(layout) is { } target
                    && string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(target)), release, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -581,7 +584,7 @@ internal sealed class AppUpdateManager : IDisposable
     {
         try
         {
-            return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).AvailableFreeSpace;
+            return new DriveInfo(LocalPathRules.VolumeQuery(Path.GetFullPath(path))).AvailableFreeSpace;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
         {

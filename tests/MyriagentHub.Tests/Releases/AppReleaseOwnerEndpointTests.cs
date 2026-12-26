@@ -102,7 +102,7 @@ public sealed class AppReleaseOwnerEndpointTests
         var releases = view.GetProperty("releases").EnumerateArray().ToList();
         releases.Select(r => r.GetProperty("release").GetString()).Should().Equal([newer.Release, older.Release], "收件時間由新到舊");
         var first = releases[0];
-        first.EnumerateObject().Select(p => p.Name).Should().Equal("release", "version", "build", "commit", "zipBytes", "kid", "state", "ingestedAt", "withdrawnAt");
+        first.EnumerateObject().Select(p => p.Name).Should().Equal("release", "version", "build", "commit", "zipBytes", "kid", "state", "ingestedAt", "withdrawnAt", "mac");
         first.GetProperty("version").GetString().Should().Be("0.2.11");
         first.GetProperty("build").GetString().Should().Be("bbbbbb1");
         first.GetProperty("commit").GetString().Should().Be(newer.Commit);

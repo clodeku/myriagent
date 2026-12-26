@@ -27,6 +27,7 @@ import { setDecodedText } from './textfx.js';
 import { SETTING_KEYWORDS, searchSettings, searchTerms, highlightParts, snippet, tabKeyTarget, tabHitCounts, normalizeHubUrl, parseTokens, fmtTokens, parsePercent, fmtPercent, modelText, effortText } from './settingsrules.js';
 import { collaboratorsSection, myAccountSection, canManageCollaborators, isCollaborator } from './collab.js';
 import { deskServiceShown, deskServiceSummary, deskServiceProbeText, deskServiceConfirm } from './deskservicerules.js';
+import { isMac, SYSTEM, TRAY, keyLabel, accel } from './platform.js';
 
 let open = null; // { d, refresh, browser, refreshApp }
 let lastTab = 'general';  // 再開設定時回到上次看的分頁（只記在這次執行）
@@ -38,7 +39,7 @@ let seq = 0;              // 分頁與面板的 id（關閉中的舊對話框淡
  * desc 是頁首的說明（browserDesc：瀏覽器模式只剩部分區塊時的說法）
  */
 const TABS = [
-  { id: 'general', label: '一般', icon: 'gear', desc: '外觀、開機與系統匣、通知。', browserDesc: '外觀與通知。', secs: ['look', 'system', 'notify'] },
+  { id: 'general', label: '一般', icon: 'gear', desc: '外觀、開機與' + TRAY + '、通知。', browserDesc: '外觀與通知。', secs: ['look', 'system', 'notify'] },
   { id: 'chat', label: '對話', icon: 'chat', desc: '輸入方式、額度用完時怎麼接手、Remote Control，以及每個新對話附加給代理的說明。', browserDesc: '輸入方式與「繼續」鈕。', secs: ['chat', 'quota', 'remote', 'instr'] },
   { id: 'defaults', label: '模型設定', icon: 'sparkle', desc: '新對話開始時的模型、權限模式與推理強度，每種代理各自設定；在對話裡改只影響那個對話。', secs: ['defaults'] },
   { id: 'cli', label: 'CLI', icon: 'terminal', desc: '這台電腦的 Claude Code、Codex、Antigravity 與 Grok Build：版本、更新方式與共用的設定。', secs: ['cli', 'cliUpdate', 'cliShare'] },
@@ -102,7 +103,7 @@ export function openSettings(opts = {}) {
   const schedDiagSw = s.scheduleAutoDiagnose != null ? sw('scheduleAutoDiagnose', '排程失敗時自動請代理診斷') : null;
   const bgWatchSw = has('backgroundWatch') ? sw('backgroundWatch', '背景工作可疑時自動請代理檢查') : null;
   // 以下是桌面專屬（瀏覽器模式是 null，不建）
-  const traySw = has('closeToTray') ? sw('closeToTray', '關閉視窗時縮到系統匣') : null;
+  const traySw = has('closeToTray') ? sw('closeToTray', isMac ? '關閉視窗後繼續在背景執行' : '關閉視窗時縮到系統匣') : null;
   // 開機時自動啟動：狀態在登錄；null＝這次執行不能設定（不是安裝版、或用 --data 執行），開關停用並說明
   const bootSw = has('autoStart') ? switchControl({ checked: s.autoStart === true, disabled: s.autoStart == null, label: '開機時自動啟動', onChange: (v) => set('autoStart', v) }) : null;
   const bootRow = bootSw && row('開機時自動啟動', autoStartDesc(s), bootSw, 'autoStart');
@@ -183,16 +184,17 @@ export function openSettings(opts = {}) {
     if (shown.length) secs[id] = sec(id, title, true, shown);
   };
   put('look', '外觀',
-    row('主題', '跟隨系統會依 Windows 的深淺色設定切換。', theme, 'theme'),
+    row('主題', '跟隨系統會依 ' + SYSTEM + ' 的深淺色設定切換。', theme, 'theme'),
     row('對話字級', '訊息與輸入框的文字大小。', h('div', { class: 'range-wrap' }, size, sizeVal), 'fontSize'),
-    fxSw && row('動態效果', '執行中的掃描光、圓環轉動、電腦狀態面板的雷達等持續的動畫。關掉可以減輕處理器與顯示卡的負擔；Windows 設定了減少動畫效果時一律不播。', fxSw, 'visualEffects'));
+    fxSw && row('動態效果', '執行中的掃描光、圓環轉動、電腦狀態面板的雷達等持續的動畫。關掉可以減輕處理器與顯示卡的負擔；' + SYSTEM + ' 設定了減少動畫效果時一律不播。', fxSw, 'visualEffects'));
   put('system', '系統',
     bootRow,
     lockRow,
-    traySw && row('關閉視窗時縮到系統匣', '對話會繼續在背景執行，從系統匣圖示叫回視窗。', traySw, 'closeToTray'));
+    traySw && (isMac ? row('關閉視窗後繼續在背景執行', '對話會繼續執行，點 Dock 或選單列的圖示叫回視窗。', traySw, 'closeToTray')
+      : row('關閉視窗時縮到系統匣', '對話會繼續在背景執行，從系統匣圖示叫回視窗。', traySw, 'closeToTray')));
   put('notify', '通知',
     row('系統通知', '代理提問、要求核准或完成工作時通知你。', notifySw, 'notifications'),
-    voiceSw && withTune(row('語音通知', '對話完成、失敗，或代理提問、要求核准時，用 Windows 內建的雅婷語音念一句說明（例如：「整理報表」已完成：月報已匯出成 Excel），同時讓那個對話的分頁與標頭閃幾下。視窗開著也會念；打開時先念一句試聽，調了語速或音調也會念一句。', voiceSw, 'voiceNotifications'), deskTune),
+    voiceSw && withTune(row('語音通知', '對話完成、失敗，或代理提問、要求核准時，用 ' + (isMac ? 'macOS 內建的中文語音' : 'Windows 內建的雅婷語音') + '念一句說明（例如：「整理報表」已完成：月報已匯出成 Excel），同時讓那個對話的分頁與標頭閃幾下。視窗開著也會念；打開時先念一句試聽，調了語速或音調也會念一句。', voiceSw, 'voiceNotifications'), deskTune),
     localVoiceSw && withTune(row('語音通知', '對話完成、失敗，或代理提問、要求核准時，用這台裝置的中文語音念一句說明，同時讓那個對話閃幾下。開關與語速、音調只存在這個瀏覽器；手機要開著這個頁面才念得出來，第一次要先點一下畫面。', localVoiceSw, 'voiceLocal'), localTune),
     schedDiagSw && row('排程失敗時自動請代理診斷', '排程頁裡代理建立或納入管理的排程開始失敗時，自動在它的管理對話請代理找原因（只診斷、不修改，最後列出建議的修法等你決定）。同一個排程 24 小時內最多一次、每天最多 10 次，帳戶的每週額度剩不到 10% 時只通知不診斷。失敗時的語音與系統通知照上面的開關。', schedDiagSw, 'scheduleAutoDiagnose'),
     bgWatchSw && row('背景工作可疑時自動請代理檢查', '代理放到背景執行的指令，app 約每分鐘看一次它的程序：在監聽連接埠的是伺服器（不會自己結束，不檢查）；程序已經不在了代理卻還在等、程序還在但 45 分鐘以上沒有用處理器也沒有開新的程序、或跑了 4 小時以上的，在對話閒置時自動請那個對話的代理確認，真的壞了就停掉並處理。同一個背景工作最多檢查 3 次、每個對話一天最多 6 次，帳戶的每週額度剩不到 10% 時不檢查。關掉後狀態列照樣標出狀態，「詳細」裡也能手動請代理檢查。', bgWatchSw, 'backgroundWatch'));
@@ -200,7 +202,7 @@ export function openSettings(opts = {}) {
   put('chat', '輸入',
     row('Enter 送出', enterLocal
       ? '只套用在這台手機或平板（存在這個瀏覽器）。預設關閉：Enter 換行，用送出鈕送出。開啟後 Enter 送出，螢幕鍵盤就不能換行了（接了實體鍵盤時用 Shift+Enter 換行）。'
-      : '關閉時改用 Ctrl+Enter 送出，Enter 換行。手機與平板在各自的設定頁另外設定（預設 Enter 換行，用送出鈕送出）。', enterSw, 'enterToSend'),
+      : '關閉時改用 ' + keyLabel('Ctrl+Enter') + ' 送出，Enter 換行。手機與平板在各自的設定頁另外設定（預設 Enter 換行，用送出鈕送出）。', enterSw, 'enterToSend'),
     idleWarnSw && row('閒置很久的 Claude 對話送出前提醒', 'Claude 的提示快取保留 1 小時：閒置超過 1 小時的對話，下一則會把整份上下文重算一次。開著時，Claude 估計這一則會用掉 5 小時額度的 5% 以上（Claude 給的門檻）才在送出前先問一聲。', idleWarnSw, 'claudeIdleResumeWarning'),
     cont.node);
   put('quota', '額度用完時',
@@ -394,8 +396,8 @@ function withTune(rowNode, tune) {
 function autoStartDesc(cur) {
   if (cur.autoStart == null) return '只有安裝到這台電腦的 Clode Myriagent 才能設定（開發版或以其他資料夾執行時無法使用）。';
   const base = cur.closeToTray !== false
-    ? '登入 Windows 時自動在背景啟動，只顯示系統匣圖示，點圖示叫出視窗。'
-    : '登入 Windows 時自動啟動並開啟視窗。';
+    ? `登入 ${SYSTEM} 時自動在背景啟動，只顯示${TRAY}圖示，點圖示叫出視窗。`
+    : `登入 ${SYSTEM} 時自動啟動並開啟視窗。`;
   // 2026-11-13：沒開 Windows 自動登入的電腦重新開機（含 Windows 更新自動重開）後停在登入畫面，要有人登入才會啟動
   return cur.autoStart === true && cur.autoLogon === false
     ? base + '這台沒開 Windows 自動登入：重新開機（含 Windows 更新自動重開）之後要有人登入 Windows 才會啟動。'
@@ -593,7 +595,7 @@ function settingsTabs(list, initial, secs, defaults) {
   select(initial, false);
   /** 整個對話框的 Ctrl+F：移到搜尋框（對話框開著時 app.js 的快捷鍵不處理） */
   const onKey = (e) => {
-    if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || (e.key || '').toLowerCase() !== 'f') return;
+    if (!accel(e) || e.shiftKey || (e.key || '').toLowerCase() !== 'f') return;
     e.preventDefault();
     input.focus();
     input.select();
@@ -1024,7 +1026,7 @@ export function syncPhase(remote, starting = false) {
 /** 和伺服器的時間差：不到 2 分鐘不提示 */
 export function skewText(ms) {
   if (typeof ms !== 'number' || !isFinite(ms) || Math.abs(ms) < 120000) return null;
-  return '這台和伺服器的時間差約 ' + Math.round(Math.abs(ms) / 60000) + ' 分鐘，請同步 Windows 時間';
+  return '這台和伺服器的時間差約 ' + Math.round(Math.abs(ms) / 60000) + ' 分鐘，請同步系統時間';
 }
 
 /** SyncStatus.state → 狀態膠囊的文字與樣式（沿用帳戶卡的 pill 色：st-ready 綠、st-busy 藍、st-notLoggedIn 琥珀、st-checking 中性、st-error 紅） */
@@ -1426,8 +1428,8 @@ function policyBlock() {
       execConfirming = true;
       const r = await confirmDialog({
         title: '允許其他電腦的代理在這台執行指令',
-        message: '打開之後，其他已配對電腦的對話裡的代理可以用 myriagent-remote 在這台執行主控台指令（PowerShell、cmd），以這台目前登入的使用者、一般權限執行，輸出會傳回去。',
-        detail: '關機、格式化、改系統設定、要系統管理員權限這類高風險指令會先在這台跳出確認，要有人在這台按同意才執行；需要系統管理員的操作另外會跳出 Windows 的 UAC。',
+        message: '打開之後，其他已配對電腦的對話裡的代理可以用 myriagent-remote 在這台執行主控台指令（' + (isMac ? 'zsh、bash' : 'PowerShell、cmd') + '），以這台目前登入的使用者、一般權限執行，輸出會傳回去。',
+        detail: '關機、格式化、改系統設定、要系統管理員權限這類高風險指令會先在這台跳出確認，要有人在這台按同意才執行' + (isMac ? '。' : '；需要系統管理員的操作另外會跳出 Windows 的 UAC。'),
         confirmLabel: '允許',
         danger: true,
       });
@@ -1443,7 +1445,7 @@ function policyBlock() {
   notify.input.dataset.field = 'notifyRemoteActions';
   const notifyRow = row('遠端操作時在這台通知', '其他電腦或網頁在這台送訊息、核准、回答或改設定時，在這台顯示通知。', notify);
   const paused = h('div', { class: 'note warn', hidden: true, dataset: { field: 'remotePaused' } }, icon('warning'),
-    h('span', { text: '已從系統匣暫停遠端操作：其他電腦目前一律不能操作這台，從系統匣恢復後才照這裡的設定。' }));
+    h('span', { text: '已從' + TRAY + '暫停遠端操作：其他電腦目前一律不能操作這台，從' + TRAY + '恢復後才照這裡的設定。' }));
   const unsupported = h('div', { class: 'note warn', hidden: true, dataset: { field: 'remoteUnsupported' } }, icon('warning'), h('span', { text: '這一版還不會執行遠端指令' }));
   const node = h('div', { class: 'sync-group', dataset: { group: 'policy' } },
     groupHead('其他電腦的遠端操作'),

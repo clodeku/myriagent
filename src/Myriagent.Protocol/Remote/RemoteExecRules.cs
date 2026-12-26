@@ -20,7 +20,27 @@ internal static class RemoteExecRules
     /// <summary>cmd.exe</summary>
     public const string Cmd = "cmd";
 
-    public static IReadOnlyList<string> Shells { get; } = [PowerShell, Pwsh, Cmd];
+    /// <summary>zsh（Mac；那裡的預設）</summary>
+    public const string Zsh = "zsh";
+
+    /// <summary>bash（Mac）</summary>
+    public const string Bash = "bash";
+
+    public static IReadOnlyList<string> Shells { get; } = [PowerShell, Pwsh, Cmd, Zsh, Bash];
+
+    /// <summary>給人看的清單（myriagent-remote 的說明與錯誤訊息）</summary>
+    public const string ShellList = "powershell、pwsh、cmd（Windows）、zsh、bash（Mac）";
+
+    /// <summary>沒有指定殼層時用哪一個</summary>
+    public static string DefaultShell(bool mac) => mac ? Zsh : PowerShell;
+
+    /// <summary>這種電腦有沒有這個殼層（pwsh 兩邊都裝得了，有沒有裝由那台檢查）</summary>
+    public static bool ShellFits(string shell, bool mac) => shell switch
+    {
+        PowerShell or Cmd => !mac,
+        Zsh or Bash => mac,
+        _ => true,
+    };
 
     /// <summary>指令的長度上限（UTF-16 字元）：cmd 的命令列上限是 8191 字</summary>
     public const int MaxCommandLength = 8000;

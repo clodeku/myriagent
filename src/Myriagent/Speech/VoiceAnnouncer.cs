@@ -56,7 +56,8 @@ internal sealed class VoiceAnnouncer : IDisposable
             {
                 // 工作執行緒到 Dispose（或引擎建不起來）才結束；SAPI 的 SpVoice 兩種 apartment 都能用，MTA 不需要訊息迴圈
                 worker = new Thread(Run) { IsBackground = true, Name = "語音通知" };
-                worker.SetApartmentState(ApartmentState.MTA);
+                if (OperatingSystem.IsWindows())
+                    worker.SetApartmentState(ApartmentState.MTA);
                 worker.Start();
             }
             else
@@ -177,6 +178,7 @@ internal sealed class VoiceAnnouncer : IDisposable
     }
 }
 
+#if !MACOS
 /// <summary>
 /// Windows 內建的 SAPI 5（SAPI.SpVoice 的自動化介面，以 dynamic 呼叫）。先選偏好的聲音（<see cref="VoiceNotifyRules.PreferredVoiceNames"/>：雅婷），
 /// 沒有就照語言順序（<see cref="VoiceNotifyRules.VoiceLanguages"/>：每個語言先找桌面聲音、再找 OneCore 的聲音），都沒有就用系統預設的聲音。
@@ -377,3 +379,4 @@ internal sealed class SapiSpeechEngine : ISpeechEngine
         return null;
     }
 }
+#endif

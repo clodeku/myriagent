@@ -192,7 +192,7 @@ internal sealed class UpdateApplier
     {
         try
         {
-            var target = Junction.GetTarget(layout.Current);
+            var target = CurrentVersion.GetTarget(layout);
             return target == null ? null : Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -285,7 +285,7 @@ internal sealed class UpdateApplier
         {
             try
             {
-                Junction.Retarget(layout.Current, target);
+                CurrentVersion.Retarget(layout, target);
                 return;
             }
             catch (IOException) when (attempt < 3)

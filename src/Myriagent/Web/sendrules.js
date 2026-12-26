@@ -212,12 +212,12 @@ export function enterMode({ enterToSend, handheld, handheldEnterToSend } = {}) {
 
 /**
  * 輸入框按 Enter 要不要送出（composer.js 的 onKeyDown；不送出就照預設換行）：照 enterMode。
- * Shift+Enter、Alt+Enter 一律不送；Enter 不送出的模式下，電腦用 Ctrl+Enter、手機與平板接了實體鍵盤時用 Ctrl／⌘＋Enter 送出
+ * Shift+Enter、Alt+Enter 一律不送；Enter 不送出的模式下用 Ctrl+Enter 或 ⌘+Enter（Mac、接了實體鍵盤的手機與平板）送出
  */
 export function enterSends({ shiftKey, ctrlKey, metaKey, altKey, enterToSend, handheld, handheldEnterToSend } = {}) {
   if (altKey || shiftKey) return false;
   if (enterMode({ enterToSend, handheld, handheldEnterToSend }) === 'enter') return true;
-  return handheld ? !!(ctrlKey || metaKey) : !!ctrlKey;
+  return !!(ctrlKey || metaKey);
 }
 
 /** 送出鈕的說明（閒置時）：手機、平板沒開 Enter 送出時只寫「送出」 */

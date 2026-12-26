@@ -461,7 +461,7 @@ public sealed class PeerCommandTests
 
         var bad = NewCommandId();
         var shell = RemoteExec(s.Owner.Id);
-        shell["shell"] = "bash";
+        shell["shell"] = "fish";
         (await b.Client.PeerCmdAsync(new PeerCmd(bad, shell))).Should().Be(new PeerCmdResult(false, bad, BrowserErrorCodes.Invalid));
 
         var self = NewCommandId();

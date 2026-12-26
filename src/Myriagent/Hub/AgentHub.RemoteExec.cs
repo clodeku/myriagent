@@ -1,3 +1,4 @@
+using Myriagent.Core;
 using Myriagent.Remote;
 using Myriagent.RemoteExec;
 using Myriagent.Sync;
@@ -110,7 +111,7 @@ internal static class RemoteExecHubRules
     public const string NotAllowedMessage = "這台電腦沒有開啟「允許其他電腦的代理在這台執行指令」：請到那台的設定頁「多電腦同步」開啟（只能在那台改）";
 
     /// <summary>myriagent-remote 的執行檔名稱（和 app 放在同一個資料夾）</summary>
-    public const string ToolFileName = "myriagent-remote.exe";
+    public static readonly string ToolFileName = OsText.Exe("myriagent-remote");
 
     /// <summary>
     /// 放進對話 CLI 的 PATH 的資料夾：app 從受管安裝的 <c>versions\&lt;版本&gt;\</c> 執行時改用 <c>current</c>（junction，換版後指到新版）——
@@ -127,9 +128,9 @@ internal static class RemoteExecHubRules
     /// <summary>已配對時附在給代理的說明後面（Claude 的 --append-system-prompt、Codex 的 developerInstructions…）</summary>
     public const string InstructionsHint =
         "\n\n這台電腦已和其他電腦配對。要在其他配對的電腦執行主控台指令，用 myriagent-remote（已在 PATH）：" +
-        "`myriagent-remote list` 列出電腦與能不能執行；`myriagent-remote run <電腦> [--shell powershell|pwsh|cmd] [--cwd 資料夾] [--timeout 秒] -- <指令>` " +
+        "`myriagent-remote list` 列出電腦與能不能執行；`myriagent-remote run <電腦> [--shell 殼層] [--cwd 資料夾] [--timeout 秒] -- <指令>` " +
         "在那台以一般權限、最低的 CPU 優先權執行（不影響那台原本的運作，所以批次運算這類吃 CPU 的工作可以放心交給它；那台忙的時候會跑得比較慢），" +
-        "輸出與結束碼照樣傳回（預設 powershell、上限 600 秒；結束碼 125 是沒有送出或被拒、126 是那台的人拒絕、124 逾時、255 結果不明）。" +
+        "輸出與結束碼照樣傳回（Windows 的電腦預設 powershell、另有 pwsh、cmd；Mac 預設 zsh、另有 bash；list 會列出是哪一種。上限 600 秒；結束碼 125 是沒有送出或被拒、126 是那台的人拒絕、124 逾時、255 結果不明）。" +
         "關機、格式化、改系統設定、要系統管理員權限這類高風險指令，要那台電腦的人在現場同意，沒人同意就不會執行；不要嘗試繞過這個確認。" +
         "要通知其他對話（這台或其他電腦的）的代理：`myriagent-remote conversations [<電腦>]` 列出對話所在的電腦、對話 ID（每台電腦都一樣）與標題，" +
         "`myriagent-remote send <電腦> <對話 ID> -- <訊息>` 把訊息送進那個對話（單向；對方要回覆會用同一個指令送回來）。" +

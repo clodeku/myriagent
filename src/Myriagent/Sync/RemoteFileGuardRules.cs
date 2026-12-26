@@ -184,11 +184,21 @@ internal static class RemoteFileGuardRules
     /// 回 <see cref="RemoteFileGuardReasons.ShortName"/> 時 <paramref name="normalized"/> 也有值（其他都合格、只是有 8.3 短名，
     /// 守門員確認磁碟種類之後以 GetLongPathName 展開再重跑）；其他原因時是 null
     /// </summary>
-    public static string? CheckSyntax(string? path, out string? normalized)
+    public static string? CheckSyntax(string? path, out string? normalized) => CheckSyntax(path, LocalPathRules.Host, out normalized);
+
+    /// <param name="host">這台電腦的寫法（測試可以指定）：Mac 只收「/」開頭的，Windows 只收磁碟代號開頭的</param>
+    internal static string? CheckSyntax(string? path, LocalPathStyle host, out string? normalized)
     {
         normalized = null;
         if (string.IsNullOrEmpty(path) || path.Length > RemoteFolderRules.MaxPathLength)
             return RemoteFileGuardReasons.Invalid;
+        if (host == LocalPathStyle.Posix)
+        {
+            if (path.Length >= 2 && IsSeparator(path[0]) && IsSeparator(path[1]))
+                return RemoteFileGuardReasons.Unc;
+            return LocalPathRules.StyleOf(path) == LocalPathStyle.Posix && RemoteFolderRules.TryNormalize(path, out normalized) ? null : RemoteFileGuardReasons.Invalid;
+        }
+
         if (path.Length >= 2 && IsSeparator(path[0]) && IsSeparator(path[1]))
         {
             // \\?\、\\.\（含 / 的寫法，Windows 一樣認）是裝置命名空間，\\?\UNC\ 與其他兩個分隔字元開頭的都是 UNC
@@ -312,6 +322,9 @@ internal static class RemoteFileGuardRules
     /// </summary>
     public static string? FromFinalPath(string? finalPath)
     {
+        // Mac 的真實路徑（fcntl F_GETPATH）沒有前綴，照原樣
+        if (LocalPathRules.Host == LocalPathStyle.Posix)
+            return LocalPathRules.StyleOf(finalPath) == LocalPathStyle.Posix ? finalPath : null;
         const string prefix = @"\\?\";
         if (finalPath is null || !finalPath.StartsWith(prefix, StringComparison.Ordinal))
             return null;
@@ -398,8 +411,8 @@ internal static class RemoteFileGuardRules
             return false;
         if (!InConversationFolderOutsideSubtrees(normalized, folders))
             return false;
-        var relative = normalized[conversation.Length..].TrimStart('\\');
-        var separator = relative.IndexOf('\\');
+        var relative = normalized[conversation.Length..].TrimStart('\\', '/');
+        var separator = relative.IndexOf(LocalPathRules.SeparatorOf(LocalPathRules.StyleOf(normalized) ?? LocalPathRules.Host));
         return !IsAppConversationEntry(separator < 0 ? relative : relative[..separator]);
     }
 

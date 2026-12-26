@@ -1,3 +1,4 @@
+using Myriagent.Core;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text;
@@ -17,7 +18,7 @@ internal sealed class DelegationMcpServer : IDisposable
     public DelegationMcpServer(Func<string, JObject, CancellationToken, Task<JObject>> call)
     {
         this.call = call;
-        PipeName = "myriagent-delegation-" + Guid.NewGuid().ToString("N");
+        PipeName = LocalPipeNames.For("myriagent-delegation-" + (OperatingSystem.IsWindows() ? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N")[..14]));
         _ = AcceptAsync();
     }
 

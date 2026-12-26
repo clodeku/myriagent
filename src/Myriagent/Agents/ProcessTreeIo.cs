@@ -123,9 +123,11 @@ internal sealed class ActivitySampler : IActivitySampler
 /// 計數器含管線（實測：stdout 的 2MB 照樣算進寫入）：app 與 CLI 之間的由中樞扣掉，CLI 與工具之間的（工具的輸出）會算進來；網路 socket 不算（實測）。
 /// 兩次取樣之間就結束的程序，最後一段量會漏掉（CPU 也是）
 /// </summary>
-internal sealed class ProcessTreeIo
+internal sealed partial class ProcessTreeIo
 {
+#if !MACOS
     private const uint ProcessQueryLimitedInformation = 0x1000;
+#endif
 
     private readonly Func<long> utcNow;
     private Dictionary<ProcessStamp, ulong> lastIo = new();
@@ -206,6 +208,7 @@ internal sealed class ProcessTreeIo
         return new TreeActivity(ioDelta, cpuPercent, alive == 0 ? null : mem > long.MaxValue ? long.MaxValue : (long)mem);
     }
 
+#if !MACOS
     /// <summary>
     /// 一個程序的啟動時間（UTC 的 DateTime ticks，同 ProcessTreeSnapshot）、讀＋寫的位元組、用掉的 CPU 時間（核心＋使用者，100 奈秒為單位）、
     /// 記憶體（私人工作集的位元組，同工作管理員的「記憶體」欄；讀不到時 0；程序已經結束、只是 handle 還有人握著時 null——
@@ -298,4 +301,5 @@ internal sealed class ProcessTreeIo
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
+#endif
 }
