@@ -406,8 +406,8 @@ internal sealed class ConversationSettings
     public int SupersededRetentionDays { get; set; } = 7;
 
     /// <summary>sync.db 到這個大小，ops/status 的 syncDbLevel 標「注意」（warn；D31、答 7）</summary>
-    public long SyncDbWarnBytes { get; set; } = 2L * 1024 * 1024 * 1024;
+    public long SyncDbWarnBytes { get; set; } = 16L * 1024 * 1024 * 1024;
 
     /// <summary>sync.db 到這個大小標「嚴重」（critical）：只是告警，伺服器不自動停收（D31、答 7）</summary>
-    public long SyncDbCriticalBytes { get; set; } = 8L * 1024 * 1024 * 1024;
+    public long SyncDbCriticalBytes { get; set; } = 20L * 1024 * 1024 * 1024;
 }

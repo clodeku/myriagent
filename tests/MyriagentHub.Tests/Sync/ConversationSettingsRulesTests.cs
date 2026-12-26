@@ -63,8 +63,8 @@ public sealed class ConversationSettingsRulesTests
         s.RejectAuditWindowSeconds.Should().Be(60);
         s.RejectedRetentionDays.Should().Be(30);
         s.SupersededRetentionDays.Should().Be(7);
-        s.SyncDbWarnBytes.Should().Be(2L * 1024 * 1024 * 1024);
-        s.SyncDbCriticalBytes.Should().Be(8L * 1024 * 1024 * 1024);
+        s.SyncDbWarnBytes.Should().Be(16L * 1024 * 1024 * 1024);
+        s.SyncDbCriticalBytes.Should().Be(20L * 1024 * 1024 * 1024);
         new HubOptions().Conversations.Should().NotBeNull();
         ConversationSettingsRules.Validate(null).Should().NotBeNull();
     }

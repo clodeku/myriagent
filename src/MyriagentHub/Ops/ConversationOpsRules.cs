@@ -11,10 +11,10 @@ internal static class ConversationOpsRules
 {
     public const string LevelOk = "ok";
 
-    /// <summary>「注意」：sync.db 主檔 ≥ <c>SyncDbWarnBytes</c>（2 GiB）</summary>
+    /// <summary>「注意」：sync.db 主檔 ≥ <c>SyncDbWarnBytes</c>（16 GiB）</summary>
     public const string LevelWarn = "warn";
 
-    /// <summary>「嚴重」：sync.db 主檔 ≥ <c>SyncDbCriticalBytes</c>（8 GiB）；只是告警，伺服器不停止收事件（K19）</summary>
+    /// <summary>「嚴重」：sync.db 主檔 ≥ <c>SyncDbCriticalBytes</c>（20 GiB）；只是告警，伺服器不停止收事件（K19）</summary>
     public const string LevelCritical = "critical";
 
     /// <summary>sync.db 的容量等級（依主檔大小；-wal 另列、會在檢查點後縮回）</summary>

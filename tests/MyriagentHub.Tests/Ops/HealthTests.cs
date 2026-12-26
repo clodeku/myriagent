@@ -226,10 +226,10 @@ public sealed class HealthTests
 
     [Theory]
     [InlineData(0L, "ok")]
-    [InlineData(2L * 1024 * 1024 * 1024 - 1, "ok")]
-    [InlineData(2L * 1024 * 1024 * 1024, "warn")]
-    [InlineData(8L * 1024 * 1024 * 1024 - 1, "warn")]
-    [InlineData(8L * 1024 * 1024 * 1024, "critical")]
+    [InlineData(16L * 1024 * 1024 * 1024 - 1, "ok")]
+    [InlineData(16L * 1024 * 1024 * 1024, "warn")]
+    [InlineData(20L * 1024 * 1024 * 1024 - 1, "warn")]
+    [InlineData(20L * 1024 * 1024 * 1024, "critical")]
     [InlineData(long.MaxValue, "critical")]
     public void syncDbLevel依門檻(long bytes, string expected)
     {
