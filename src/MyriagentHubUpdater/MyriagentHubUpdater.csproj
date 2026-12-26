@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Hub 的安裝與自動更新（Windows 與 Mac 同一份）：和 MyriagentHub 發佈在同一個資料夾、一起自帶 .NET。以系統管理員（root）執行，
+       由安裝程式呼叫一次、之後由系統排程每小時呼叫（tick）。服務本身不啟動任何程序，換版一律由它做 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MyriagentHubUpdater</RootNamespace>
+    <AssemblyName>MyriagentHubUpdater</AssemblyName>
+    <Version>0.2.0</Version>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</PlatformTarget>
+    <PlatformTarget Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">ARM64</PlatformTarget>
+    <SelfContained>false</SelfContained>
+    <IsPackable>false</IsPackable>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Myriagent.Protocol\Myriagent.Protocol.csproj" />
+    <InternalsVisibleTo Include="MyriagentHubUpdater.Tests" />
+    <!-- 給所有人下載的安裝檔以 -p:ReleaseRepository=擁有者/專案 建置：從那個專案的 GitHub Releases 自動更新；一般建置沒有這筆 -->
+    <AssemblyMetadata Include="ReleaseRepository" Value="$(ReleaseRepository)" Condition="'$(ReleaseRepository)' != ''" />
+  </ItemGroup>
+
+</Project>

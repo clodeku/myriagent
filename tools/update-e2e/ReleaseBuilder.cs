@@ -28,11 +28,11 @@ internal sealed record ReleasePackage(TestRelease Release, string ZipPath, byte[
 internal static class ReleaseBuilder
 {
     /// <summary>
-    /// 以測試金鑰建出一個版本（framework-dependent，與正式發佈同樣的 publish）；回傳 publish 資料夾。
+    /// 以測試金鑰建出一個版本（framework-dependent，與正式發佈同樣的 publish；selfContained 是自帶 .NET、給所有人下載的安裝檔那一種）；回傳 publish 資料夾。
     /// 輸出（OutDir、-o）都在工作資料夾，不動 repo 的 bin；obj 與一般建置共用，下一次一般建置會重新產生組件資訊。
     /// 取消時結束整個 dotnet 程序樹（不讓它在背景繼續寫共用的 obj）
     /// </summary>
-    public static async Task<string> PublishAsync(string repoRoot, TestRelease release, string testKeySpki, string workDir, CancellationToken ct)
+    public static async Task<string> PublishAsync(string repoRoot, TestRelease release, string testKeySpki, string workDir, bool selfContained, CancellationToken ct)
     {
         var publish = Path.Combine(workDir, "publish", release.Release);
         var outDir = Path.Combine(workDir, "build", release.Release) + Path.DirectorySeparatorChar;
@@ -50,6 +50,11 @@ internal static class ReleaseBuilder
                      $"-p:MyriagentUpdateTestKeySpki={testKeySpki}", "-nodeReuse:false", "-p:UseSharedCompilation=false",
                  })
             info.ArgumentList.Add(arg);
+        if (selfContained)
+        {
+            foreach (var arg in new[] { "-r", "win-x64", "--self-contained", "true" })
+                info.ArgumentList.Add(arg);
+        }
         using var process = Process.Start(info) ?? throw new InvalidOperationException("無法啟動 dotnet");
         var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -93,7 +98,7 @@ internal static class ReleaseBuilder
     /// publish 資料夾 → zip＋manifest（格式同設計 6.2、tests 的 ReleaseFixtures.ManifestBytes）：
     /// 檔案依路徑的序數排序、斜線分隔，zip 項目與 manifest 的清單同順序；createdAt 是 UTC 的 ISO 8601（不受地區設定影響）
     /// </summary>
-    public static ReleasePackage Package(string publishDir, TestRelease release, string outputDir)
+    public static ReleasePackage Package(string publishDir, TestRelease release, string outputDir, bool selfContained = false)
     {
         Directory.CreateDirectory(outputDir);
         var zip = Path.Combine(outputDir, $"myriagent-{release.Release}.zip");
@@ -125,7 +130,7 @@ internal static class ReleaseBuilder
             ["commit"] = release.Commit,
             ["createdAt"] = DateTime.UtcNow.ToString("yyyy'-'MM'-'dd'T'HH':'mm':'ss'Z'", CultureInfo.InvariantCulture),
             ["entry"] = "Myriagent.exe",
-            ["minRuntime"] = new JObject { ["name"] = "Microsoft.WindowsDesktop.App", ["version"] = "10.0.0" },
+            ["minRuntime"] = new JObject { ["name"] = selfContained ? "Microsoft.NETCore.App" : "Microsoft.WindowsDesktop.App", ["version"] = "10.0.0" },
             ["protocolVersion"] = 1,
             ["zip"] = Path.GetFileName(zip),
             ["zipSha256"] = ReleaseManifestRules.Sha256Hex(File.ReadAllBytes(zip)),

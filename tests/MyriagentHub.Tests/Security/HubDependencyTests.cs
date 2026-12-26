@@ -2,6 +2,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using MyriagentHub.Tests.TestSupport;
 
 namespace MyriagentHub.Tests.Security;
 
@@ -26,7 +27,7 @@ public sealed partial class HubDependencyTests
     /// <summary>桌面與伺服器共用的協定組件（第 3 階段起）：Myriagent 開頭的組件只放行這一個，它本身也一併掃描</summary>
     private const string ProtocolAssembly = "Myriagent.Protocol";
 
-    [Fact]
+    [WindowsFact]
     public void 伺服器的相依套件沒有SQL_Server用戶端_設計工具_桌面程式()
     {
         var deps = HubDepsJson();

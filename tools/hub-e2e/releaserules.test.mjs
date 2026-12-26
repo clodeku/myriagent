@@ -11,12 +11,24 @@ const file = path.resolve(here, '..', '..', 'src', 'MyriagentHub', 'wwwroot', 'r
 const source = readFileSync(file, 'utf8');
 const R = await import('data:text/javascript;base64,' + Buffer.from(source, 'utf8').toString('base64'));
 
-test('releaserules_沒有import也不碰DOM_匯出正好六個', () => {
+test('releaserules_沒有import也不碰DOM_匯出正好七個', () => {
   // 註解拿掉再看（說明裡會寫到 location.hash）
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   assert.doesNotMatch(code, /^\s*import\s/m);
   assert.doesNotMatch(code, /document|window|location|innerHTML|fetch\(/);
-  assert.deepEqual(Object.keys(R).sort(), ['appPhaseText', 'formatBytes', 'isReleasesHash', 'releaseStateText', 'shortCommit', 'withdrawConfirmText']);
+  assert.deepEqual(Object.keys(R).sort(), ['appPhaseText', 'formatBytes', 'hubUpdateText', 'isReleasesHash', 'releaseStateText', 'shortCommit', 'withdrawConfirmText']);
+});
+
+test('hubUpdateText_有新版_最新_進行中_等待', () => {
+  const when = (ms) => `T${ms}`;
+  const base = { supported: true, version: '0.2.170', auto: true, phase: 'idle' };
+  assert.deepEqual(R.hubUpdateText({ ...base, latest: '0.2.171', available: true, checkedAt: 5 }, when), { text: '目前是 0.2.170，有新版 0.2.171（T5 檢查）。', button: '立即更新', busy: false });
+  assert.deepEqual(R.hubUpdateText({ ...base, latest: '0.2.170', checkedAt: 5 }, when), { text: '目前是 0.2.170，已經是最新版（T5 檢查）。', button: '檢查更新', busy: false });
+  assert.deepEqual(R.hubUpdateText(base, when), { text: '目前是 0.2.170。', button: '檢查更新', busy: false });
+  assert.equal(R.hubUpdateText({ ...base, pending: true }, when).busy, true);
+  for (const phase of ['checking', 'downloading', 'installing']) assert.equal(R.hubUpdateText({ ...base, phase, latest: '0.2.171' }, when).busy, true, phase);
+  assert.equal(R.hubUpdateText({ ...base, phase: 'failed', latest: '0.2.171', available: true }, when).busy, false, '失敗之後可以再按');
+  assert.equal(R.hubUpdateText(null, when).busy, false);
 });
 
 test('formatBytes_1024以下是位元組', () => {

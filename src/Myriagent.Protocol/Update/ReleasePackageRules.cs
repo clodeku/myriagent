@@ -45,7 +45,7 @@ internal static class ReleasePackageRules
     public const string MacEntryExecutable = "Contents/MacOS/Myriagent";
 
     /// <summary>這個平台的 entry</summary>
-    public static string EntryOf(string? platform) => platform == ReleasePlatforms.Mac ? MacEntryExecutable : EntryExecutable;
+    public static string EntryOf(string? platform, ReleaseProduct? product = null) => (product ?? ReleaseProduct.Desktop).EntryOf(platform);
 
     /// <summary>D11：桌面自己寫在版本資料夾根目錄的檔（AppUpdateManager.ManifestFileName、SignatureFileName），套件不得帶同名的檔</summary>
     public static IReadOnlyList<string> ReservedRootFiles { get; } = ["release.manifest.json", "release.manifest.sig"];
@@ -55,21 +55,21 @@ internal static class ReleasePackageRules
     /// Mac 的在版本後面多一段平台：myriagent-&lt;release&gt;-osx-arm64.zip。
     /// release 必須通過 <see cref="ReleaseIdentity.TryParseRelease"/>，否則丟 <see cref="ArgumentException"/>（不讓呼叫端拿沒驗證過的字串組路徑）
     /// </summary>
-    public static (string Zip, string Manifest, string Signature) FileNames(string release, string? platform = null)
+    public static (string Zip, string Manifest, string Signature) FileNames(string release, string? platform = null, ReleaseProduct? product = null)
     {
         if (!ReleaseIdentity.TryParseRelease(release, out _))
             throw new ArgumentException($"不是合法的 release 名稱：{release}", nameof(release));
         if (!ReleasePlatforms.TryParse(platform, out platform))
             throw new ArgumentException($"不認得的平台：{platform}", nameof(platform));
-        var stem = platform == null ? $"myriagent-{release}" : $"myriagent-{release}-{platform}";
+        var stem = (product ?? ReleaseProduct.Desktop).FileStem + "-" + release + (platform == null ? string.Empty : "-" + platform);
         return ($"{stem}.zip", $"{stem}.manifest.json", $"{stem}.manifest.sig");
     }
 
     /// <summary>D11 的發佈政策：entry 必須是那個平台的（<see cref="EntryOf"/>）；清單不得含 <see cref="ReservedRootFiles"/>（只看根目錄、不分大小寫）。通過回 null，否則回原因</summary>
-    public static string? CheckPublishPolicy(ReleaseManifest manifest)
+    public static string? CheckPublishPolicy(ReleaseManifest manifest, ReleaseProduct? product = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        var expected = EntryOf(manifest.Platform);
+        var expected = EntryOf(manifest.Platform, product);
         if (!string.Equals(manifest.Entry, expected, StringComparison.Ordinal))
             return $"entry 必須是 {expected}（manifest 寫的是 {manifest.Entry}）";
         var reserved = manifest.Files.FirstOrDefault(f => ReservedRootFiles.Contains(f.Path, StringComparer.OrdinalIgnoreCase));
@@ -84,21 +84,21 @@ internal static class ReleasePackageRules
     /// <paramref name="platform"/> 是要哪個平台的（null＝Windows）：別的平台的套件算 policy 沒過，不會裝起來
     /// </summary>
     public static ManifestVerification VerifyOffer(byte[] manifestBytes, string? signatureJson,
-        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, string? platform = null)
+        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, string? platform = null, ReleaseProduct? product = null)
     {
         ArgumentNullException.ThrowIfNull(manifestBytes);
         ArgumentNullException.ThrowIfNull(trusted);
         ArgumentNullException.ThrowIfNull(revokedKids);
         if (!ReleaseManifestRules.TryParseSignature(signatureJson, out var signature))
             return new ManifestVerification(null, null, ReleasePackageSteps.Signature, "簽章檔不存在或格式不對");
-        if (ReleaseManifestRules.VerifySignature(manifestBytes, signature, trusted, revokedKids) is { } signatureError)
+        if (ReleaseManifestRules.VerifySignature(manifestBytes, signature, trusted, revokedKids, product) is { } signatureError)
             return new ManifestVerification(null, signature, ReleasePackageSteps.Signature, signatureError);
-        if (!ReleaseManifestRules.TryParse(manifestBytes, out var manifest, out var parseError))
+        if (!ReleaseManifestRules.TryParse(manifestBytes, out var manifest, out var parseError, product))
             return new ManifestVerification(null, signature, ReleasePackageSteps.Manifest, parseError);
         if (manifest.Platform != platform)
             return new ManifestVerification(manifest, signature, ReleasePackageSteps.Policy,
                 $"這是 {ReleasePlatforms.Describe(manifest.Platform)} 的套件，不是 {ReleasePlatforms.Describe(platform)} 的");
-        if (CheckPublishPolicy(manifest) is { } policyError)
+        if (CheckPublishPolicy(manifest, product) is { } policyError)
             return new ManifestVerification(manifest, signature, ReleasePackageSteps.Policy, policyError);
         return new ManifestVerification(manifest, signature, null, null);
     }
@@ -110,9 +110,9 @@ internal static class ReleasePackageRules
     /// 呼叫端讀檔之前要先比過大小（MaxManifestBytes、MaxSignatureBytes）
     /// </summary>
     public static ManifestVerification VerifyManifest(byte[] manifestBytes, string? signatureJson,
-        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, string? platform = null)
+        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, string? platform = null, ReleaseProduct? product = null)
     {
-        var offer = VerifyOffer(manifestBytes, signatureJson, trusted, revokedKids, platform);
+        var offer = VerifyOffer(manifestBytes, signatureJson, trusted, revokedKids, platform, product);
         if (!offer.Ok)
             return offer;
         var manifest = offer.Manifest!;
@@ -152,10 +152,11 @@ internal static class ReleasePackageRules
 
     /// <summary>整包驗證：<see cref="VerifyManifest"/> 通過才 <see cref="VerifyZipAsync"/>。zip 不可定位時一開始就丟 <see cref="ArgumentException"/></summary>
     public static async Task<PackageVerification> VerifyAsync(byte[] manifestBytes, string? signatureJson, Stream zip,
-        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, CancellationToken cancellationToken, string? platform = null)
+        IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids, CancellationToken cancellationToken, string? platform = null,
+        ReleaseProduct? product = null)
     {
         RequireSeekable(zip);
-        var checkedManifest = VerifyManifest(manifestBytes, signatureJson, trusted, revokedKids, platform);
+        var checkedManifest = VerifyManifest(manifestBytes, signatureJson, trusted, revokedKids, platform, product);
         if (!checkedManifest.Ok)
             return new PackageVerification(checkedManifest.Manifest, checkedManifest.Signature, checkedManifest.Step, checkedManifest.Error);
         var zipFailure = await VerifyZipAsync(checkedManifest.Manifest!, zip, cancellationToken);

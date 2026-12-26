@@ -77,7 +77,7 @@ internal sealed class RunningStatus(
         {
             var build = BuildInfo.Current;
             var info = new RunningInfo(state, build.Version, build.Build, Environment.ProcessId, startedAt, stoppedAt, environment.EnvironmentName,
-                HostInfo.IsWindowsService, options.Value.ServerDomain, options.Value.HttpsPort, paths.Root);
+                HostInfo.IsService, options.Value.ServerDomain, options.Value.HttpsPort, paths.Root);
             Directory.CreateDirectory(paths.StatusDir);
             var temp = paths.RunningFile + ".tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(info, StatusJson.Options));

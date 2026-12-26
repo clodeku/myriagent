@@ -70,7 +70,7 @@ public sealed class AppReleaseStoreTests
 
     private static async Task<string?> StateAsync(AppReleaseStore store, string release) => (await store.FindAsync(release, CancellationToken.None))?.State;
 
-    [Fact]
+    [WindowsFact]
     public async Task 路徑配置_收件匣_版本資料夾_回執()
     {
         var fixedPaths = new HubPaths(@"C:\ProgramData\MyriagentHub");
@@ -167,7 +167,7 @@ public sealed class AppReleaseStoreTests
         }
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task 刪除失敗留到下次()
     {
         await using var host = await HubTestHost.StartAsync(settings: KeepOne);
@@ -231,7 +231,8 @@ public sealed class AppReleaseStoreTests
             row.WithdrawnAt.Should().Be(host.Clock.NowMs);
 
             await store.PruneAsync(CancellationToken.None);
-            Directory.Exists(store.FolderOf("0.2.11-aaaaaa1")).Should().BeTrue("撤回只改資料列；下載中的檔案開著，資料夾刪不掉，進行中的下載照樣傳完");
+            if (OperatingSystem.IsWindows())   // Mac 刪得掉開著的檔，開著的那一份照樣讀得完
+                Directory.Exists(store.FolderOf("0.2.11-aaaaaa1")).Should().BeTrue("撤回只改資料列；下載中的檔案開著，資料夾刪不掉，進行中的下載照樣傳完");
             Directory.Exists(store.FolderOf("0.2.9-aaaaaa9")).Should().BeFalse("沒有下載的撤回版本在保存時刪掉");
         }
 

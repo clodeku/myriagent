@@ -1,5 +1,7 @@
 # Myriagent Hub（Hub 主機上的中央協調伺服器）
 
+Windows 與 Mac 是同一份原始碼（`-r win-x64`／`-r osx-arm64`）：Windows 上是服務、金鑰以 DPAPI 保護；Mac 上由 launchd 執行、金鑰檔只有服務帳號讀得到。安裝與自動更新在 `src/MyriagentHubUpdater`，架設說明見 [docs/hub-setup.md](../../docs/hub-setup.md)。
+
 第 2 階段 WP2.3 的伺服器骨架：Kestrel 自架的 Windows 服務，直接聽 443，供應擁有者的帳號密碼登入頁與（第 3 階段起的）同步 API。
 設計：`docs/plans/2026-10-10-multi-device-sync.md` 第 2.2、8、9 章；部署工具與 runbook 由 WP2.4（`tools/hub`、`tools/deploy`、`docs/hub-setup.md`）負責。
 
@@ -78,7 +80,7 @@ dotnet publish src/MyriagentHub/MyriagentHub.csproj -c Release -r win-x64 --self
 
 ## 擁有者帳號
 
-單一擁有者帳號 `admin`，首次啟動以預設密碼 `changeme2026` 建立（`Auth/OwnerAccountService.cs`；稽核 `owner.created`），不強制更換，登入後可在網頁「改密碼」。密碼以 Identity 的 PBKDF2 雜湊存在 hub.db；規則只看長度（8～128 字、不可含控制字元，`Auth/PasswordRules.cs`）。不做帳號全域鎖定（會讓任何人鎖住擁有者），改以 IP／工作階段分區的退避擋暴力猜測。從第 2 階段 passkey 版升級時另建 `admin`，舊的 `owner` 帳號、它的 passkey、一次性設定碼的 kv 狀態與 `setup\` 資料夾**一律不動**（部署失敗的自動回滾只換回程式、不還原資料庫，上一版要照樣能以 passkey 登入；下一版的遷移才刪）。這一版不認 `owner`：登入只找 `admin`，上一版以 `owner` 登入的工作階段在 `SqliteTicketStore` 當成沒有。忘記密碼：在主機上 `MyriagentHub.exe admin reset-owner`。是否仍是預設密碼記在 `OwnerAccountService.IsDefaultPassword`（WP4.5：啟動時以存下的雜湊比對一次，改密碼、`reset-owner` 時更新，值變了觸發 `PasswordStateChanged`），給遠端指令信封的 `auth.defaultPassword` 與瀏覽器的 `control` 用；預設密碼只警告、不擋。
+單一擁有者帳號 `admin`，首次啟動建立：資料根有 `secrets\initial-admin-password`（安裝檔裝的才有，每次安裝隨機產生；`Auth/InitialPassword.cs`）就用它當初始密碼，沒有就用預設密碼 `changeme2026`（`Auth/OwnerAccountService.cs`；稽核 `owner.created`），不強制更換，登入後可在網頁「改密碼」。密碼以 Identity 的 PBKDF2 雜湊存在 hub.db；規則只看長度（8～128 字、不可含控制字元，`Auth/PasswordRules.cs`）。不做帳號全域鎖定（會讓任何人鎖住擁有者），改以 IP／工作階段分區的退避擋暴力猜測。從第 2 階段 passkey 版升級時另建 `admin`，舊的 `owner` 帳號、它的 passkey、一次性設定碼的 kv 狀態與 `setup\` 資料夾**一律不動**（部署失敗的自動回滾只換回程式、不還原資料庫，上一版要照樣能以 passkey 登入；下一版的遷移才刪）。這一版不認 `owner`：登入只找 `admin`，上一版以 `owner` 登入的工作階段在 `SqliteTicketStore` 當成沒有。忘記密碼：在主機上 `MyriagentHub.exe admin reset-owner`。是否仍是預設密碼記在 `OwnerAccountService.IsDefaultPassword`（WP4.5：啟動時以存下的雜湊比對一次，改密碼、`reset-owner` 時更新，值變了觸發 `PasswordStateChanged`），給遠端指令信封的 `auth.defaultPassword` 與瀏覽器的 `control` 用；預設密碼只警告、不擋。
 
 ## 端點
 
@@ -110,6 +112,7 @@ dotnet publish src/MyriagentHub/MyriagentHub.csproj -c Release -r win-x64 --self
 
 協作人（多人協作，2026-10-30；`docs/plans/2026-10-30-collaborators.md`、sync-protocol 14.14）：同一個 `__Host-myriagenthub` cookie，票證帶 `myriagenthub:collab`（協作人的 Identity 使用者 id）。`HubPolicies.Owner` 只收帳號 admin（`OwnerAccount.IsOwnerPrincipal`），`HubPolicies.Browser`（擁有者或協作人）只給 `/hubs/v1/browser`、`/m`／`/t`／`/f`（另外逐對話檢查分享）、`PUT /api/v1/uploads/{id}`、`GET /api/v1/auth/me`（多帶 `role`、`displayName`）、`POST /api/v1/auth/logout`、`POST /api/v1/auth/password`（協作人改自己的密碼：只撤銷他自己的其他工作階段）；FallbackPolicy、`Authenticated`、`OpsRead` 都不收協作人。登入回 `{ok, role}`；協作人的工作階段閒置 30 天、絕對 180 天（`Hub:Session:CollaboratorIdleDays`、`CollaboratorAbsoluteDays`），cookie 是持久的。名冊在 hub.db 的 `collaborators`、`collaborator_shares`（`Auth/CollaboratorDirectory.cs`，啟動步驟「協作人名冊」載入記憶體）；擁有者以瀏覽器 hub 的 `collab*` 指令或裝置 hub 的 `CollabCmd` 管理（`Realtime/CollaboratorCommandService.cs`），推送在 `Realtime/CollaboratorFanout.cs` 與 `Realtime/BrowserGateway.Collaborators.cs`。新增擁有者的端點一律掛 `HubPolicies.Owner`（`Security/CollaboratorTests` 逐一列舉端點確認協作人被拒）。
 擁有者（cookie＋`Origin` 本站，瀏覽器閘道 WP3.6）：`/hubs/v1/browser`（SignalR，只允許 WebSockets、JSON 協定、不開 stateful reconnect；方法只有 `Cmd`、`ClientState`，伺服器→瀏覽器一律 `Msg`；連線、速率與訊息大小的上限見 `docs/web-protocol.md` 第六節第 11 點）、`POST /api/v1/devices/{id}/revoke` `{reason: "retired"|"compromised"}`（400 `invalid_request`、404 `not_found`、409 `already_revoked`）、`POST /api/v1/devices/{id}/remove`（只收已撤銷的；200 `{ok, conversations}`、404 `not_found`、409 `not_revoked`／`already_removed`、503 `unavailable`；設計 14.22）、`POST /api/v1/accounts/{id}/delete`（404 `not_found`、503 `unavailable`）。
+擁有者（cookie；版本頁的「Hub 更新」，`Ops/HubSelfUpdate.cs`）：`GET /api/v1/hub-update` → 目前的版本、自動更新開著沒有、上次檢查與更新的結果（不是用安裝檔裝的只有 `supported: false`）；`POST /api/v1/hub-update` `{action}`（`now`、`auto-on`、`auto-off`；稽核 `hub.update.requested`）只在資料根寫一個請求檔，由以系統權限執行的 `MyriagentHubUpdater` 取走——服務自己不能換掉自己的程式。
 擁有者（cookie；版本頁，app 自我更新 U2，`Releases/AppReleaseOwnerEndpoints.cs`）：`GET /api/v1/app/releases` → `{releases:[{release, version, build, commit, zipBytes, kid, state, ingestedAt, withdrawnAt}], latest, devices:[{deviceId, name, appVersion, lastHelloAt, online, updateOnly, app}]}`（版本依收件時間由新到舊；`latest` 是目前提供給裝置的版本、沒有是 null；電腦不含已撤銷的，`name` 是顯示名稱，`appVersion` 是最近一次 Hello 回報的，`updateOnly` 是在線而且全部連線都是只更新，`app` 是 `app.state` 的最新一份、沒有是 null）；`POST /api/v1/app/releases/{release}/withdraw`（Origin＋CSRF；不讀本文）→ `{release, state:"withdrawn", alreadyWithdrawn}`（release 不是標準寫法 400 `invalid_release`、沒有這一版 404 `not_found`；撤回成功寫稽核 `app.release.withdrawn`〔actor owner、工作階段短 id、IP〕，先前就撤回的回 `alreadyWithdrawn:true`、不再寫；撤回的是目前提供的版本時 latest 立刻改成前一個可用版本（沒有就是 null），撤回較舊的版本時 latest 不變；套件端點對撤回的版本回 410；資料夾由下一輪保存刪除，下載中的照樣傳完）；`GET /api/v1/app/releases/{release}/package`（擁有者以 cookie 下載 zip：跟裝置的套件端點同一段程式，Range、ETag、410、503、404 都一樣）。撤回只要登入的工作階段、不要求近期驗證，擁有者下載不寫稽核（使用者 2026-10-19 決定，U2 設計 D21）。
 要求近期驗證（5 分鐘內輸入過密碼：登入或再驗證，否則 403 `{"error":"step_up_required","stepUp":true}`）：`POST /api/v1/sessions/{id}/revoke`、`GET /api/v1/audit?before=&limit=`、`POST /api/v1/pair/approve`、`POST /api/v1/devices/{id}/revoke`、`POST /api/v1/devices/{id}/remove`、`POST /api/v1/accounts/{id}/delete`（`PasswordLoginTests` 斷言正好是這 6 個）。
 
@@ -129,7 +132,7 @@ dotnet publish src/MyriagentHub/MyriagentHub.csproj -c Release -r win-x64 --self
 
 | 指令 | 作用 |
 |---|---|
-| `reset-owner`（＝`owner-reset`） | 擁有者 admin 的密碼改回預設（`changeme2026`）、撤銷所有瀏覽器工作階段（忘記密碼時用；服務沒在跑時留在收件匣，啟動後處理） |
+| `reset-owner`（＝`owner-reset`） | 擁有者 admin 的密碼改回初始密碼（`secrets\initial-admin-password` 的那一個；沒有那個檔是 `changeme2026`）、撤銷所有瀏覽器工作階段（忘記密碼時用；服務沒在跑時留在收件匣，啟動後處理） |
 | `drain`／`undrain` | 部署前排空：`/readyz` 回 503（第 3 階段起廣播 ServerNotice、停收新指令）。這裡（管理收件匣根目錄＝擁有者）的 drain 沒有期限，要 `undrain` 才解除；`undrain` 也清掉部署的排空。排空中新的裝置連線 Hello 回 `draining`、照退避重試，`undrain` 後自己連上（忘了解除，重新連線的裝置就一直連不上、同步停住）。部署腳本不用這個指令，而是以 runner 帳戶寫 `admin-inbox\deploy\`，那種 drain 在 `Deploy:DrainMaxSeconds` 後自動解除（見下方「給部署的對接點」） |
 | `backup-now`、`selftest`、`verify-audit` | 立即備份、隔離自檢、驗證稽核鏈 |
 | `cert-renew [--force]` | 立即做一輪憑證檢查並等結果（最多 20 秒）：清掉失敗退避、**一律重查 ARI**（忽略上次查詢時間與 Retry-After）、到了續期時點就續期；`--force` 不看續期時點直接續期。ACME 沒啟用或申請失敗時結束碼 1 |

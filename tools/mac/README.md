@@ -7,6 +7,8 @@ Mac 版（`src/Myriagent.Mac`）和 Windows 版編譯同一份原始碼；架構
 | --- | --- |
 | `Build-MacApp.ps1` | 發佈 → 在 Mac 上建原生外殼、組成 app 包、簽章、做 DMG → 抓回來（約 20 秒） |
 | `Test-Mac.ps1`（`run-tests.sh`） | 執行 `tests/Myriagent.Mac.Tests`：程序、單一實例、app 包互換、守門員、遠端指令、金鑰、launchd，對真的 macOS（約 15 秒） |
+| `Test-MacHub.ps1`（`run-hub-tests.sh`、`hub-tests/`） | 在 Mac 上跑 Hub 的測試（`tests/MyriagentHub.Tests` 以 `osx-arm64` 建置，加上憑證自動申請的端到端） |
+| `sign-hub.sh` | Hub 發佈套件裡的執行檔與程式庫在 Mac 上簽章（`tools/release/New-HubPackage.ps1` 會叫它） |
 | `update-e2e.mjs` | 自動換版的端到端：安裝、竄改與別把金鑰不裝、換版、降版不裝、閃退退回、交棒（約 1 分鐘，另要建置約 1 分鐘） |
 | `drive.mjs` | 操作以探針模式執行的 app：在網頁裡執行腳本、截圖、結束 |
 | `mock-claude-api.mjs` | 假的 Claude API：真的 claude CLI 不必登入、不用額度就能走完整條對話 |
@@ -23,6 +25,8 @@ node tools/mac/update-e2e.mjs --reuse --applications   # 安裝位置放在「�
 只改了共用程式碼時，Windows 上的 `dotnet build Myriagent.slnx` 已經把 Mac 版一起編譯了（用到 Windows 才有的東西會編譯失敗）。
 改到 `src/Myriagent.Mac/` 或標了 `MACOS` 的地方另跑 `Test-Mac.ps1`；改到 `Update/`、`Install.Mac.cs`、`SingleInstance.Mac.cs`、啟動或結束的流程另跑 `update-e2e.mjs`；
 改到 `Native/`、`Shell/` 就在真的 app 裡看過（下面）。
+改到 `src/MyriagentHub/` 裡看平台做事的地方（`OperatingSystem.IsWindows()`、`Security/`、`Ops/`、`Tls/`）另跑 `Test-MacHub.ps1`；
+改到 `src/MyriagentHubUpdater/` 跑 `dotnet test tests/MyriagentHubUpdater.Tests`，再照 [tools/hub-setup/README.md](../hub-setup/README.md) 在 Mac 上真的裝一次。
 
 ## 在真的 app 裡操作
 

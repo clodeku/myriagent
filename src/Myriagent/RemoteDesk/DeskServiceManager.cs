@@ -219,6 +219,9 @@ internal sealed class DeskServiceManager(string appDirectory, Func<DeskServiceTr
     /// <summary>app 帶的服務檔的指紋（檔案沒變就不重算：以每個檔的大小與修改時間當鍵）</summary>
     private DeskServiceBundle? ReadBundled()
     {
+        // 自帶 .NET 的安裝檔：服務檔單獨放到 Program Files 之後沒有 .NET 可用，裝了也啟動不了，所以當成沒有帶
+        if (File.Exists(Path.Combine(appDirectory, "coreclr.dll")))
+            return null;
         try
         {
             var signature = new StringBuilder();

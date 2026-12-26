@@ -7,7 +7,7 @@ namespace MyriagentHub.Realtime;
 
 /// <summary>
 /// MyriagentHub 主機自己的負載（stat1 的 <c>hub</c>；docs/sync-protocol.md 14.8）：同桌面的取樣（<see cref="DeviceStatsSampler"/>，Protocol 共用），
-/// CPU 累計時間與實體記憶體以這裡的 Win32 呼叫讀（只讀，不改任何設定）。只在有人在看時由轉送迴圈每 2 秒取一次；以鎖序列化
+/// CPU 累計時間與實體記憶體以這裡的 Win32 呼叫讀（只讀，不改任何設定；Mac 在 <see cref="MacHostStats"/>）。只在有人在看時由轉送迴圈每 2 秒取一次；以鎖序列化
 /// </summary>
 internal sealed class HubStatsSampler(ILogger<HubStatsSampler> log)
 {
@@ -21,7 +21,9 @@ internal sealed class HubStatsSampler(ILogger<HubStatsSampler> log)
     {
         lock (gate)
         {
-            sampler ??= new DeviceStatsSampler(ReadCpuTimes, ReadMemory, ReadCpuName(), message => log.LogWarning("{Message}", message));
+            sampler ??= OperatingSystem.IsWindows()
+                ? new DeviceStatsSampler(ReadCpuTimes, ReadMemory, ReadCpuName(), message => log.LogWarning("{Message}", message))
+                : new DeviceStatsSampler(MacHostStats.ReadCpuTimes, MacHostStats.ReadMemory, MacHostStats.ReadCpuName(), message => log.LogWarning("{Message}", message));
             return sampler.Sample();
         }
     }
@@ -42,8 +44,6 @@ internal sealed class HubStatsSampler(ILogger<HubStatsSampler> log)
 
     private static string? ReadCpuName()
     {
-        if (!OperatingSystem.IsWindows())
-            return null;
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");

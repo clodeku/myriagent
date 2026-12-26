@@ -53,7 +53,7 @@ internal static class HubApplication
             builder.Configuration["Hub:DataDir"],
             builder.Environment.IsProduction(),
             builder.Environment.ContentRootPath,
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)));
+            HostInfo.CommonDataDirectory));
         builder.Configuration.AddJsonFile(Path.Combine(paths.ConfigDir, "appsettings.json"), optional: true, reloadOnChange: false);
         builder.Configuration.AddJsonFile(Path.Combine(paths.ConfigDir, $"appsettings.{builder.Environment.EnvironmentName}.json"), optional: true, reloadOnChange: false);
         builder.Configuration.AddCommandLine(args);
@@ -100,7 +100,7 @@ internal static class HubApplication
         builder.Services.AddHubPairing();
         builder.Services.AddHubReleases(options);
         builder.Services.AddHubRateLimiting(options.RateLimits);
-        builder.Services.AddHubTls(HostingRules.UseCertificateStore(options.Tls.CertStore, builder.Environment.IsProduction()));
+        builder.Services.AddHubTls(HostingRules.UseCertificateStore(options.Tls.CertStore, builder.Environment.IsProduction(), OperatingSystem.IsWindows()));
         builder.Services.AddHubOps();
         builder.Services.AddHubBrowser(options);
         // 在 AddHubSync 之後：以 AddSingleton 換掉 WP4.1 的空 IBlobStore（後登記的為準）

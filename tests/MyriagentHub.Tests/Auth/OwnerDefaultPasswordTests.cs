@@ -1,5 +1,6 @@
 using System.Net;
 using MyriagentHub.Auth;
+using MyriagentHub.Hosting;
 using MyriagentHub.Tests.TestSupport;
 
 namespace MyriagentHub.Tests.Auth;
@@ -18,6 +19,46 @@ public sealed class OwnerDefaultPasswordTests
     public async Task 首次啟動是預設密碼()
     {
         await using var host = await HubTestHost.StartAsync();
+        host.Services.GetRequiredService<OwnerAccountService>().IsDefaultPassword.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task 安裝程式給了初始密碼_以它建帳號_換密碼後檔案刪掉()
+    {
+        const string initial = "abcd-efgh-2345-6789";
+        var dir = TempDir.Create();
+        var paths = new HubPaths(dir);
+        Directory.CreateDirectory(paths.SecretsDir);
+        await File.WriteAllTextAsync(paths.InitialPasswordFile, initial + "\n");
+        await using (var host = await HubTestHost.StartAsync(dir, deleteOnDispose: false))
+        {
+            host.Services.GetRequiredService<OwnerAccountService>().IsDefaultPassword.Should().BeFalse();
+            using var client = host.CreateClient();
+            using (var wrong = await client.PostAsync("/api/v1/auth/login", new { userName = "admin", password = OwnerAccount.DefaultPassword }))
+                wrong.IsSuccessStatusCode.Should().BeFalse("人人知道的預設密碼不能登入");
+            using (var login = await client.PostAsync("/api/v1/auth/login", new { userName = "admin", password = initial }))
+                login.StatusCode.Should().Be(HttpStatusCode.OK);
+            File.Exists(paths.InitialPasswordFile).Should().BeTrue("還沒換：系統管理員還查得到");
+            await ChangeAsync(client, initial, NewPassword, HttpStatusCode.OK);
+            File.Exists(paths.InitialPasswordFile).Should().BeFalse();
+        }
+
+        // 帳號已經建立之後才出現的檔不會改掉密碼
+        await File.WriteAllTextAsync(paths.InitialPasswordFile, initial);
+        await using var again = await HubTestHost.StartAsync(dir);
+        using var second = again.CreateClient();
+        using var response = await second.PostAsync("/api/v1/auth/login", new { userName = "admin", password = NewPassword });
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task 初始密碼的檔不合規則時用預設密碼()
+    {
+        var dir = TempDir.Create();
+        var paths = new HubPaths(dir);
+        Directory.CreateDirectory(paths.SecretsDir);
+        await File.WriteAllTextAsync(paths.InitialPasswordFile, "short");
+        await using var host = await HubTestHost.StartAsync(dir);
         host.Services.GetRequiredService<OwnerAccountService>().IsDefaultPassword.Should().BeTrue();
     }
 

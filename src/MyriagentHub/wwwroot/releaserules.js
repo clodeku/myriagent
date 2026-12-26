@@ -64,6 +64,23 @@ export function withdrawConfirmText(release, latest) {
     + '撤回之後不能復原，同名的版本也永遠不能再收。';
 }
 
+/**
+ * Hub 更新的說明與按鈕（view 是 GET /api/v1/hub-update 的回應；when 把毫秒變成時間文字）：回 { text, button, busy }。
+ * busy＝更新程式正在做事或要求還沒被處理：按鈕停用、每隔幾秒重新讀一次
+ */
+export function hubUpdateText(view, when) {
+  const version = typeof view?.version === 'string' ? view.version : '—';
+  const latest = typeof view?.latest === 'string' ? view.latest : null;
+  const checked = typeof view?.checkedAt === 'number' ? `（${when(view.checkedAt)} 檢查）` : '';
+  if (view?.phase === 'downloading') return { text: `目前是 ${version}，正在下載新版 ${latest ?? ''}`.trimEnd() + '…', button: '更新中', busy: true };
+  if (view?.phase === 'installing') return { text: `目前是 ${version}，正在換成新版 ${latest ?? ''}`.trimEnd() + '。Hub 會重新啟動，這一頁會自己接上。', button: '更新中', busy: true };
+  if (view?.phase === 'checking') return { text: `目前是 ${version}，正在檢查新版…`, button: '檢查中', busy: true };
+  if (view?.pending === true) return { text: `目前是 ${version}。已經通知更新程式，5 分鐘內開始。`, button: '等待開始', busy: true };
+  if (view?.available === true) return { text: `目前是 ${version}，有新版 ${latest}${checked}。`, button: '立即更新', busy: false };
+  if (latest !== null) return { text: `目前是 ${version}，已經是最新版${checked}。`, button: '檢查更新', busy: false };
+  return { text: `目前是 ${version}。`, button: '檢查更新', busy: false };
+}
+
 /** 網址片段（location.hash）是不是版本頁：只認 '#releases'（大小寫要相符，'#releases=x'、'#releasesx' 都不是） */
 export function isReleasesHash(hash) {
   return hash === '#releases';

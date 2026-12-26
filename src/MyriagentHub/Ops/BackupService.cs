@@ -307,13 +307,13 @@ internal sealed class BackupService(HubPaths paths, KvStore kv, AuditLog audit, 
         return deleted;
     }
 
-    /// <summary>在背景模式執行緒上跑（THREAD_MODE_BACKGROUND_BEGIN：低 I/O 與記憶體優先權）</summary>
+    /// <summary>在背景模式執行緒上跑（THREAD_MODE_BACKGROUND_BEGIN：低 I/O 與記憶體優先權；Mac 是 PRIO_DARWIN_BG，同樣降 CPU 與磁碟）</summary>
     private static Task<T> RunInBackgroundModeAsync<T>(Func<T> work)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
-            var background = NativeMethods.SetThreadPriority(NativeMethods.GetCurrentThread(), NativeMethods.ThreadModeBackgroundBegin);
+            var background = NativeMethods.SetBackground(true);
             try
             {
                 tcs.SetResult(work());
@@ -325,7 +325,7 @@ internal sealed class BackupService(HubPaths paths, KvStore kv, AuditLog audit, 
             finally
             {
                 if (background)
-                    NativeMethods.SetThreadPriority(NativeMethods.GetCurrentThread(), NativeMethods.ThreadModeBackgroundEnd);
+                    NativeMethods.SetBackground(false);
             }
         })
         {
@@ -338,15 +338,25 @@ internal sealed class BackupService(HubPaths paths, KvStore kv, AuditLog audit, 
 
     private static class NativeMethods
     {
-        public const int ThreadModeBackgroundBegin = 0x00010000;
-        public const int ThreadModeBackgroundEnd = 0x00020000;
+        private const int ThreadModeBackgroundBegin = 0x00010000;
+        private const int ThreadModeBackgroundEnd = 0x00020000;
+        private const int DarwinThread = 3;
+        private const int DarwinBackground = 0x1000;
+
+        /// <summary>目前的執行緒進入、離開背景模式；設不了就回 false（照一般的優先權跑）</summary>
+        public static bool SetBackground(bool on) => OperatingSystem.IsWindows()
+            ? SetThreadPriority(GetCurrentThread(), on ? ThreadModeBackgroundBegin : ThreadModeBackgroundEnd)
+            : OperatingSystem.IsMacOS() && setpriority(DarwinThread, 0, on ? DarwinBackground : 0) == 0;
 
         [DllImport("kernel32.dll")]
-        public static extern IntPtr GetCurrentThread();
+        private static extern IntPtr GetCurrentThread();
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool SetThreadPriority(IntPtr thread, int priority);
+        private static extern bool SetThreadPriority(IntPtr thread, int priority);
+
+        [DllImport("libSystem.dylib", SetLastError = true)]
+        private static extern int setpriority(int which, uint who, int priority);
     }
 }
 

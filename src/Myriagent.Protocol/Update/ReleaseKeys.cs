@@ -3,9 +3,9 @@ using System.Reflection;
 namespace Myriagent.Update;
 
 /// <summary>
-/// 內建的發佈公鑰（app 自我更新）：桌面只安裝、Hub 只收以這裡的金鑰簽章的版本。公開版沒有內建任何金鑰：
-/// 要用自我更新，先以 <c>myriagent-release keygen --dpapi-file</c> 產生自己的金鑰（docs/release.md），把印出的
-/// <c>new ReleaseKey("&lt;kid&gt;", "&lt;spki&gt;")</c> 加進 <see cref="Production"/>，重新建置桌面與 Hub。
+/// 內建的發佈公鑰（自我更新）：桌面與 Hub 只安裝以這裡的金鑰簽章的版本。目前這一把是這個專案公開發佈（GitHub Releases）用的，私鑰只在發佈的那台電腦。
+/// 要自己發佈（fork、給自己的 Hub 送版本），以 <c>myriagent-release keygen --dpapi-file</c> 產生自己的金鑰（docs/release.md），把印出的
+/// <c>new ReleaseKey("&lt;kid&gt;", "&lt;spki&gt;")</c> 加進 <see cref="Production"/>（不想再收這個專案發佈的版本就把原本那一把拿掉），重新建置桌面與 Hub。
 /// 測試金鑰只經 build 屬性 MyriagentUpdateTestKeySpki 以組件中繼資料注入，而且呼叫端要明確允許（只在 MYRIAGENT_UPDATE_E2E=1 時）
 /// </summary>
 internal static class ReleaseKeys
@@ -17,8 +17,8 @@ internal static class ReleaseKeys
 
     public static IReadOnlyList<ReleaseKey> Production { get; } =
     [
-        // 在這裡加上自己的發佈公鑰（docs/release.md），例如：
-        // new ReleaseKey("0123456789abcdef", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..."),
+        // 這個專案的公開發佈（2026-12-27 起）
+        new ReleaseKey("f7f1985e1d6471f5", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEK-PLlYSm9pCj7k6bQoWTFvaavB0cqrgKFMWskGei8VO1AiVBlRZsohryAjhwR_ylKgS4nMqvmwCAYIHCfroeXw"),
     ];
 
     public static IReadOnlyList<ReleaseKey> Trusted(bool allowTestKey)

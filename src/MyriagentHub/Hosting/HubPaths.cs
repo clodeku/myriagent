@@ -40,6 +40,12 @@ internal sealed class HubPaths
     /// <summary>伺服器身分金鑰（ECDSA P-256，DPAPI LocalMachine；裝置配對時釘選它的公鑰，設計 8.2.4）</summary>
     public string HubIdentityKeyFile => Path.Combine(SecretsDir, "hub-identity.dpapi");
 
+    /// <summary>安裝程式替擁有者帳號產生的初始密碼（<see cref="Auth.InitialPassword"/>）；不是安裝程式裝的沒有這個檔</summary>
+    public string InitialPasswordFile => Path.Combine(SecretsDir, "initial-admin-password");
+
+    /// <summary>給更新程式的要求（擁有者在版本頁按「立即更新」、開關自動更新；<see cref="Ops.HubSelfUpdate"/>）</summary>
+    public string HubUpdateRequestFile => Path.Combine(Root, "updater", "request.json");
+
     public string StatusDir => Path.Combine(Root, "status");
 
     public string RunningFile => Path.Combine(StatusDir, "running.json");

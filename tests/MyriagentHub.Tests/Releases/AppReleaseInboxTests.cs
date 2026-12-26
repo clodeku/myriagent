@@ -345,7 +345,7 @@ public sealed class AppReleaseInboxTests
         receipt.Should().Be(new AppReleaseReceipt("pub-ps", true, fixture.Release, AppReleaseIngestCodes.Ingested, host.Clock.NowMs));
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task 檔案被鎖住時下次輪詢再試()
     {
         using var fixture = ReleasePackageFixture.Create();
@@ -369,7 +369,7 @@ public sealed class AppReleaseInboxTests
         PartialFolders(host).Should().BeEmpty("重試前刪掉 partial，成功時改名成版本資料夾");
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task 處理中刪不掉request()
     {
         using var fixture = ReleasePackageFixture.Create();
@@ -418,7 +418,7 @@ public sealed class AppReleaseInboxTests
         File.Exists(request).Should().BeFalse();
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task 改名成版本資料夾時副本被開著_下次輪詢再試()
     {
         // INGEST-2：防毒在掃剛複製的副本時，第 10 步的 Directory.Move 丟 IOException 0x80070005（不是共用違規），原本落到未預期的錯誤回 internal_error、

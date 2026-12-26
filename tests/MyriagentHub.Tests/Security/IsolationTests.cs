@@ -37,7 +37,7 @@ public sealed class IsolationTests
         IsolationRules.Evaluate(1, []).Ok.Should().BeFalse("一項都沒測不能算通過");
     }
 
-    [Fact]
+    [WindowsFact]
     public void 預設探測清單涵蓋設計要求的位置_inetpub公開內容不列入讀不到()
     {
         var probes = IsolationRules.DefaultProbes(@"C:\", @"C:\Windows", @"C:\Program Files", @"C:\Services\MyriagentHub\releases\0.2.0",
@@ -54,7 +54,7 @@ public sealed class IsolationTests
         probes.Single(p => p.Expectation == IsolationExpectation.MustWrite).Path.Should().Be(@"C:\ProgramData\MyriagentHub\db");
     }
 
-    [Fact]
+    [WindowsFact]
     public void SQL_Server資料夾由登錄檔快照推出_去重()
     {
         var dirs = IsolationRules.SqlServerDirectories(
@@ -69,7 +69,7 @@ public sealed class IsolationTests
             @"D:\SQLLog");
     }
 
-    [Fact]
+    [WindowsFact]
     public void 實際嘗試_可寫_被拒_不存在()
     {
         var dir = TempDir.Create("myriagenthub-isolation");

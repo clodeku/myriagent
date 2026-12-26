@@ -29,6 +29,8 @@
     <InternalsVisibleTo Include="Myriagent.Mac.Tests" />
     <InternalsVisibleTo Include="MyriagentHub" />
     <InternalsVisibleTo Include="MyriagentHub.Tests" />
+    <InternalsVisibleTo Include="MyriagentHubUpdater" />
+    <InternalsVisibleTo Include="MyriagentHubUpdater.Tests" />
     <InternalsVisibleTo Include="FakeDevice" />
     <InternalsVisibleTo Include="FakeServer" />
     <InternalsVisibleTo Include="update-e2e" />

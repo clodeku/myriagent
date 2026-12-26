@@ -1,6 +1,7 @@
 using Myriagent.Sync;
 using MyriagentHub.Hosting;
 using MyriagentHub.Media;
+using MyriagentHub.Ops;
 using MyriagentHub.Realtime;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -18,6 +19,7 @@ internal static class ReleasesRegistration
         ArgumentNullException.ThrowIfNull(options);
         services.AddSingleton<AppReleaseStore>();
         services.AddSingleton<AppReleaseDeviceStates>();
+        services.AddSingleton(sp => new HubSelfUpdate(sp.GetRequiredService<HubPaths>(), sp.GetRequiredService<TimeProvider>(), HubSelfUpdate.StateFileCandidates(AppContext.BaseDirectory)));
         services.AddSingleton<IStartupTask>(sp => new StartupTask(StartupOrder.Releases, "app 發佈版本（啟動對帳）",
             ct => sp.GetRequiredService<AppReleaseStore>().InitializeAsync(ct)));
         // 收件匣（U2 T4）：內建發佈金鑰（介面只給測試換）、收件流程、監看加輪詢的背景服務；

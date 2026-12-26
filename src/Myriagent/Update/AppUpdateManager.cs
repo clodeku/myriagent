@@ -218,7 +218,7 @@ internal sealed class AppUpdateManager : IDisposable
                 Update(s => s with { Phase = AppUpdatePhase.Staged, AvailableRelease = release });
                 return (false, null);
             }
-            if (!runtime.HasAtLeast(manifest.MinRuntime.Name, manifest.MinRuntime.Version))
+            if (!ReleaseRuntimeRules.IsBundled(manifest.MinRuntime) && !runtime.HasAtLeast(manifest.MinRuntime.Name, manifest.MinRuntime.Version))
             {
                 SetProblem(AppUpdatePhase.Blocked,
                     $"新版需要 {manifest.MinRuntime.Name} {manifest.MinRuntime.Version} 以上，請先安裝（https://dotnet.microsoft.com/download/dotnet）", release);

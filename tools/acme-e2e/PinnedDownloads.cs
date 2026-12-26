@@ -10,19 +10,21 @@ internal static class PinnedAssets
 {
     public const string PebbleVersion = "v2.10.1";
 
-    public static readonly PinnedAsset Pebble = new(
-        "pebble-windows-amd64.zip",
-        new Uri("https://github.com/letsencrypt/pebble/releases/download/v2.10.1/pebble-windows-amd64.zip"),
-        3_331_375,
-        "2539f3903302d75f897522b23b1b52b3300f5f992245f13d3bdf3967cf23af6d",
-        "pebble-windows-amd64/windows/amd64/pebble.exe");
+    /// <summary>Windows（x64）與 Mac（Apple 晶片）各一份；雜湊都是 GitHub 公布的 digest</summary>
+    public static readonly PinnedAsset Pebble = OperatingSystem.IsWindows()
+        ? Asset("pebble", "windows-amd64", 3_331_375, "2539f3903302d75f897522b23b1b52b3300f5f992245f13d3bdf3967cf23af6d")
+        : Asset("pebble", "darwin-arm64", 3_100_314, "0e4a894a8672a8cfa6dcbff05619cb2b19072ea0bbecd05df101f087d08235b0");
 
-    public static readonly PinnedAsset ChallTestSrv = new(
-        "pebble-challtestsrv-windows-amd64.zip",
-        new Uri("https://github.com/letsencrypt/pebble/releases/download/v2.10.1/pebble-challtestsrv-windows-amd64.zip"),
-        2_924_445,
-        "f4621c6ce1ac025c4f49a7316ec3d16779df8c5b09276a2544f5a5198a95e32a",
-        "pebble-challtestsrv-windows-amd64/windows/amd64/pebble-challtestsrv.exe");
+    public static readonly PinnedAsset ChallTestSrv = OperatingSystem.IsWindows()
+        ? Asset("pebble-challtestsrv", "windows-amd64", 2_924_445, "f4621c6ce1ac025c4f49a7316ec3d16779df8c5b09276a2544f5a5198a95e32a")
+        : Asset("pebble-challtestsrv", "darwin-arm64", 2_741_607, "a477b9052f3ad1f88556079bb6c2a30b1265740be04427371ecc6683b5a694c6");
+
+    private static PinnedAsset Asset(string program, string platform, long size, string sha256)
+    {
+        var name = $"{program}-{platform}";
+        return new PinnedAsset(name + ".zip", new Uri($"https://github.com/letsencrypt/pebble/releases/download/{PebbleVersion}/{name}.zip"), size, sha256,
+            $"{name}/{platform.Replace('-', '/')}/{program}{(OperatingSystem.IsWindows() ? ".exe" : string.Empty)}");
+    }
 }
 
 /// <summary>驗證過的下載結果</summary>
@@ -106,6 +108,8 @@ internal static class Downloader
         var exe = Path.GetFullPath(Path.Combine(targetDir, cached.Asset.ExeEntry.Replace('/', Path.DirectorySeparatorChar)));
         if (!exe.StartsWith(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase) || !File.Exists(exe))
             throw new FileNotFoundException("壓縮檔裡找不到預期的執行檔：" + cached.Asset.ExeEntry);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var (exeSize, exeSha) = await HashFileAsync(exe, cancellationToken);
         return new ExtractedExe(exe, exeSha, exeSize);
     }

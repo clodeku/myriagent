@@ -193,7 +193,7 @@ public sealed class DeployInterfaceTests
         host.Services.GetRequiredService<DrainState>().IsDraining.Should().BeFalse();
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task preflight_服務停止後_只有db與config讀取權_只寫暫存資料夾也能跑()
     {
         var dir = TempDir.Create();
@@ -233,7 +233,7 @@ public sealed class DeployInterfaceTests
         }
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task preflight_服務執行中_另一個程序以只讀身分執行admin_preflight_讀得到WAL裡的交易()
     {
         var dir = TempDir.Create();
@@ -273,7 +273,7 @@ public sealed class DeployInterfaceTests
     /// immutable 讀取不上鎖：沒有 -wal 時（服務已停止，或剛好在啟動、結束，保活連線還沒開或已關）服務仍可能在讀取途中
     /// 開連線、寫入、關閉（最後一條關閉時做檢查點改到主檔）。讀前讀後比對主檔的 SHA-256，不一致就重來，拿到寫入之後的一致資料。
     /// </summary>
-    [Fact]
+    [WindowsFact]
     public void preflight的immutable快照_讀取途中主檔被改就重來()
     {
         var dir = TempDir.Create();
@@ -321,7 +321,7 @@ public sealed class DeployInterfaceTests
     /// 讀取途中主檔被改時 SQLite 可能讀到前後不一致的頁面而丟出例外（database disk image is malformed），根本走不到讀完之後的比對。
     /// immutable 讀取失敗也要先比對主檔：變了就照樣重來，不能以「資料庫損毀」擋下部署。
     /// </summary>
-    [Fact]
+    [WindowsFact]
     public void preflight的immutable快照_讀取途中主檔被改而讀取失敗_照樣重來()
     {
         var dir = TempDir.Create();
@@ -369,7 +369,7 @@ public sealed class DeployInterfaceTests
     }
 
     /// <summary>主檔沒變、也沒有 WAL 而 immutable 讀取失敗：資料庫真的損毀，照實丟出 SQLite 的例外（不重來、不包成「一直被改」）</summary>
-    [Fact]
+    [WindowsFact]
     public void preflight的immutable快照_主檔沒變而讀取失敗_是真的損毀_照實回報不重來()
     {
         var dir = TempDir.Create();
@@ -418,7 +418,7 @@ public sealed class DeployInterfaceTests
     /// 只比雜湊不夠：服務在讀取途中啟動、開了保活連線並把交易寫進 WAL 時主檔不變，immutable 快照會漏掉那些已提交的交易。
     /// 讀完要確認仍然沒有 WAL，有就重來；這時 -wal、-shm 都在，唯讀連線開得了，讀得到 WAL 裡的交易。
     /// </summary>
-    [Fact]
+    [WindowsFact]
     public void preflight的immutable快照_讀取途中服務把交易寫進WAL_主檔沒變也重來_改走readonly()
     {
         var dir = TempDir.Create();
@@ -506,7 +506,7 @@ public sealed class DeployInterfaceTests
         }
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task 記憶體保險絲以ServiceBase_ExitCode非0結束_停不下來才直接結束程序()
     {
         MemoryFuse.ExitCode.Should().NotBe(0);

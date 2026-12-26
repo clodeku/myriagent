@@ -9,7 +9,7 @@ namespace MyriagentHub.Ops;
 
 /// <summary>
 /// 唯讀隔離自檢（9.3、SEC-14）：以服務身分實際嘗試寫入、列舉、開檔，結果寫 status\selftest.json 與 /readyz。
-/// 服務每次啟動與每天一次；只做「嘗試」，絕不修改任何 ACL、不連 SQL Server、不碰 IIS 設定。
+/// 服務每次啟動與每天一次（Mac 的清單在 <see cref="IsolationRules.MacProbes"/>）；只做「嘗試」，絕不修改任何 ACL、不連 SQL Server、不碰 IIS 設定。
 /// 寫入嘗試用 DeleteOnClose 的暫存檔，成功的話關檔即刪。
 /// </summary>
 internal sealed class IsolationSelfTest(
@@ -19,31 +19,22 @@ internal sealed class IsolationSelfTest(
     IOptions<HubOptions> options,
     ILogger<IsolationSelfTest> log)
 {
+    /// <summary>EROFS</summary>
+    private const int ReadOnlyFileSystem = 30;
+
     private volatile IsolationReport? last;
 
     public IsolationReport? LastReport => last;
 
-    public bool Enabled => HostingRules.SelfTestEnabled(options.Value.SelfTest.Enabled, HostInfo.IsWindowsService);
+    public bool Enabled => HostingRules.SelfTestEnabled(options.Value.SelfTest.Enabled, HostInfo.IsService);
 
     public async Task<IsolationReport> RunAsync(CancellationToken cancellationToken = default)
     {
         var settings = options.Value.SelfTest;
-        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        var systemDrive = Path.GetPathRoot(windows) ?? @"C:\";
-        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        var sqlDirs = settings.IncludeSqlServerFolders ? IsolationRules.SqlServerDirectories(ReadSqlServerInstances()) : [];
-        var probes = IsolationRules.DefaultProbes(
-            systemDrive,
-            windows,
-            programFiles,
-            AppContext.BaseDirectory.TrimEnd('\\', '/'),
-            // blob 與它的暫存檔可能在另一個磁碟（Hub:Media:StorageDir）：權限沒設好時上傳一律失敗，自檢要看得到
-            [paths.DbDir, paths.BackupsDir, paths.StatusDir, paths.TmpDir, paths.DiagDir, paths.BlobsDir, paths.BlobTmpDir],
-            sqlDirs,
-            settings.MustNotWrite?.Select(Environment.ExpandEnvironmentVariables).ToList(),
-            settings.MustNotList?.Select(Environment.ExpandEnvironmentVariables).ToList(),
-            settings.MustNotReadFiles?.Select(Environment.ExpandEnvironmentVariables).ToList());
-
+        var probes = OperatingSystem.IsWindows()
+            ? WindowsProbes(settings)
+            : IsolationRules.MacProbes(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), OwnWritableDirectories(),
+                settings.MustNotWrite, settings.MustNotList, settings.MustNotReadFiles);
         var results = probes.Select(p =>
         {
             var (outcome, detail) = Probe(p);
@@ -59,6 +50,27 @@ internal sealed class IsolationSelfTest(
         await audit.WriteAsync(new AuditEntry(AuditActors.System, null, null, AuditActions.SelfTest, null, report.Ok ? AuditOutcomes.Ok : AuditOutcomes.Error,
             new { failures = report.Failures, failed = report.Checks.Where(c => !c.Pass).Select(c => c.Name).Take(20) }), cancellationToken);
         return report;
+    }
+
+    /// <summary>服務要寫得進去的資料夾：blob 與它的暫存檔可能在另一個磁碟（Hub:Media:StorageDir），權限沒設好時上傳一律失敗，自檢要看得到</summary>
+    private string[] OwnWritableDirectories() => [paths.DbDir, paths.BackupsDir, paths.StatusDir, paths.TmpDir, paths.DiagDir, paths.BlobsDir, paths.BlobTmpDir];
+
+    private IReadOnlyList<IsolationProbe> WindowsProbes(SelfTestSettings settings)
+    {
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var systemDrive = Path.GetPathRoot(windows) ?? @"C:\";
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var sqlDirs = settings.IncludeSqlServerFolders ? IsolationRules.SqlServerDirectories(ReadSqlServerInstances()) : [];
+        return IsolationRules.DefaultProbes(
+            systemDrive,
+            windows,
+            programFiles,
+            AppContext.BaseDirectory.TrimEnd('\\', '/'),
+            OwnWritableDirectories(),
+            sqlDirs,
+            settings.MustNotWrite?.Select(Environment.ExpandEnvironmentVariables).ToList(),
+            settings.MustNotList?.Select(Environment.ExpandEnvironmentVariables).ToList(),
+            settings.MustNotReadFiles?.Select(Environment.ExpandEnvironmentVariables).ToList());
     }
 
     /// <summary>實際嘗試一個項目（不丟例外）</summary>
@@ -103,6 +115,11 @@ internal sealed class IsolationSelfTest(
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return (ProbeOutcome.Absent, null);
+        }
+        catch (IOException ex) when (!OperatingSystem.IsWindows() && (ex.HResult & 0xFFFF) == ReadOnlyFileSystem)
+        {
+            // macOS 的系統磁碟區是唯讀的：寫不進去就是要的結果
+            return (ProbeOutcome.Denied, "read-only file system");
         }
         catch (IOException ex)
         {

@@ -115,6 +115,7 @@ internal sealed partial class SelfTest
         }
         await SectionAsync("打包的守門", () => PackageGuardsAsync(ct));
         await SectionAsync("Mac 的套件", () => MacPackageAsync(a, pkcs8A, ct));
+        await SectionAsync("Mac 的套件", () => PublicPackagesAsync(a, pkcs8A, ct));
         await SectionAsync("組件檢查", () => CheckAssemblyAsync(ct));
         await SectionAsync("產生金鑰", () => KeyGenAsync(ct));
         await SectionAsync("產生金鑰交給 gh", () => KeyGenSecretAsync(ct));
@@ -431,7 +432,7 @@ internal sealed partial class SelfTest
             (ReleasePackageRules.MacEntryExecutable, "exe"),
             ("Contents/Info.plist", "plist"),
             ("Contents/Resources/app/Myriagent.dll", "dll"),
-            (ReleaseRuntimeRules.RuntimeConfigPath(mac), config),
+            (ReleaseProduct.Desktop.RuntimeConfigPath(mac), config),
             ("Contents/_CodeSignature/CodeResources", "sealed"),
         ];
         var names = ReleasePackageRules.FileNames(Release, mac);
@@ -443,7 +444,7 @@ internal sealed partial class SelfTest
         ReleaseManifest? manifest = null;
         var parsed = File.Exists(manifestPath) && ReleaseManifestRules.TryParse(await File.ReadAllBytesAsync(manifestPath, ct), out manifest, out _);
         Check(package.Exit == ToolExit.Ok && parsed && manifest!.Platform == mac && manifest.Entry == ReleasePackageRules.MacEntryExecutable && manifest.Zip == names.Zip
-            && manifest.MinRuntime == new ReleaseRuntime(ReleaseRuntimeRules.MacFramework, new ReleaseVersion(10, 0, 5)),
+            && manifest.MinRuntime == new ReleaseRuntime(ReleaseRuntimeRules.BundledFramework, new ReleaseVersion(10, 0, 5)),
             "package --platform osx-arm64：檔名與 manifest 帶平台、entry 是包裡的執行檔、minRuntime 是自帶的 .NET", package.All);
         if (!parsed)
             return;
@@ -471,6 +472,47 @@ internal sealed partial class SelfTest
         var unknown = await RunToolAsync([], null, ct, "package", "--publish-dir", publish, "--release", Release, "--commit", Commit,
             "--out", Path.Combine(_work, "out-unknown-platform"), "--platform", "linux-x64");
         Check(unknown.Exit == ToolExit.Usage, "package：不認得的 --platform 是用法錯", unknown.All);
+    }
+
+    // ---------------------------------------------------------------- 給所有人下載的套件：Hub，與自帶 .NET 的 Windows 桌面
+
+    /// <summary>--product hub 有自己的名稱、檔名與簽章用途；--self-contained 的桌面 minRuntime 寫自帶的那一版</summary>
+    private async Task PublicPackagesAsync(ReleaseKey a, string pkcs8A, CancellationToken ct)
+    {
+        const string config = "{\"runtimeOptions\":{\"tfm\":\"net10.0\",\"includedFrameworks\":[{\"name\":\"Microsoft.NETCore.App\",\"version\":\"10.0.16\"},{\"name\":\"Microsoft.AspNetCore.App\",\"version\":\"10.0.16\"}]}}";
+        var hub = ReleaseProduct.Hub;
+        foreach (var platform in new[] { null, ReleasePlatforms.Mac })
+        {
+            var label = platform ?? "win-x64";
+            var names = ReleasePackageRules.FileNames(Release, platform, hub);
+            var publish = WritePublishDir("hub-" + label, [(hub.EntryOf(platform), "exe"), ("MyriagentHub.dll", "dll"), (hub.RuntimeConfigFile, config), ("wwwroot/auth.html", "page")]);
+            var outDir = Path.Combine(_work, "out-hub-" + label);
+            string[] extra = platform == null ? ["--product", "hub"] : ["--product", "hub", "--platform", platform];
+            var package = await RunToolAsync([a], null, ct, ["package", "--publish-dir", publish, "--release", Release, "--commit", Commit, "--out", outDir, "--created-at", CreatedAt, .. extra]);
+            var manifestPath = Path.Combine(outDir, names.Manifest);
+            ReleaseManifest? manifest = null;
+            var parsed = File.Exists(manifestPath) && ReleaseManifestRules.TryParse(await File.ReadAllBytesAsync(manifestPath, ct), out manifest, out _, hub);
+            Check(package.Exit == ToolExit.Ok && parsed && manifest!.Entry == hub.EntryOf(platform) && manifest.Zip == names.Zip && names.Zip.StartsWith("myriagenthub-", StringComparison.Ordinal)
+                && ReleaseRuntimeRules.IsBundled(manifest.MinRuntime), $"package --product hub（{label}）：名稱、entry、自帶 .NET", package.All);
+            if (!parsed)
+                return;
+            var sign = await RunToolAsync([a], pkcs8A, ct, "sign", "--manifest", manifestPath, "--out", Path.Combine(outDir, names.Signature), "--product", "hub");
+            var verify = await RunToolAsync([a], null, ct, ["verify", "--dir", outDir, "--release", Release, .. extra]);
+            Check(sign.Exit == ToolExit.Ok && verify.Exit == ToolExit.Ok, $"sign、verify --product hub（{label}）：通過", sign.All + verify.All);
+            var manifestBytes = await File.ReadAllBytesAsync(manifestPath, ct);
+            var signature = await File.ReadAllTextAsync(Path.Combine(outDir, names.Signature), ct);
+            var asDesktop = ReleasePackageRules.VerifyOffer(manifestBytes, signature, [a], [], platform);
+            Check(asDesktop.Step == ReleasePackageSteps.Signature, $"Hub 的套件（{label}）拿給桌面 → 簽章那一步就擋下", asDesktop.Step + " " + asDesktop.Error);
+        }
+
+        var desktop = WritePublishDir("desktop-self-contained", PublishFiles.Select(f => f.Path == ReleaseRuntimeRules.RuntimeConfigFileName ? (f.Path, config) : f));
+        var refused = await RunToolAsync([a], null, ct, "package", "--publish-dir", desktop, "--release", Release, "--commit", Commit, "--out", Path.Combine(_work, "out-sc-refused"), "--created-at", CreatedAt);
+        Check(refused.Exit == ToolExit.Failed && refused.Error.Contains("--self-contained", StringComparison.Ordinal), "package：自帶 .NET 的桌面沒有明說 → 拒絕（自己的伺服器發佈的不帶）", refused.All);
+        var outSelf = Path.Combine(_work, "out-sc");
+        var bundled = await RunToolAsync([a], null, ct, "package", "--publish-dir", desktop, "--release", Release, "--commit", Commit, "--out", outSelf, "--created-at", CreatedAt, "--self-contained");
+        var selfManifest = Path.Combine(outSelf, ReleasePackageRules.FileNames(Release).Manifest);
+        Check(bundled.Exit == ToolExit.Ok && ReleaseManifestRules.TryParse(await File.ReadAllBytesAsync(selfManifest, ct), out var self, out _)
+            && ReleaseRuntimeRules.IsBundled(self.MinRuntime), "package --self-contained：minRuntime 是自帶的那一版", bundled.All);
     }
 
     // ---------------------------------------------------------------- 組件檢查

@@ -20,19 +20,19 @@ internal static class Signer
 
     /// <summary>私鑰取自環境變數 <see cref="KeyVariable"/></summary>
     public static Task<(SignOutput? Output, string? Error)> SignAsync(string manifestPath, string sigPath, string? privateKeyBase64,
-        IReadOnlyList<ReleaseKey> production, CancellationToken ct)
+        IReadOnlyList<ReleaseKey> production, CancellationToken ct, ReleaseProduct? product = null)
         => SignCoreAsync(manifestPath, sigPath, KeyVariable,
             key => string.IsNullOrWhiteSpace(privateKeyBase64) ? $"沒有設定環境變數 {KeyVariable}" : ImportPrivateKey(key, privateKeyBase64),
-            production, ct);
+            production, ct, product);
 
     /// <summary>私鑰取自開發機的金鑰檔（keygen --dpapi-file 寫的；不讀環境變數）</summary>
     public static Task<(SignOutput? Output, string? Error)> SignWithKeyFileAsync(string manifestPath, string sigPath, string keyFile,
-        IReadOnlyList<ReleaseKey> production, CancellationToken ct)
-        => SignCoreAsync(manifestPath, sigPath, "金鑰檔", key => ImportKeyFile(key, keyFile), production, ct);
+        IReadOnlyList<ReleaseKey> production, CancellationToken ct, ReleaseProduct? product = null)
+        => SignCoreAsync(manifestPath, sigPath, "金鑰檔", key => ImportKeyFile(key, keyFile), production, ct, product);
 
     /// <summary>manifest 與檔名都對了才讀私鑰（<paramref name="import"/> 匯入成功回 null）；<paramref name="source"/> 是錯誤訊息裡私鑰來源的名稱</summary>
     private static async Task<(SignOutput? Output, string? Error)> SignCoreAsync(string manifestPath, string sigPath, string source,
-        Func<ECDsa, string?> import, IReadOnlyList<ReleaseKey> production, CancellationToken ct)
+        Func<ECDsa, string?> import, IReadOnlyList<ReleaseKey> production, CancellationToken ct, ReleaseProduct? product)
     {
         var manifestFull = Path.GetFullPath(manifestPath);
         if (!File.Exists(manifestFull))
@@ -40,9 +40,9 @@ internal static class Signer
         if (new FileInfo(manifestFull).Length > ReleaseManifestRules.MaxManifestBytes)
             return (null, $"manifest 超過 {ReleaseManifestRules.MaxManifestBytes} 位元組");
         var manifestBytes = await File.ReadAllBytesAsync(manifestFull, ct);
-        if (!ReleaseManifestRules.TryParse(manifestBytes, out var manifest, out var parseError))
+        if (!ReleaseManifestRules.TryParse(manifestBytes, out var manifest, out var parseError, product))
             return (null, $"manifest 不合格：{parseError}");
-        var names = ReleasePackageRules.FileNames(manifest.Identity.Release, manifest.Platform);
+        var names = ReleasePackageRules.FileNames(manifest.Identity.Release, manifest.Platform, product);
         if (Path.GetFileName(manifestFull) != names.Manifest)
             return (null, $"manifest 的檔名應該是 {names.Manifest}");
         var sigFull = Path.GetFullPath(sigPath);
@@ -62,13 +62,13 @@ internal static class Signer
                 : $"簽章金鑰 {kid} 不在 ReleaseKeys.Production：新金鑰要先把公鑰提交進 ReleaseKeys.Production、部署伺服器，才能用它簽章");
         }
 
-        var signature = ReleaseManifestRules.Sign(manifestBytes, key);
+        var signature = ReleaseManifestRules.Sign(manifestBytes, key, product);
         var json = ReleaseManifestRules.SerializeSignature(signature);
         var bytes = new UTF8Encoding(false).GetBytes(json);
         if (bytes.Length > ReleaseManifestRules.MaxSignatureBytes)
             return (null, $"簽章檔超過 {ReleaseManifestRules.MaxSignatureBytes} 位元組");
         // 自我驗證：同一份正式清單、撤銷清單一律是空的（D1）；VerifyManifest 依序跑 signature（TryParseSignature＋VerifySignature）、manifest、policy、protocol
-        var verification = ReleasePackageRules.VerifyManifest(manifestBytes, json, production, Array.Empty<string>(), manifest.Platform);
+        var verification = ReleasePackageRules.VerifyManifest(manifestBytes, json, production, Array.Empty<string>(), manifest.Platform, product);
         if (!verification.Ok)
             return (null, $"自我驗證失敗（{verification.Step}）：{verification.Error}");
         await File.WriteAllBytesAsync(sigFull, bytes, ct);

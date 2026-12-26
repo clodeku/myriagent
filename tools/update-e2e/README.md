@@ -19,6 +19,7 @@
 dotnet build tools/update-e2e -c Release -nodeReuse:false -p:UseSharedCompilation=false
 tools/update-e2e/bin/Release/net10.0/update-e2e.exe            # 實測約 1 分鐘（obj 已建置過時每次 publish 約 5 秒；第一次建置會更久）
 tools/update-e2e/bin/Release/net10.0/update-e2e.exe --keep     # 通過也保留工作資料夾（看 app 日誌、updater-state.json）
+tools/update-e2e/bin/Release/net10.0/update-e2e.exe --self-contained   # 自帶 .NET 的安裝檔那一種（不跑「.NET 被移除」：那一種的 .NET 在自己的資料夾裡）
 ```
 
 - 執行期間桌面上會出現 Clode Myriagent 的視窗（真的 WebView2 與健康閘門），換版時會關掉再開（v1 會被最小化，v2 先藏著、再被叫出來）；不要操作它。三次 publish 與 `src/` 的一般建置共用 `obj\`：執行期間不要在同一個 worktree 建置。

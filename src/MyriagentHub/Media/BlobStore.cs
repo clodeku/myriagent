@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Security.Cryptography;
+using Myriagent.Agents;
 using Myriagent.Media;
 using MyriagentHub.Data;
 using MyriagentHub.Hosting;
@@ -87,7 +88,7 @@ internal sealed class DriveSpaceProbe : IDiskSpaceProbe
     {
         try
         {
-            return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).AvailableFreeSpace;
+            return new DriveInfo(LocalPathRules.VolumeQuery(Path.GetFullPath(path))).AvailableFreeSpace;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
         {

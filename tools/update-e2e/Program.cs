@@ -48,6 +48,7 @@ internal sealed class UpdateE2eOptions
           --work <資料夾>     這次執行的工作資料夾，必須不存在或是空的（預設 %TEMP%\myriagent-tools\update-e2e\<時間>；結果檔 result.json 在裡面）
           --timeout <秒>      等換版、等回滾的上限（預設 300）
           --keep              通過後也保留工作資料夾（預設通過就刪；有失敗一律保留）
+          --self-contained    三個版本都自帶 .NET，v1 照安裝程式的方式安裝（給所有人下載的安裝檔）
         結束碼：0 全部通過、1 有檢查失敗、2 參數錯誤或環境不符。
         """;
 
@@ -61,11 +62,14 @@ internal sealed class UpdateE2eOptions
 
     public bool Keep { get; private init; }
 
+    /// <summary>--self-contained：三個版本都自帶 .NET，v1 以安裝程式的 --install-package 安裝（給所有人下載的安裝檔）</summary>
+    public bool SelfContained { get; private init; }
+
     public static UpdateE2eOptions Parse(IReadOnlyList<string> args)
     {
         string? repo = null, work = null;
         int timeout = 300;
-        bool keep = false, help = false;
+        bool keep = false, help = false, selfContained = false;
         for (int i = 0; i < args.Count; i++)
         {
             string Next() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} 少了值");
@@ -83,6 +87,9 @@ internal sealed class UpdateE2eOptions
                 case "--keep":
                     keep = true;
                     break;
+                case "--self-contained":
+                    selfContained = true;
+                    break;
                 case "-h":
                 case "--help":
                     help = true;
@@ -99,6 +106,7 @@ internal sealed class UpdateE2eOptions
             WorkDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(work)),
             Timeout = TimeSpan.FromSeconds(timeout),
             Keep = keep,
+            SelfContained = selfContained,
             Help = help,
         };
     }

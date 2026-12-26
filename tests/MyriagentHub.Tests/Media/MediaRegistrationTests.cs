@@ -114,7 +114,7 @@ public class MediaRegistrationTests
         typeof(MediaOptions).GetProperties().Select(p => p.Name).Should().NotContain(["QuotaBytes", "AlertPercent", "RefusePercent", "MaxPendingUploadBytes"]);
     }
 
-    [Theory]
+    [WindowsTheory]
     [InlineData(@"E:\MyriagentHub", true)]
     [InlineData("E:/MyriagentHub", true)]
     [InlineData(@"E:\", true)]

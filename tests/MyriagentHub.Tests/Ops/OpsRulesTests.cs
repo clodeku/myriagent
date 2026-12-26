@@ -234,10 +234,12 @@ public sealed class OpsRulesTests
         HostingRules.NormalizeOrigin("https://a.b/c").Should().BeNull();
         HostingRules.NormalizeOrigin("ftp://a.b").Should().BeNull();
         HostingRules.NormalizeOrigin("null").Should().BeNull();
-        HostingRules.ResolveDataDir("D:\\x", "E:\\y", true, "C:\\app", "C:\\ProgramData").Should().Be("D:\\x");
-        HostingRules.ResolveDataDir(null, "E:\\y", true, "C:\\app", "C:\\ProgramData").Should().Be("E:\\y");
-        HostingRules.ResolveDataDir(null, null, true, "C:\\app", "C:\\ProgramData").Should().Be("C:\\ProgramData\\MyriagentHub");
-        HostingRules.ResolveDataDir(null, null, false, "C:\\app", "C:\\ProgramData").Should().Be("C:\\app\\data");
+        // 這台的寫法（Path.GetFullPath 只認這台的）
+        string root = OperatingSystem.IsWindows() ? @"C:\" : "/", app = Path.Combine(root, "app"), common = Path.Combine(root, "common");
+        HostingRules.ResolveDataDir(Path.Combine(root, "x"), Path.Combine(root, "y"), true, app, common).Should().Be(Path.Combine(root, "x"));
+        HostingRules.ResolveDataDir(null, Path.Combine(root, "y"), true, app, common).Should().Be(Path.Combine(root, "y"));
+        HostingRules.ResolveDataDir(null, null, true, app, common).Should().Be(Path.Combine(common, "MyriagentHub"));
+        HostingRules.ResolveDataDir(null, null, false, app, common).Should().Be(Path.Combine(app, "data"));
         HostingRules.ParseBindAddress("any").Kind.Should().Be(BindKind.Any);
         HostingRules.ParseBindAddress("LOCALHOST").Kind.Should().Be(BindKind.Localhost);
         HostingRules.ParseBindAddress("127.0.0.1").Address!.ToString().Should().Be("127.0.0.1");
@@ -246,9 +248,13 @@ public sealed class OpsRulesTests
         HostingRules.UseCertificateStore(null, isProduction: true).Should().BeTrue();
         HostingRules.UseCertificateStore(null, isProduction: false).Should().BeFalse();
         HostingRules.UseCertificateStore("file", isProduction: true).Should().BeFalse();
-        HostingRules.SelfTestEnabled(null, isWindowsService: true).Should().BeTrue();
-        HostingRules.SelfTestEnabled(null, isWindowsService: false).Should().BeFalse();
-        HostingRules.SelfTestEnabled(true, isWindowsService: false).Should().BeTrue();
+        // Mac 沒有憑證存放區：預設就是 file，明寫 store 要在啟動時就說清楚
+        HostingRules.UseCertificateStore(null, isProduction: true, windows: false).Should().BeFalse();
+        HostingRules.UseCertificateStore("file", isProduction: true, windows: false).Should().BeFalse();
+        FluentActions.Invoking(() => HostingRules.UseCertificateStore("store", isProduction: true, windows: false)).Should().Throw<InvalidOperationException>();
+        HostingRules.SelfTestEnabled(null, isService: true).Should().BeTrue();
+        HostingRules.SelfTestEnabled(null, isService: false).Should().BeFalse();
+        HostingRules.SelfTestEnabled(true, isService: false).Should().BeTrue();
     }
 
     [Fact]

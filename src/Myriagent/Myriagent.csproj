@@ -52,7 +52,7 @@
     -->
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.13" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Protocols.NewtonsoftJson" Version="10.0.13" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
@@ -68,7 +68,7 @@
     <!-- Myriagent.Host.exe（代理主機）：.NET Framework 4.8 的單一 exe，只要它先建好、把 exe 帶進輸出，
          不參考它的組件（目標框架不同：不傳這個專案的 RuntimeIdentifier 等屬性過去） -->
     <ProjectReference Include="..\Myriagent.Host\Myriagent.Host.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true"
-                      SetTargetFramework="TargetFramework=net48" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishSingleFile;AppEdition" Private="false" />
+                      SetTargetFramework="TargetFramework=net48" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishSingleFile;AppEdition;ReleaseRepository" Private="false" />
   </ItemGroup>
 
   <ItemGroup>
@@ -98,6 +98,8 @@
     <AssemblyMetadata Include="MyriagentUpdateTestKeySpki" Value="$(MyriagentUpdateTestKeySpki)" Condition="'$(MyriagentUpdateTestKeySpki)' != ''" />
     <!-- 單機版的安裝檔（tools/setup）以 -p:AppEdition=standalone 建置：不配對、不同步、不自動更新（Core/AppEdition.cs）；一般建置沒有這筆 -->
     <AssemblyMetadata Include="AppEdition" Value="$(AppEdition)" Condition="'$(AppEdition)' != ''" />
+    <!-- 給所有人下載的安裝檔以 -p:ReleaseRepository=擁有者/專案 建置：從那個專案的 GitHub Releases 自動更新（Update/PublicReleaseSource.cs）；一般建置沒有這筆 -->
+    <AssemblyMetadata Include="ReleaseRepository" Value="$(ReleaseRepository)" Condition="'$(ReleaseRepository)' != ''" />
   </ItemGroup>
 
   <!-- 移除 WebView2 的 WPF 參考（避免 MSB3277）寫在根目錄的 Directory.Build.targets，測試專案也適用 -->

@@ -11,14 +11,16 @@
 
     -Edition standalone (default): the single-computer edition. It never pairs with a hub, never syncs and has no
     update source; the settings pages for multi-device sync and collaborators are not shown (src/Myriagent/Core/AppEdition.cs).
-    -Edition full: the normal app.
+    -Edition full: the normal app. With -Repository (owner/name) an installed copy updates itself from the GitHub Releases
+    of that repository (tools/release/Publish-GitHubRelease.ps1); without it only a paired hub provides updates.
 
     The version is Major.Minor of src/Myriagent/Myriagent.csproj plus the number of commits of HEAD, the same
     rule as desktop releases. Outside a git checkout (for example a git archive) pass -Commit, -CommitCount and
     optionally -CommitTime.
 
     Steps: dotnet publish (Release, win-x64, self-contained) -> zip -> dotnet build tools/setup with the zip embedded.
-    Output in -OutDir (default out\setup): the installer, and setup.json (file name, version, size, SHA-256).
+    Output in -OutDir (default out\setup): the installer (-OutName, default Myriagent-Setup-<version>.exe), and
+    setup.json (file name, version, size, SHA-256). -PublishDir keeps the published files (to package the same build).
     Exit code: 0 success; otherwise non-zero.
 #>
 [CmdletBinding()]
@@ -26,6 +28,9 @@ param(
     [ValidateSet('standalone', 'full')]
     [string]$Edition = 'standalone',
     [string]$OutDir = '',
+    [string]$OutName = '',
+    [string]$PublishDir = '',
+    [string]$Repository = '',
     [string]$Commit = '',
     [int]$CommitCount = 0,
     [string]$CommitTime = ''
@@ -51,6 +56,8 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $csproj = Join-Path $repo 'src\Myriagent\Myriagent.csproj'
 $appExe = 'Myriagent.exe'
 
+if ($Repository -and $Repository -cnotmatch '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$') { throw ('unexpected repository: {0}' -f $Repository) }
+if ($Repository -and $Edition -eq 'standalone') { throw 'the standalone edition has no update source' }
 if (-not $Commit) { $Commit = Get-NativeOutput 'git' @('-C', $repo, 'rev-parse', 'HEAD') }
 if ($Commit -notmatch '^[0-9a-f]{40}$') { throw ('unexpected commit: {0}' -f $Commit) }
 if ($CommitCount -le 0) { $CommitCount = [int](Get-NativeOutput 'git' @('-C', $repo, 'rev-list', '--count', 'HEAD')) }
@@ -68,11 +75,12 @@ $release = '{0}-{1}' -f $version, $Commit.Substring(0, 7)
 
 if (-not $OutDir) { $OutDir = Join-Path $repo 'out\setup' }
 $work = Join-Path $repo 'out\setup-work'
-foreach ($dir in @($OutDir, $work)) {
+foreach ($dir in @($OutDir, $work, $PublishDir) | Where-Object { $_ }) {
     if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     [void][System.IO.Directory]::CreateDirectory($dir)
 }
-$publish = Join-Path $work 'publish'
+$publish = $PublishDir
+if (-not $publish) { $publish = Join-Path $work 'publish' }
 $zip = Join-Path $work 'payload.zip'
 $setupBin = Join-Path $work 'setup-bin'
 
@@ -82,6 +90,7 @@ $publishArgs = @('publish', $csproj, '-c', 'Release', '-r', 'win-x64', '--self-c
     ('-p:Version={0}' -f $version), ('-p:SourceRevisionId={0}' -f $Commit), ('-p:MyriagentCommitTime={0}' -f $CommitTime),
     ('-p:PathMap={0}\=/_/' -f $repo.TrimEnd('\')), '-nodeReuse:false', '-p:UseSharedCompilation=false')
 if ($Edition -eq 'standalone') { $publishArgs += '-p:AppEdition=standalone' }
+if ($Repository) { $publishArgs += ('-p:ReleaseRepository={0}' -f $Repository) }
 Invoke-Checked 'dotnet' $publishArgs
 if (-not (Test-Path -LiteralPath (Join-Path $publish $appExe))) { throw ('publish did not produce {0}' -f $appExe) }
 
@@ -108,7 +117,8 @@ Invoke-Checked 'dotnet' @('build', (Join-Path $PSScriptRoot 'Setup.csproj'), '-c
 $built = Join-Path $setupBin 'MyriagentSetup.exe'
 if (-not (Test-Path -LiteralPath $built)) { throw 'the installer was not built' }
 
-$name = 'Myriagent-Setup-{0}.exe' -f $version
+$name = $OutName
+if (-not $name) { $name = 'Myriagent-Setup-{0}.exe' -f $version }
 $target = Join-Path $OutDir $name
 [System.IO.File]::Copy($built, $target, $true)
 $sha = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()

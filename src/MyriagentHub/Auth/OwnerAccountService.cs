@@ -7,6 +7,7 @@ namespace MyriagentHub.Auth;
 
 /// <summary>
 /// 單一擁有者帳號（設計 14.4）：首次啟動建立 <see cref="OwnerAccount.UserName"/>／<see cref="OwnerAccount.DefaultPassword"/>，登入後可在網頁改密碼。
+/// 安裝程式裝的有隨機的初始密碼（<see cref="InitialPassword"/>），帳號以它建立。
 /// 忘記密碼時在主機上執行 <c>MyriagentHub.exe admin reset-owner</c>：密碼改回預設、撤銷所有瀏覽器工作階段。
 /// 第 2 階段 passkey 版留下的（沒有密碼的 owner 帳號與它的 passkey、kv 的設定碼狀態、<c>setup\</c> 資料夾）<b>一律不動</b>：
 /// 部署失敗的自動回滾只換回程式、不還原資料庫，上一版要照樣能以 passkey 登入。這一版不認 owner 帳號
@@ -19,6 +20,7 @@ internal sealed class OwnerAccountService(
     HubWriteLock writeLock,
     SessionService sessions,
     AuditLog audit,
+    HubPaths paths,
     ILogger<OwnerAccountService> log)
 {
     /// <summary>1＝仍是預設密碼；啟動計算之前當成是（寧可多警告）。跨執行緒讀寫一律經 <see cref="Volatile"/>／<see cref="Interlocked"/></summary>
@@ -44,15 +46,16 @@ internal sealed class OwnerAccountService(
             var owner = await users.FindByNameAsync(OwnerAccount.UserName);
             var legacyOwner = await users.FindByNameAsync(OwnerAccount.LegacyUserName) is not null;
             var created = false;
+            var initial = InitialPassword.Read(paths);
             if (owner is null)
             {
                 owner = new IdentityUser(OwnerAccount.UserName);
-                Check(await users.CreateAsync(owner, OwnerAccount.DefaultPassword), "建立擁有者帳號");
+                Check(await users.CreateAsync(owner, initial ?? OwnerAccount.DefaultPassword), "建立擁有者帳號");
                 created = true;
             }
             else if (!await users.HasPasswordAsync(owner))
             {
-                Check(await users.AddPasswordAsync(owner, OwnerAccount.DefaultPassword), "設定擁有者密碼");
+                Check(await users.AddPasswordAsync(owner, initial ?? OwnerAccount.DefaultPassword), "設定擁有者密碼");
                 created = true;
             }
 
@@ -60,10 +63,13 @@ internal sealed class OwnerAccountService(
             {
                 await audit.WriteAsync(new AuditEntry(AuditActors.System, null, null, AuditActions.OwnerCreated, OwnerAccount.UserName, AuditOutcomes.Ok,
                     new { legacyOwner }), cancellationToken);
-                log.LogWarning("擁有者帳號 {UserName} 已以預設密碼建立；登入後可在網頁改密碼", OwnerAccount.UserName);
+                if (initial is null)
+                    log.LogWarning("擁有者帳號 {UserName} 已以預設密碼建立；登入後可在網頁改密碼", OwnerAccount.UserName);
+                else
+                    log.LogInformation("擁有者帳號 {UserName} 已以安裝程式產生的密碼建立", OwnerAccount.UserName);
             }
             // 剛建立就是預設；否則以存下的雜湊比對一次（約 100 ms，只在啟動時）。只讀：不用 CheckPasswordAsync（它在需要時會重算雜湊、換安全戳記）
-            var isDefault = created || (owner.PasswordHash is { } hash
+            var isDefault = created ? initial is null : (owner.PasswordHash is { } hash
                 && users.PasswordHasher.VerifyHashedPassword(owner, hash, OwnerAccount.DefaultPassword) != PasswordVerificationResult.Failed);
             Volatile.Write(ref defaultPassword, isDefault ? 1 : 0);
         }, cancellationToken);
@@ -73,6 +79,7 @@ internal sealed class OwnerAccountService(
     /// </summary>
     internal void OnPasswordChanged(bool isDefault)
     {
+        InitialPassword.Delete(paths);
         if (Interlocked.Exchange(ref defaultPassword, isDefault ? 1 : 0) == (isDefault ? 1 : 0))
             return;
         foreach (var handler in PasswordStateChanged?.GetInvocationList() ?? [])

@@ -100,6 +100,26 @@ internal static class IsolationRules
     }
 
     /// <summary>
+    /// Mac 的探測清單：服務帳號（安裝程式建的 _myriagenthub，沒有家目錄、不能登入）必須寫不進系統、別人的 app 與自己的程式資料夾，
+    /// 讀不到系統的密碼檔與 root 的家目錄，寫得進自己的資料夾。可由 Hub:SelfTest 覆寫（同 Windows）
+    /// </summary>
+    public static IReadOnlyList<IsolationProbe> MacProbes(
+        string currentReleaseDir,
+        IEnumerable<string> ownWritableDirs,
+        IReadOnlyList<string>? mustNotWrite = null,
+        IReadOnlyList<string>? mustNotList = null,
+        IReadOnlyList<string>? mustNotRead = null) =>
+    [
+        .. (mustNotWrite is { Count: > 0 } ? mustNotWrite : ["/", "/Library", "/Applications", "/etc", currentReleaseDir])
+            .Select(p => new IsolationProbe("寫入 " + p, p, IsolationExpectation.MustNotWrite)),
+        .. (mustNotList is { Count: > 0 } ? mustNotList : ["/var/root"])
+            .Select(p => new IsolationProbe("列舉 " + p, p, IsolationExpectation.MustNotList)),
+        .. (mustNotRead is { Count: > 0 } ? mustNotRead : ["/etc/master.passwd"])
+            .Select(p => new IsolationProbe("讀取 " + p, p, IsolationExpectation.MustNotRead)),
+        .. ownWritableDirs.Select(p => new IsolationProbe("寫入自己的 " + p, p, IsolationExpectation.MustWrite)),
+    ];
+
+    /// <summary>
     /// 由登錄檔快照找出 SQL Server 的資料、記錄與備份資料夾：每個執行個體的 Setup\SQLDataRoot（加 DATA、Backup）與
     /// MSSQLServer 的 DefaultData、DefaultLog、BackupDirectory。只回路徑，不連線、不修改任何東西。
     /// </summary>

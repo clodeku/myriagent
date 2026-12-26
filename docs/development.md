@@ -7,9 +7,11 @@
 | `src/Myriagent` | 桌面 app：WinForms 殼＋WebView2。`Hub/`（中樞：對話、佇列、換帳戶、接續…）、`Agents/`（各 CLI 的會話層）、`Accounts/`、`Cli/`、`Sync/`（同步引擎）、`Update/`（自我更新）、`Web/`（網頁介面，純顯示層） |
 | `src/Myriagent.Mac` | Mac 版：編譯 `src/Myriagent` 的同一份檔案，另放 `Shell/`（視窗、WKWebView、選單列）、`Platform/`（程序、安裝、金鑰、launchd）與 `Native/`（Objective-C）；見下方「兩個平台」 |
 | `src/Myriagent.Protocol` | 桌面與伺服器共用的模型、純函式規則、同步協定 DTO、信任與簽章、項目渲染（只能參考 BCL、Markdig、Newtonsoft.Json，不能有 P/Invoke 或啟動程序的程式碼） |
-| `src/MyriagentHub` | 同步伺服器：ASP.NET Core＋SignalR＋SQLite，Windows 服務；`wwwroot/` 是登入與管理頁，網頁版 `/app/` 是嵌入的 `src/Myriagent/Web/**` |
+| `src/MyriagentHub` | 同步伺服器：ASP.NET Core＋SignalR＋SQLite；Windows 服務或 Mac 的 launchd 服務。`wwwroot/` 是登入與管理頁，網頁版 `/app/` 是嵌入的 `src/Myriagent/Web/**` |
+| `src/MyriagentHubUpdater` | Hub 的安裝、自動更新、退回與移除：以系統管理員（root）執行、和服務分開。Windows 的實際步驟在 `tools/hub`、`tools/deploy` 的腳本，Mac 的在 `MacHubPlatform.cs` |
 | `src/MyriagentRemote`、`src/MyriagentSchedule` | 給代理用的命令列工具（經具名管道和這台的 app 說話） |
 | `tests/Myriagent.Tests`、`tests/MyriagentHub.Tests` | xUnit 單元與整合測試 |
+| `tests/MyriagentHubUpdater.Tests` | Hub 安裝與更新的規則、以假的 GitHub 與假的 Mac 走完整個流程 |
 | `tests/Myriagent.Mac.Tests` | 要在 Mac 上才測得到的部分（`tools/mac/Test-Mac.ps1` 經 ssh 執行） |
 | `tools/` | 端到端、探針、部署與發佈工具（各自建置，用法見各自的 README） |
 | `docs/` | 使用與營運文件、協定文件 |
@@ -67,6 +69,7 @@ node remote-control.mjs     # 瀏覽器遠端操作
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/mac/Test-Mac.ps1        # 對真的 macOS 的測試（經 ssh，約 15 秒）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/mac/Test-MacHub.ps1     # Hub 的測試在那台 Mac 上跑一遍（經 ssh）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/mac/Build-MacApp.ps1 -Out out/mac   # 建 app 與 DMG
 node tools/mac/update-e2e.mjs                                                      # 自動換版的端到端（約 2 分鐘，那台 Mac 會出現 app 視窗）
 ```
@@ -78,6 +81,7 @@ node tools/mac/update-e2e.mjs                                                   
 ```powershell
 dotnet build tools/update-e2e -c Release -nodeReuse:false -p:UseSharedCompilation=false
 tools/update-e2e/bin/Release/net10.0/update-e2e.exe    # 約 1 分鐘，桌面會出現 app 視窗，不要操作
+tools/update-e2e/bin/Release/net10.0/update-e2e.exe --self-contained   # 同上，換成下載的安裝檔那一種（自帶 .NET）
 dotnet run --project tools/release-tool -c Release -- selftest   # 打包、簽章、驗證與竄改偵測（暫時金鑰）
 ```
 
@@ -85,7 +89,9 @@ dotnet run --project tools/release-tool -c Release -- selftest   # 打包、簽�
 
 ## 兩個平台（Windows 與 Mac）
 
-app 有 Windows 與 Mac 兩種版本，**改功能、修錯誤一律兩個版本一起**：同一份原始碼、同一個版本號、同一次發佈。Mac 專案在 slnx 裡，在 Windows 上建置就會一起編譯，共用程式碼用到 Windows 才有的東西會讓建置失敗。
+app 與 Hub 都有 Windows 與 Mac 兩種版本，**改功能、修錯誤一律兩個版本一起**：同一份原始碼、同一個版本號、同一次發佈。Mac 專案在 slnx 裡，在 Windows 上建置就會一起編譯，共用程式碼用到 Windows 才有的東西會讓建置失敗。
+
+- **Hub 是同一個專案**（`MyriagentHub.csproj`，發佈時換 `-r osx-arm64`），不會編譯失敗來提醒你：碰到服務、權限、路徑、記憶體與磁碟這類隨平台不同的東西，以 `OperatingSystem.IsWindows()` 分開、兩邊都寫，改完跑 `Test-MacHub.ps1`。預設路徑經 `HostInfo`，不要自己組 `%ProgramData%`。
 
 - **新增 Windows 專屬的程式時**：能共用的規則留在共用的檔；一整個檔都是 Windows 的，在 `Myriagent.Mac.csproj` 加一行 `Compile Remove`，並在 `Platform/` 或 `Shell/` 寫同名同介面的 Mac 實作；一個檔裡只有一段是，用 `#if !MACOS`；只差一個判斷就用 `OperatingSystem.IsWindows()`。Mac 上做不到的功能要讓畫面說得出來，不能按了沒反應。
 - **路徑**：可能是 `C:\…` 或 `/Users/…`，判斷一律經 `LocalPathRules`；在電腦之間傳的相對路徑一律反斜線，收到的那一台轉成自己的。

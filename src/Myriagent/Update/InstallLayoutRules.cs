@@ -42,9 +42,10 @@ internal static class InstallLayoutRules
         return !ReleaseIdentity.TryParseRelease(installedRelease, out var installed) || installed!.Version < current.Version;
     }
 
+    /// <param name="hasPublicSource">正式的安裝檔：從公開發佈更新（<see cref="PublicReleaseSource"/>），不必配對</param>
     /// <param name="hasTestSource">端到端測試的本機假來源（MYRIAGENT_UPDATE_E2E_SOURCE）</param>
     /// <param name="e2e">MYRIAGENT_UPDATE_E2E=1：允許 MYRIAGENT_AGENT_DATA 指到暫存資料夾、以假來源代替配對</param>
-    public static UpdateBlockReason Evaluate(bool managed, bool usesDefaultData, bool autoUpdate, bool paired, bool hasTestSource, bool e2e)
+    public static UpdateBlockReason Evaluate(bool managed, bool usesDefaultData, bool autoUpdate, bool paired, bool hasTestSource, bool e2e, bool hasPublicSource = false)
     {
         if (!managed)
             return UpdateBlockReason.NotManaged;
@@ -52,7 +53,7 @@ internal static class InstallLayoutRules
             return UpdateBlockReason.CustomData;
         if (!autoUpdate)
             return UpdateBlockReason.Disabled;
-        if (!paired && !(e2e && hasTestSource))
+        if (!paired && !hasPublicSource && !(e2e && hasTestSource))
             return UpdateBlockReason.NotPaired;
         return UpdateBlockReason.None;
     }

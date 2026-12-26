@@ -44,7 +44,7 @@ internal static class AdminCommandLine
             return Print(output, AdminExitCodes.Usage, new { ok = false, usage = Usage() });
 
         var command = args[0].Trim().ToLowerInvariant();
-        var dataDir = Option(args, "--data") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "MyriagentHub");
+        var dataDir = Option(args, "--data") ?? HostInfo.DefaultDataDirectory;
         var paths = new HubPaths(dataDir);
         try
         {

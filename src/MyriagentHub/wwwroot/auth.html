@@ -142,6 +142,18 @@
     </section>
 
     <section id="view-releases" hidden>
+      <div id="hub-update" class="card" hidden>
+        <div class="row-head">
+          <h2>Hub 更新</h2>
+          <div class="row-actions">
+            <button id="btn-hub-update" type="button" class="btn sm">立即更新</button>
+          </div>
+        </div>
+        <p id="hub-update-text" class="hint" role="status" aria-live="polite"></p>
+        <p id="hub-update-result" class="hint" hidden></p>
+        <label class="check"><input id="hub-update-auto" type="checkbox"> 自動更新（每天凌晨檢查，有新版就換上；換版時 Hub 停約 10 秒，新版不正常會自動換回來）</label>
+      </div>
+
       <div class="card">
         <div class="row-head">
           <h2>桌面版</h2>

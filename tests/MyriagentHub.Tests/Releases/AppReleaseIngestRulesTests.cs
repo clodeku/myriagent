@@ -79,7 +79,7 @@ public sealed class AppReleaseIngestRulesTests
         AppReleaseIngestRules.HasRoom(10 * gib, 0, int.MaxValue * mib).Should().BeFalse("Hub:Releases:MinFreeDiskMb 設成極大值");
     }
 
-    [Fact]
+    [WindowsFact]
     public void 被鎖住的檔案判成下次再試_其他IO錯誤不算()
     {
         AppReleaseIngestRules.IsLockedFile(unchecked((int)0x80070020)).Should().BeTrue("ERROR_SHARING_VIOLATION");
@@ -108,7 +108,7 @@ public sealed class AppReleaseIngestRulesTests
         }
     }
 
-    [Fact]
+    [WindowsFact]
     public void 改名成版本資料夾時_裡面有檔案被開著判成下次再試()
     {
         // INGEST-2：第 10 步的 Directory.Move／Directory.Delete。改名被開著的檔擋下是存取被拒（不是共用違規），刪除是共用違規

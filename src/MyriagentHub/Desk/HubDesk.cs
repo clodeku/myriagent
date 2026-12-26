@@ -48,6 +48,8 @@ internal sealed class HubDesk(TimeProvider time, ILogger<HubDesk> log) : IHubDes
     /// <summary>服務沒有開伺服器模式（或版本太舊）時給使用者的說明</summary>
     internal const string NotHubModeMessage = "伺服器那台的遠端桌面服務沒有以伺服器模式安裝（請在伺服器那台以系統管理員執行安裝腳本）";
 
+    internal const string NotSupportedMessage = "伺服器在 Mac 上，不支援它的遠端桌面（可以用 macOS 內建的螢幕共享）";
+
     /// <summary>服務連不上時給使用者的說明</summary>
     internal const string NoServiceMessage = "伺服器那台沒有遠端桌面服務，或服務沒有在執行";
 
@@ -60,6 +62,9 @@ internal sealed class HubDesk(TimeProvider time, ILogger<HubDesk> log) : IHubDes
     {
         get
         {
+            // 要靠 MyriagentDesk 這個 Windows 服務：Mac 的 Hub 沒有（電腦狀態面板的伺服器卡片就沒有「遠端桌面…」）
+            if (!OperatingSystem.IsWindows())
+                return false;
             var now = Environment.TickCount64;
             if ((Interlocked.Read(ref checkedAt) == long.MinValue || now - Interlocked.Read(ref checkedAt) >= AvailabilityTtl.TotalMilliseconds)
                 && Interlocked.CompareExchange(ref checking, 1, 0) == 0)
@@ -88,7 +93,9 @@ internal sealed class HubDesk(TimeProvider time, ILogger<HubDesk> log) : IHubDes
 
     public Task<HubDeskOpen> OpenAsync(string sessionId, string viewerLabel, string? viewerKey, Func<DeskPacket, bool> toViewer, Action ended,
         CancellationToken cancellationToken)
-        => Task.Run(() => Open(sessionId, viewerLabel, viewerKey, toViewer, ended), cancellationToken);
+        => OperatingSystem.IsWindows()
+            ? Task.Run(() => Open(sessionId, viewerLabel, viewerKey, toViewer, ended), cancellationToken)
+            : Task.FromResult(new HubDeskOpen(null, NotSupportedMessage));
 
     private HubDeskOpen Open(string sessionId, string viewerLabel, string? viewerKey, Func<DeskPacket, bool> toViewer, Action ended)
     {

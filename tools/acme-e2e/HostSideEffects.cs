@@ -22,7 +22,7 @@ internal static class HostSideEffects
     public static Dictionary<string, KeyFileEntry> SnapshotKeys()
     {
         var result = new Dictionary<string, KeyFileEntry>(StringComparer.OrdinalIgnoreCase);
-        if (!Directory.Exists(KeysDir))
+        if (!OperatingSystem.IsWindows() || !Directory.Exists(KeysDir))
             return result;
         foreach (var file in new DirectoryInfo(KeysDir).EnumerateFiles())
             result[file.Name] = new KeyFileEntry(file.Name, file.CreationTime, file.Length);
@@ -38,6 +38,9 @@ internal static class HostSideEffects
 
     public static List<StoreCertificate> SnapshotStore(StoreName name, StoreLocation location)
     {
+        // Mac 的憑證不進任何存放區（.NET 匯入到程序自己的暫時鑰匙圈）
+        if (!OperatingSystem.IsWindows())
+            return [];
         var label = $"{location}\\{name}";
         using var store = new X509Store(name, location);
         store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
@@ -58,6 +61,8 @@ internal static class HostSideEffects
     {
         var known = before.Select(c => c.Thumbprint).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var removed = new List<StoreCertificate>();
+        if (!OperatingSystem.IsWindows())
+            return removed;
         using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
         store.Open(OpenFlags.ReadWrite | OpenFlags.OpenExistingOnly);
         foreach (var certificate in store.Certificates)

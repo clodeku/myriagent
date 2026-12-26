@@ -115,18 +115,18 @@ internal sealed class UpdateScenario
         foreach (var release in new[] { v1, v2, v3 })
         {
             var watch = Stopwatch.StartNew();
-            var publish = await ReleaseBuilder.PublishAsync(options.RepoRoot, release, spki, options.WorkDir, ct);
+            var publish = await ReleaseBuilder.PublishAsync(options.RepoRoot, release, spki, options.WorkDir, options.SelfContained, ct);
             var product = FileVersionInfo.GetVersionInfo(Path.Combine(publish, "Myriagent.dll")).ProductVersion;
             var ok = product != null && product.StartsWith($"{release.Version}+{release.Build}", StringComparison.Ordinal);
             log.Step($"建置 {release.Release}", ok, $"ProductVersion {product}（{watch.Elapsed.TotalSeconds:F0} 秒）");
             if (!ok)
                 return;
-            packages[release.Release] = ReleaseBuilder.Package(publish, release, Path.Combine(options.WorkDir, "packages", release.Release));
+            packages[release.Release] = ReleaseBuilder.Package(publish, release, Path.Combine(options.WorkDir, "packages", release.Release), options.SelfContained);
         }
 
         // 2. 安裝 v1（--install-here；端到端時不建開始選單捷徑、不寫移除項目）
         install.SeedData();
-        var installer = StartApp(job, Path.Combine(options.WorkDir, "publish", v1.Release, "Myriagent.exe"), "--install-here");
+        var installer = StartApp(job, Path.Combine(options.WorkDir, "publish", v1.Release, "Myriagent.exe"), options.SelfContained ? ["--install-package", "--no-relaunch"] : ["--install-here"]);
         var exited = await WaitAsync(() => installer.HasExited, TimeSpan.FromSeconds(60), ct);
         var state = install.State();
         log.Step("安裝 v1", exited && installer.ExitCode == 0 && install.CurrentTarget() == v1.Release && Str(state, "Current") == v1.Release,
@@ -188,25 +188,9 @@ internal sealed class UpdateScenario
         if (log.AnyFailed)
             return;
 
-        // 5b. 這台的 .NET 被移除（.NET 更新刪掉了 app 啟動時用的修補版，2026-10-27：之後的新版都解壓不了）：沒有已備妥的版本時，
-        //     閒置就交棒給同一版自己（--handed-over 目前這一版的 exe），新程序照 resume.json 接續；current 不變、主視窗照常顯示
-        var beforeRestart = install.RunningApps().FirstOrDefault();
-        var v2StartsBefore = install.CountInLogs(v2.StartupLogLine);
-        var watchRestart = Stopwatch.StartNew();
-        install.MarkRuntimeRemoved(beforeRestart, "10.0.0");
-        var selfRestarted = await WaitAsync(() => install.RunningApps() is [var pid] && pid != beforeRestart
-            && install.CountInLogs(v2.StartupLogLine) == v2StartsBefore + 1, TimeSpan.FromSeconds(90), ct);
-        install.ClearRuntimeRemoved();
-        var restartResumeGone = selfRestarted && await WaitAsync(() => !File.Exists(Path.Combine(install.DataRoot, "update", "resume.json")), TimeSpan.FromSeconds(30), ct);
-        var restartShown = selfRestarted && await WaitAsync(() => install.RunningApps() is [var pid] && AppWindows.Visible(pid).Count > 0, TimeSpan.FromSeconds(15), ct);
-        var restartLogged = install.CountInLogs("重新啟動 app（這台的 .NET 已更新）：排空對話") == 1;
-        var notAgain = selfRestarted && await StaysAsync(() => install.RunningApps().Count == 1 && install.CountInLogs(v2.StartupLogLine) == v2StartsBefore + 1,
-            TimeSpan.FromSeconds(5), ct);
-        log.Step(".NET 被移除後重新啟動成同一版",
-            selfRestarted && restartResumeGone && restartShown && restartLogged && notAgain && install.CurrentTarget() == v2.Release
-                && Str(install.State(), "Current") == v2.Release,
-            $"{watchRestart.Elapsed.TotalSeconds:F0} 秒；{(selfRestarted ? "重新啟動" : "沒有重新啟動")}，current → {install.CurrentTarget()}",
-            new { beforeRestart, selfRestarted, restartResumeGone, restartShown, restartLogged, notAgain });
+        // 5b. 自帶 .NET 的版本不必跑：執行階段就在那一版自己的資料夾裡，.NET 更新動不到它
+        if (!options.SelfContained)
+            await RuntimeRemovedAsync(v2, ct);
         if (log.AnyFailed)
             return;
 
@@ -259,6 +243,31 @@ internal sealed class UpdateScenario
             $"{watchHandover.Elapsed.TotalSeconds:F0} 秒；請求的 v3 {(requesterExited ? $"結束碼 {requester.ExitCode}" : "沒有結束")}，"
                 + $"{(accepted ? "v2 接下交棒" : "v2 沒有接下")}，{(v3Running ? "v3 接手執行" : "v3 沒有接手")}，current → {install.CurrentTarget()}",
             new { requesterExited, requesterExit = requesterExited ? requester.ExitCode : (int?)null, accepted, v2Gone, v3Running, handoverResumeGone, markedV3 });
+    }
+
+    /// <summary>
+    /// 這台的 .NET 被移除（.NET 更新刪掉了 app 啟動時用的修補版，2026-10-27：之後的新版都解壓不了）：沒有已備妥的版本時，
+    /// 閒置就交棒給同一版自己（--handed-over 目前這一版的 exe），新程序照 resume.json 接續；current 不變、主視窗照常顯示
+    /// </summary>
+    private async Task RuntimeRemovedAsync(TestRelease v2, CancellationToken ct)
+    {
+        var beforeRestart = install.RunningApps().FirstOrDefault();
+        var v2StartsBefore = install.CountInLogs(v2.StartupLogLine);
+        var watchRestart = Stopwatch.StartNew();
+        install.MarkRuntimeRemoved(beforeRestart, "10.0.0");
+        var selfRestarted = await WaitAsync(() => install.RunningApps() is [var pid] && pid != beforeRestart
+            && install.CountInLogs(v2.StartupLogLine) == v2StartsBefore + 1, TimeSpan.FromSeconds(90), ct);
+        install.ClearRuntimeRemoved();
+        var restartResumeGone = selfRestarted && await WaitAsync(() => !File.Exists(Path.Combine(install.DataRoot, "update", "resume.json")), TimeSpan.FromSeconds(30), ct);
+        var restartShown = selfRestarted && await WaitAsync(() => install.RunningApps() is [var pid] && AppWindows.Visible(pid).Count > 0, TimeSpan.FromSeconds(15), ct);
+        var restartLogged = install.CountInLogs("重新啟動 app（這台的 .NET 已更新）：排空對話") == 1;
+        var notAgain = selfRestarted && await StaysAsync(() => install.RunningApps().Count == 1 && install.CountInLogs(v2.StartupLogLine) == v2StartsBefore + 1,
+            TimeSpan.FromSeconds(5), ct);
+        log.Step(".NET 被移除後重新啟動成同一版",
+            selfRestarted && restartResumeGone && restartShown && restartLogged && notAgain && install.CurrentTarget() == v2.Release
+                && Str(install.State(), "Current") == v2.Release,
+            $"{watchRestart.Elapsed.TotalSeconds:F0} 秒；{(selfRestarted ? "重新啟動" : "沒有重新啟動")}，current → {install.CurrentTarget()}",
+            new { beforeRestart, selfRestarted, restartResumeGone, restartShown, restartLogged, notAgain });
     }
 
     /// <summary>從這個執行檔執行中的程序（不在暫存安裝底下的，例如發佈資料夾的 v3）</summary>

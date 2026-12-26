@@ -1,4 +1,5 @@
 using System.Globalization;
+using Myriagent.Agents;
 using Myriagent.Sync;
 using MyriagentHub.Hosting;
 
@@ -35,7 +36,7 @@ internal static class MediaOptionsRules
         }
 
         if (options.StorageDir is { } storage && !IsLocalDrivePath(storage))
-            return $"{SectionKey}:{nameof(MediaOptions.StorageDir)} 要是本機磁碟的完整路徑（例 E:\\MyriagentHub）：{storage}";
+            return $"{SectionKey}:{nameof(MediaOptions.StorageDir)} 要是本機磁碟的完整路徑（例 {(OperatingSystem.IsWindows() ? @"E:\MyriagentHub" : "/Volumes/Data/MyriagentHub")}）：{storage}";
 
         return null;
     }
@@ -52,8 +53,7 @@ internal static class MediaOptionsRules
         (nameof(o.MaxConcurrentRelays), o.MaxConcurrentRelays),
     ];
 
-    /// <summary>磁碟代號開頭的完整路徑（<c>E:\…</c>）；UNC、相對路徑、只有磁碟代號（<c>E:</c>、<c>E:x</c>）都不算</summary>
+    /// <summary>磁碟代號開頭的完整路徑（<c>E:\…</c>）；UNC、相對路徑、只有磁碟代號（<c>E:</c>、<c>E:x</c>）都不算。Mac 是 <c>/</c> 開頭的完整路徑</summary>
     internal static bool IsLocalDrivePath(string path)
-        => path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/'
-           && path.IndexOfAny(Path.GetInvalidPathChars()) < 0;
+        => LocalPathRules.IsHostPath(path) && path.IndexOfAny(Path.GetInvalidPathChars()) < 0;
 }

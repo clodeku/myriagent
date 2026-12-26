@@ -44,7 +44,7 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.13" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Protocols.NewtonsoftJson" Version="10.0.13" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <ProjectReference Include="..\Myriagent.Protocol\Myriagent.Protocol.csproj" />
   </ItemGroup>
 
@@ -104,6 +104,8 @@
     <!-- 同 Windows 版：換版測試金鑰（tools/update-e2e）與單機版（tools/setup）只由建置參數帶進來 -->
     <AssemblyMetadata Include="MyriagentUpdateTestKeySpki" Value="$(MyriagentUpdateTestKeySpki)" Condition="'$(MyriagentUpdateTestKeySpki)' != ''" />
     <AssemblyMetadata Include="AppEdition" Value="$(AppEdition)" Condition="'$(AppEdition)' != ''" />
+    <!-- 給所有人下載的安裝檔以 -p:ReleaseRepository=擁有者/專案 建置：從那個專案的 GitHub Releases 自動更新（Update/PublicReleaseSource.cs）；一般建置沒有這筆 -->
+    <AssemblyMetadata Include="ReleaseRepository" Value="$(ReleaseRepository)" Condition="'$(ReleaseRepository)' != ''" />
   </ItemGroup>
 
 </Project>

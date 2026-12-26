@@ -49,7 +49,8 @@ internal static class ReleaseManifestRules
     public static string Sha256Hex(ReadOnlySpan<byte> data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 
     /// <summary>簽的內容：「myriagent-desktop-release-v1\n{manifest 原文的 SHA-256 小寫十六進位}」的 UTF-8</summary>
-    public static byte[] SignedPayload(byte[] manifestBytes) => Encoding.UTF8.GetBytes($"{SignaturePurpose}\n{Sha256Hex(manifestBytes)}");
+    public static byte[] SignedPayload(byte[] manifestBytes, ReleaseProduct? product = null)
+        => Encoding.UTF8.GetBytes($"{(product ?? ReleaseProduct.Desktop).SignaturePurpose}\n{Sha256Hex(manifestBytes)}");
 
     /// <summary>公鑰 SPKI（base64url）的 SHA-256 前 16 個小寫十六進位字</summary>
     public static string ComputeKid(string spki)
@@ -59,8 +60,8 @@ internal static class ReleaseManifestRules
         return Sha256Hex(bytes)[..16];
     }
 
-    public static ReleaseSignature Sign(byte[] manifestBytes, ECDsa key)
-        => new(ComputeKid(P256KeyRules.ExportSpki(key)), P256KeyRules.Sign(key, SignedPayload(manifestBytes)));
+    public static ReleaseSignature Sign(byte[] manifestBytes, ECDsa key, ReleaseProduct? product = null)
+        => new(ComputeKid(P256KeyRules.ExportSpki(key)), P256KeyRules.Sign(key, SignedPayload(manifestBytes, product)));
 
     public static string SerializeSignature(ReleaseSignature signature)
         => new JObject { ["kid"] = signature.Kid, ["sig"] = signature.Sig }.ToString(Formatting.None);
@@ -90,7 +91,8 @@ internal static class ReleaseManifestRules
     /// 驗章：kid 在信任清單、沒有被撤銷、以那把公鑰驗得過。通過回 null，否則回原因（給日誌與 app.state.lastError）。
     /// 撤銷清單（updater-state.json 的 RevokedKids）不分大小寫比對：寫入端存成大寫或混大小寫時，撤銷也不會無聲失效
     /// </summary>
-    public static string? VerifySignature(byte[] manifestBytes, ReleaseSignature? signature, IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids)
+    public static string? VerifySignature(byte[] manifestBytes, ReleaseSignature? signature, IEnumerable<ReleaseKey> trusted, IReadOnlyCollection<string> revokedKids,
+        ReleaseProduct? product = null)
     {
         if (signature == null)
             return "沒有簽章";
@@ -99,7 +101,7 @@ internal static class ReleaseManifestRules
         var keys = trusted.Where(k => k.Kid == signature.Kid).ToList();
         if (keys.Count == 0)
             return $"不認得簽章金鑰 {signature.Kid}";
-        var payload = SignedPayload(manifestBytes);
+        var payload = SignedPayload(manifestBytes, product);
         // kid 只是索引：一定要以清單裡那把公鑰真的驗過（冒牌項目可以宣稱同一個 kid）
         return keys.Any(k => P256KeyRules.Verify(k.Spki, payload, signature.Sig)) ? null : "簽章驗證失敗";
     }
@@ -171,7 +173,8 @@ internal static class ReleaseManifestRules
     /// 產出一定再經 <see cref="TryParse"/> 讀一次，讀不回來（例如 commit 不以 build 開頭、entry 不在清單、release 是開發版）丟 <see cref="InvalidOperationException"/>
     /// </summary>
     public static byte[] Build(ReleaseIdentity identity, string commit, DateTimeOffset createdAt, string entry,
-        ReleaseRuntime minRuntime, int protocolVersion, string zipSha256, IReadOnlyList<ReleaseFile> files, string? platform = null)
+        ReleaseRuntime minRuntime, int protocolVersion, string zipSha256, IReadOnlyList<ReleaseFile> files, string? platform = null,
+        ReleaseProduct? product = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(commit);
@@ -195,7 +198,7 @@ internal static class ReleaseManifestRules
         var root = new JObject
         {
             ["schema"] = 1,
-            ["name"] = AppName,
+            ["name"] = (product ??= ReleaseProduct.Desktop).Name,
             ["release"] = identity.Release,
             ["version"] = identity.Version.ToString(),
             ["build"] = identity.Build,
@@ -205,7 +208,7 @@ internal static class ReleaseManifestRules
             ["minRuntime"] = new JObject { ["name"] = minRuntime.Name, ["version"] = minRuntime.Version.ToString() },
             ["protocolVersion"] = protocolVersion,
             // 不經 FileNames（它先檢查 release 的名稱）：不合法的一律由下面讀回來的那一步擋
-            ["zip"] = platform == null ? $"myriagent-{identity.Release}.zip" : $"myriagent-{identity.Release}-{platform}.zip",
+            ["zip"] = platform == null ? $"{product.FileStem}-{identity.Release}.zip" : $"{product.FileStem}-{identity.Release}-{platform}.zip",
             ["zipSha256"] = zipSha256,
             ["fileCount"] = sorted.Count,
             ["totalBytes"] = sorted.Sum(f => f.Size),
@@ -220,7 +223,7 @@ internal static class ReleaseManifestRules
             root.WriteTo(writer);
         // 不成對的代理字元（NTFS 允許）預設會被默默換成 U+FFFD，manifest 寫的路徑就跟實際的檔不同：改成丟 EncoderFallbackException（是 ArgumentException）
         var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetBytes(text.ToString());
-        if (!TryParse(bytes, out _, out var error))
+        if (!TryParse(bytes, out _, out var error, product))
             throw new InvalidOperationException($"產生的 manifest 讀不回來：{error}");
         return bytes;
     }
@@ -230,8 +233,9 @@ internal static class ReleaseManifestRules
     /// 同名欄位重複一律拒絕（不讓不同的解析器各取一個）、整數超出範圍或單檔超過 <see cref="MaxFileBytes"/> 一律回 false，不丟例外。
     /// Newtonsoft 仍接受註解、單引號字串、不加引號的欄位名稱與結尾逗號，也把結尾的 NUL 字元當成空白，這些無法關掉；打包工具只輸出標準 JSON
     /// </summary>
-    public static bool TryParse(byte[] manifestBytes, [NotNullWhen(true)] out ReleaseManifest? manifest, out string? error)
+    public static bool TryParse(byte[] manifestBytes, [NotNullWhen(true)] out ReleaseManifest? manifest, out string? error, ReleaseProduct? product = null)
     {
+        product ??= ReleaseProduct.Desktop;
         manifest = null;
         error = null;
         if (manifestBytes.Length == 0 || manifestBytes.Length > MaxManifestBytes)
@@ -259,8 +263,8 @@ internal static class ReleaseManifestRules
 
         if (Int(root, "schema") != 1)
             return Fail("不支援的 manifest schema", out error);
-        if (Str(root, "name") != AppName)
-            return Fail("manifest 的 name 不是 Myriagent", out error);
+        if (Str(root, "name") != product.Name)
+            return Fail($"manifest 的 name 不是 {product.Name}", out error);
         if (!ReleaseIdentity.TryParseRelease(Str(root, "release"), out var identity))
             return Fail("release 格式不對", out error);
         if (Str(root, "version") != identity!.Version.ToString() || Str(root, "build") != identity.Build)
@@ -284,7 +288,7 @@ internal static class ReleaseManifestRules
                 return Fail("不認得的 platform", out error);
         }
         var zip = Str(root, "zip");
-        if (zip != ReleasePackageRules.FileNames(identity.Release, platform).Zip)
+        if (zip != ReleasePackageRules.FileNames(identity.Release, platform, product).Zip)
             return Fail("zip 檔名與 release 不符", out error);
         var zipSha = Str(root, "zipSha256");
         if (!IsSha256(zipSha))

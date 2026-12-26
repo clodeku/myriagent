@@ -10,7 +10,7 @@ namespace MyriagentHub.Tests.Security;
 /// <summary>SEC-16（伺服器端）：祕密檔一律受保護的 DACL（不繼承、只有 Administrators／SYSTEM／服務身分）＋ DPAPI；Data Protection 金鑰以 DPAPI 加密</summary>
 public sealed class SecretFileTests
 {
-    [Fact]
+    [WindowsFact]
     public void 祕密檔建立時就是受保護的DACL_覆寫後仍然是()
     {
         var dir = TempDir.Create("myriagenthub-secret");
@@ -41,7 +41,7 @@ public sealed class SecretFileTests
         wrongPurpose.Should().Throw<CryptographicException>();
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task Data_Protection金鑰以DPAPI加密存在資料根()
     {
         await using var owner = await OwnerHost.StartAsync();

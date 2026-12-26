@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- tests/MyriagentHub.Tests（xunit 2）在 Mac 上的執行器：由 tools/mac/Test-MacHub.ps1 以 -r osx-arm64 自帶 .NET 發佈、送到 Mac 執行。
+       不在 slnx；Mac 上不必裝 .NET SDK -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>hub-tests</AssemblyName>
+    <RootNamespace>HubTests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="xunit.runner.utility" Version="2.9.3" />
+    <ProjectReference Include="..\..\..\tests\MyriagentHub.Tests\MyriagentHub.Tests.csproj" />
+  </ItemGroup>
+
+</Project>

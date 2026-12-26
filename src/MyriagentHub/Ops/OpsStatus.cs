@@ -1,4 +1,5 @@
 using System.Runtime;
+using Myriagent.Agents;
 using MyriagentHub.Audit;
 using MyriagentHub.Auth;
 using MyriagentHub.Hosting;
@@ -146,7 +147,7 @@ internal sealed class OpsStatusService(
             build = build.Build,
             startedAt = running.StartedAt,
             uptimeSeconds = running.StartedAt == 0 ? 0 : (now - running.StartedAt) / 1000,
-            environment = HostInfo.IsWindowsService ? "service" : "console",
+            environment = HostInfo.IsService ? "service" : "console",
             process = new
             {
                 sampledAt = sample.At,
@@ -218,7 +219,7 @@ internal sealed class OpsStatusService(
     {
         try
         {
-            return new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace;
+            return new DriveInfo(LocalPathRules.VolumeQuery(path)).AvailableFreeSpace;
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
         {
@@ -229,6 +230,8 @@ internal sealed class OpsStatusService(
     /// <summary>Windows Update 是否有待重新開機（只讀登錄檔；家用版無法長期延後更新，營運頁提醒使用者）</summary>
     private static bool? RebootPending()
     {
+        if (!OperatingSystem.IsWindows())
+            return null;
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired");

@@ -17,12 +17,14 @@ internal static class ReleaseRuntimeRules
     /// <summary>桌面需要的共用框架（WinForms＋WebView2；裝了它就一定有同版的 Microsoft.NETCore.App）</summary>
     public const string DesktopFramework = "Microsoft.WindowsDesktop.App";
 
-    /// <summary>Mac 的 app 包自帶 .NET：manifest 寫包裡帶的是哪一版（桌面不比對，只是記錄）</summary>
-    public const string MacFramework = "Microsoft.NETCore.App";
+    /// <summary>
+    /// 自帶 .NET 的套件：manifest 寫包裡帶的是哪一版，只是記錄、裝的時候不比對（<see cref="IsBundled"/>）。Mac 的一律自帶；
+    /// Windows 的分兩種——自己的伺服器發佈的不帶（電腦上要有 .NET），給所有人下載的自帶
+    /// </summary>
+    public const string BundledFramework = "Microsoft.NETCore.App";
 
-    /// <summary>設定檔在套件裡的位置：Windows 在根目錄（entry 旁邊），Mac 在 app 包的資源裡</summary>
-    public static string RuntimeConfigPath(string? platform)
-        => platform == ReleasePlatforms.Mac ? "Contents/Resources/app/" + RuntimeConfigFileName : RuntimeConfigFileName;
+    /// <summary>這個套件自帶 .NET：電腦上不必先裝</summary>
+    public static bool IsBundled(ReleaseRuntime runtime) => runtime.Name == BundledFramework;
 
     /// <summary>runtimeconfig.json 合理的大小上限（實際約 600 位元組）：超過就不讀</summary>
     public const int MaxRuntimeConfigBytes = 64 * 1024;
@@ -30,9 +32,9 @@ internal static class ReleaseRuntimeRules
     /// <summary>
     /// 從 runtimeconfig.json 的 <c>runtimeOptions.frameworks</c>（或單一的 <c>runtimeOptions.framework</c>）取出 <see cref="DesktopFramework"/> 的版本。
     /// 只收 framework-dependent：有 <c>includedFrameworks</c>（self-contained）、沒有或有兩個桌面框架、版本不是三段的正式版（例如預覽版「10.0.0-rc.2…」）
-    /// 一律回 false 與原因（中文），不丟例外。Mac（<paramref name="platform"/>）相反：一定要是 self-contained，取 <c>includedFrameworks</c> 的 <see cref="MacFramework"/>
+    /// 一律回 false 與原因（中文），不丟例外。<paramref name="bundled"/> 相反：一定要是 self-contained，取 <c>includedFrameworks</c> 的 <see cref="BundledFramework"/>
     /// </summary>
-    public static bool TryReadMinRuntime(string? json, [NotNullWhen(true)] out ReleaseRuntime? runtime, out string? error, string? platform = null)
+    public static bool TryReadMinRuntime(string? json, [NotNullWhen(true)] out ReleaseRuntime? runtime, out string? error, bool bundled = false)
     {
         runtime = null;
         if (string.IsNullOrWhiteSpace(json) || json.Length > MaxRuntimeConfigBytes)
@@ -50,18 +52,17 @@ internal static class ReleaseRuntimeRules
         }
         if (root["runtimeOptions"] is not JObject options)
             return Fail("runtimeconfig.json 沒有 runtimeOptions", out error);
-        var mac = platform == ReleasePlatforms.Mac;
-        if (mac && options["includedFrameworks"] is not JArray)
-            return Fail("發佈不是 self-contained（runtimeconfig.json 沒有 includedFrameworks）：Mac 的 app 包要自帶 .NET", out error);
-        if (!mac && options["includedFrameworks"] is not null)
-            return Fail("發佈是 self-contained（runtimeconfig.json 有 includedFrameworks）：桌面版一律 framework-dependent", out error);
+        if (bundled && options["includedFrameworks"] is not JArray)
+            return Fail("發佈不是 self-contained（runtimeconfig.json 沒有 includedFrameworks）：這種套件要自帶 .NET", out error);
+        if (!bundled && options["includedFrameworks"] is not null)
+            return Fail("發佈是 self-contained（runtimeconfig.json 有 includedFrameworks）：要自帶 .NET 的套件請明確指定（--self-contained）", out error);
 
         var frameworks = new List<JObject>();
-        if (options[mac ? "includedFrameworks" : "frameworks"] is JArray array)
+        if (options[bundled ? "includedFrameworks" : "frameworks"] is JArray array)
             frameworks.AddRange(array.OfType<JObject>());
-        if (!mac && options["framework"] is JObject single)
+        if (!bundled && options["framework"] is JObject single)
             frameworks.Add(single);
-        var framework = mac ? MacFramework : DesktopFramework;
+        var framework = bundled ? BundledFramework : DesktopFramework;
         var desktop = frameworks.Where(f => f["name"] is JValue { Type: JTokenType.String } name && (string?)name == framework).ToList();
         if (desktop.Count != 1)
             return Fail(desktop.Count == 0

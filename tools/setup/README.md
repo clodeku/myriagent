@@ -7,16 +7,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup/New-Setup.ps1   
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup/New-Setup.ps1 -Edition full   # 一般的 app（可以配對伺服器）
 ```
 
-輸出在 `out\setup\`：`Myriagent-Setup-<版本>.exe` 與 `setup.json`（檔名、版本、大小、SHA-256）。版本是 csproj 的「主.次」加 HEAD 的提交數（同桌面發佈）；不在 git 工作樹裡建置時要給 `-Commit`、`-CommitCount`（與選填的 `-CommitTime`）。
+輸出在 `out\setup\`：`Myriagent-Setup-<版本>.exe`（`-OutName` 可以換名字）與 `setup.json`（檔名、版本、大小、SHA-256）。版本是 csproj 的「主.次」加 HEAD 的提交數（同桌面發佈）；不在 git 工作樹裡建置時要給 `-Commit`、`-CommitCount`（與選填的 `-CommitTime`）。
 
 Mac 的對應是 `tools/mac/Build-MacApp.ps1`（`-Edition standalone`＝單機版）：輸出 `.dmg`，用法見 [tools/mac/README.md](../mac/README.md)。
+Hub 的安裝檔在 [tools/hub-setup](../hub-setup/README.md)。GitHub Releases 上那四個安裝檔由 `tools/release/Publish-GitHubRelease.ps1` 一次建好（[docs/release.md](../../docs/release.md)），不必個別執行這支。
 
 ## 兩種版本
 
 | | 單機版（`standalone`） | 一般（`full`） |
 |---|---|---|
 | 多電腦同步、配對、協作人 | 沒有（不讀配對資料、不接受配對；設定頁沒有這兩頁） | 有 |
-| 自動更新 | 沒有（沒有更新來源）；要更新就再跑一次新版的安裝程式 | 配對伺服器之後由伺服器發佈 |
+| 自動更新 | 沒有（沒有更新來源）；要更新就再跑一次新版的安裝程式 | 帶 `-Repository <擁有者>/<名稱>` 建的從那個專案的 GitHub Releases 更新；配對了 Hub 的也收 Hub 發佈的，兩邊取較新的。沒帶的只收 Hub 發佈的 |
 | 其他（多帳戶、對話、用量、排程、電腦狀態…） | 相同 | 相同 |
 
 單機版是建置時決定的（`-p:AppEdition=standalone` → 組件中繼資料，`src/Myriagent/Core/AppEdition.cs`），執行時改不了。

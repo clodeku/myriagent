@@ -2,6 +2,7 @@ using System.Globalization;
 using MyriagentHub.Audit;
 using MyriagentHub.Data;
 using MyriagentHub.Hosting;
+using MyriagentHub.Security;
 using Microsoft.Data.Sqlite;
 
 namespace MyriagentHub.Ops;
@@ -108,6 +109,7 @@ internal static class RestoreService
 
             // 5. sync.db：同一個世代、seq 跳號、每台裝置要對帳
             var seqFloor = File.Exists(paths.SyncDb) ? MarkSyncRestored(paths.SyncDb, generation, currentSeqHigh) : null;
+            DataOwner.Adopt(paths.Root, Directory.EnumerateFiles(paths.DbDir).Append(preRestore).Concat(Directory.EnumerateFiles(preRestore)));
             return new RestoreResult(from, generation, preRestore, revoked, manifest.Files.Select(f => f.Name).ToList(), seqFloor);
         }
         finally

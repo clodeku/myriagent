@@ -17,7 +17,7 @@ internal enum FuseAction
     Kill,
 }
 
-/// <summary>記憶體保險絲的純函式規則（9.10）：私有記憶體 &gt;400 MB 告警；&gt;700 MB 持續 5 分鐘就以非 0 結束碼退出，交給 SCM 失敗動作重啟</summary>
+/// <summary>記憶體保險絲的純函式規則（9.10）：私有記憶體 &gt;400 MB 告警；&gt;700 MB 持續 5 分鐘就以非 0 結束碼退出，交給 SCM 失敗動作（Mac 是 launchd 的 KeepAlive）重啟</summary>
 internal static class MemoryFuseRules
 {
     public static (FuseState State, FuseAction Action) Evaluate(FuseState state, long privateMb, long now, MemoryFuseSettings settings)
@@ -72,7 +72,7 @@ internal sealed class MemoryFuse(
                         log.LogInformation("私有記憶體回到 {Mb} MB", mb);
                         break;
                     case FuseAction.Kill:
-                        log.LogCritical("私有記憶體 {Mb} MB 超過 {Kill} MB 已持續 {Minutes} 分鐘：以結束碼 {Code} 退出，由 SCM 重啟", mb, settings.KillMb, settings.KillAfterMinutes, ExitCode);
+                        log.LogCritical("私有記憶體 {Mb} MB 超過 {Kill} MB 已持續 {Minutes} 分鐘：以結束碼 {Code} 退出，由系統的服務管理重啟", mb, settings.KillMb, settings.KillAfterMinutes, ExitCode);
                         RequestFailureExit(lifetime, services, log, ExitCode);
                         return;
                 }

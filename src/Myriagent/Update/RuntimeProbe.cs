@@ -29,15 +29,19 @@ internal sealed class RegistryRuntimeProbe : IRuntimeProbe
             using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32);
             using var key = hklm.OpenSubKey($@"SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\{name}");
             var installed = key?.GetValueNames() ?? Array.Empty<string>();
-            // 目前這個程序跑的執行階段一定存在（自己就是 WindowsDesktop app）
+            // 目前這個程序跑的執行階段一定存在（自己就是 WindowsDesktop app）；自帶 .NET 的安裝檔跑的是自己資料夾裡的那一份，不算電腦上有裝
             var running = $"{Environment.Version.Major}.{Environment.Version.Minor}.{Math.Max(0, Environment.Version.Build)}";
-            return RuntimeRules.Satisfies(installed.Append(running), version);
+            return RuntimeRules.Satisfies(IsSelfContained ? installed : installed.Append(running), version);
         }
         catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
         {
             return false;
         }
     }
+
+    /// <summary>這個程序用的是自己資料夾裡的 .NET（給所有人下載的安裝檔）</summary>
+    private static bool IsSelfContained => string.Equals(Path.TrimEndingDirectorySeparator(RuntimeEnvironment.GetRuntimeDirectory()),
+        Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>這個程序載入的兩個框架資料夾（核心與 WindowsDesktop）還在不在；只看資料夾，開銷小（協調器每 15 秒問一次）</summary>
     public string? RemovedRuntime

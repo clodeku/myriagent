@@ -21,7 +21,7 @@ internal static class SecretFiles
         var temp = full + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            using (var stream = new FileInfo(temp).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.WriteThrough, CreateSecurity()))
+            using (var stream = CreatePrivate(temp))
             {
                 stream.Write(content);
                 stream.Flush(flushToDisk: true);
@@ -35,6 +35,18 @@ internal static class SecretFiles
                 File.Delete(temp);
         }
     }
+
+    /// <summary>建立只有自己讀得到的空檔：Windows 是受保護的 DACL，Mac 是模式 600（root 照樣讀得到，admin 指令以 root 執行）</summary>
+    private static FileStream CreatePrivate(string path) => OperatingSystem.IsWindows()
+        ? new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.WriteThrough, CreateSecurity())
+        : new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            Options = FileOptions.WriteThrough,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        });
 
     /// <summary>受保護（不繼承）的 DACL：Administrators、SYSTEM、目前程序身分（服務是 NT SERVICE\MyriagentHub）完全控制</summary>
     public static FileSecurity CreateSecurity()
@@ -59,12 +71,14 @@ internal static class SecretFiles
         return list;
     }
 
-    /// <summary>DPAPI LocalMachine 加密；entropy 依用途區分，同一台電腦上的其他程式拿到檔案也要知道用途字串才解得開</summary>
-    public static byte[] Protect(byte[] data, string purpose) =>
-        ProtectedData.Protect(data, Entropy(purpose), DataProtectionScope.LocalMachine);
+    /// <summary>DPAPI LocalMachine 加密；entropy 依用途區分，同一台電腦上的其他程式拿到檔案也要知道用途字串才解得開。Mac 是 <see cref="MachineBoundProtection"/></summary>
+    public static byte[] Protect(byte[] data, string purpose) => OperatingSystem.IsWindows()
+        ? ProtectedData.Protect(data, Entropy(purpose), DataProtectionScope.LocalMachine)
+        : MachineBoundProtection.Protect(data, purpose);
 
-    public static byte[] Unprotect(byte[] data, string purpose) =>
-        ProtectedData.Unprotect(data, Entropy(purpose), DataProtectionScope.LocalMachine);
+    public static byte[] Unprotect(byte[] data, string purpose) => OperatingSystem.IsWindows()
+        ? ProtectedData.Unprotect(data, Entropy(purpose), DataProtectionScope.LocalMachine)
+        : MachineBoundProtection.Unprotect(data, purpose);
 
     public static void WriteProtected(string path, byte[] data, string purpose) => WriteAllBytes(path, Protect(data, purpose));
 

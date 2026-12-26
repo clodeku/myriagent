@@ -1,6 +1,17 @@
-# 發佈桌面版與自動更新
+# 發佈新版與自動更新
 
-配對到 MyriagentHub 的電腦會自動更新：你把新版送進 Hub，Hub 通知所有在線的電腦，各台在背景下載、驗證，等你沒在使用時換版。這份文件說明怎麼設定自己的簽章金鑰，以及怎麼發佈一版。
+有兩種發佈方式，共用同一套套件格式、簽章與換版流程：
+
+| | 公開發佈（GitHub Releases） | 從自己的 Hub 發佈 |
+|---|---|---|
+| 給誰 | 下載安裝檔的所有人 | 配對到你的 Hub 的電腦 |
+| 內容 | 桌面 app 與 Hub，各有 Windows 與 Mac 的安裝檔與更新套件 | 只有桌面 app（Hub 另外更新，[hub-setup.md](hub-setup.md)） |
+| 腳本 | `tools/release/Publish-GitHubRelease.ps1` | `tools/release/New-DesktopRelease.ps1` |
+| 誰會自動更新 | 用這些安裝檔裝的（安裝檔裡寫了要看哪個專案） | 配對的、受管理安裝的電腦 |
+
+用安裝檔裝的桌面 app 又配對了 Hub 時，兩邊都會看、取比較新的那一版。自己從原始碼建的不會看 GitHub，不會被換成別人發佈的版本。
+
+**這個專案的公開發佈由維護者做**，一般使用者不需要看這份文件。你有自己的 fork、想發佈自己改過的版本，照下面設定自己的金鑰。
 
 ## 運作方式
 
@@ -14,7 +25,7 @@ New-DesktopRelease.ps1  ──三個檔──▶  admin-inbox\app-release\  ─�
 
 - 一版有三個檔：`myriagent-<版本>.zip`、`.manifest.json`（每個檔的大小與 SHA-256）、`.manifest.sig`（manifest 的 ECDSA P-256 簽章）。有 Mac 的話，同一個版本另有三個 Mac 的檔（`myriagent-<版本>-osx-arm64.…`），見下方「Mac 版」。
 - 桌面與 Hub **只信任編譯進程式的公鑰**（`src/Myriagent.Protocol/Update/ReleaseKeys.cs` 的 `ReleaseKeys.Production`），沒有任何設定或指令可以另外加入信任的金鑰。即使 Hub 主機被入侵，也不能推送沒有你簽章的版本。
-- 公開版的 `ReleaseKeys.Production` 是空的：在你加入自己的金鑰之前，Hub 不收任何版本，桌面也不會自動更新。
+- 這個 repo 的 `ReleaseKeys.Production` 是這個專案公開發佈用的公鑰，私鑰只在維護者的電腦。你的 fork 要換成自己的金鑰，否則你簽的版本 Hub 與桌面都不收。
 - 版本號是 `src/Myriagent/Myriagent.csproj` 的「主.次」加上 git 的提交數（例如 `0.2.825`），所以每個新提交的版本都比較大。版本的全名另外帶提交的前 7 碼，例如 `0.2.100-1a2b3c4`。
 
 ## 一次性設定：建立你的簽章金鑰
@@ -31,7 +42,7 @@ New-DesktopRelease.ps1  ──三個檔──▶  admin-inbox\app-release\  ─�
    new ReleaseKey("0123456789abcdef", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...")
    ```
 
-2. 把這一行加進 `src/Myriagent.Protocol/Update/ReleaseKeys.cs` 的 `Production`，提交到你自己的 repo（fork）：
+2. 把 `src/Myriagent.Protocol/Update/ReleaseKeys.cs` 的 `Production` 換成這一行（留著原本那一把，表示你的電腦也接受這個專案發佈的版本），提交到你自己的 repo（fork）：
 
    ```csharp
    public static IReadOnlyList<ReleaseKey> Production { get; } =
@@ -40,10 +51,31 @@ New-DesktopRelease.ps1  ──三個檔──▶  admin-inbox\app-release\  ─�
    ];
    ```
 
-3. 以這個提交更新 Hub（[hub-setup.md](hub-setup.md) 第 7 節），Hub 才認得你的金鑰。
+3. 要從自己的 Hub 發佈的話，以這個提交更新 Hub（[hub-setup.md](hub-setup.md) 第 4、7 節），Hub 才認得你的金鑰。
 4. 每台電腦**手動安裝一次**含有這把公鑰的版本（[install.md](install.md) 第 4 節，或照下一節建出 zip 之後，在那台解壓並執行「安裝到這台電腦」），並且配對到 Hub。之後的版本就會自動更新。
 
-## 發佈一版
+## 公開發佈：四個安裝檔與 GitHub Releases
+
+在有金鑰檔的那台 Windows 電腦，確認要發佈的提交已經建置、測試都通過，而且推上了 `main`，然後執行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\Publish-GitHubRelease.ps1                      # 只建置，輸出在 out\public，不發佈
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\Publish-GitHubRelease.ps1 -Publish -NotesFile notes.md
+```
+
+- 需要：.NET 10 SDK、git、`gh`（登入過、對這個 repo 有寫入權限），以及一台 `ssh mac` 連得到的 Mac（Apple 晶片、裝了 Xcode；別的名稱用 `-MacSshHost`）。fork 加 `-Repository <擁有者>/<專案>`：它會寫進安裝檔，裝好的 app 與 Hub 就看那個專案的發佈。
+- 不使用 GitHub Actions：全部在這台電腦與那台 Mac 上建，金鑰不離開這台電腦。
+- 一次發佈是一個標籤 `v<版本>`（例如 `v0.2.170-1a2b3c4`），裡面有：
+  - 四個安裝檔，檔名固定，所以 `releases/latest/download/<檔名>` 的連結一直有效：`Myriagent-Windows-Setup.exe`、`Myriagent-Mac.dmg`、`MyriagentHub-Windows-Setup.exe`、`MyriagentHub-Mac.dmg`；
+  - `SHA256SUMS.txt`；
+  - 四組更新套件（`.zip`、`.manifest.json`、`.manifest.sig`）：桌面 `myriagent-…`、Hub `myriagenthub-…`，Mac 的結尾是 `-osx-arm64`。
+- 腳本先建成草稿，檔案全部傳完、大小與雜湊都對過才公開：裝好的程式不會看到只傳到一半的版本。
+- 裝好的程式只看**最新的正式發佈**（`releases/latest`）：草稿與「預先發佈（pre-release）」不會被裝上。
+- 發現剛發佈的版本有問題：把那個發佈改成草稿或刪掉，還沒更新的就不會再裝它；已經裝上的不會降版，要修正請再發佈一個新的提交。
+
+桌面 app 每 6 小時左右檢查一次、沒人在用時換版；Hub 在凌晨換版（[hub-setup.md](hub-setup.md) 第 3 節）。
+
+## 從自己的 Hub 發佈桌面 app
 
 確認要發佈的提交已經建置、測試都通過（`dotnet test Myriagent.slnx -c Release`），然後在有金鑰檔的那台電腦執行：
 
@@ -115,7 +147,7 @@ C:\Services\MyriagentHub\current\MyriagentHub.exe admin app-release-withdraw 0.2
 
 桌面只信任自己內建的公鑰，所以換金鑰要分兩步：
 
-1. 建立新金鑰，把新公鑰**加進** `ReleaseKeys.Production`（保留舊的），以**舊金鑰**簽章發佈一版（過渡版）。
+1. 建立新金鑰，把新公鑰**加進** `ReleaseKeys.Production`（保留舊的），以**舊金鑰**簽章發佈一版（過渡版）。公開發佈的 Hub 也一樣要先更新到過渡版。
 2. 用 `admin app-devices` 確認每台電腦都更新到過渡版之後，往後的版本改用新金鑰簽章（`New-DesktopRelease.ps1 -KeyFile <新金鑰檔>`）。之後可以從清單移除舊公鑰。
 
 **金鑰檔遺失或外洩**：遺失時不能再用它簽章；外洩時任何人都可能簽出你的電腦會接受的版本，請立刻處理：

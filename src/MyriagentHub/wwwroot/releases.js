@@ -4,7 +4,7 @@
 // 伺服器傳來的字串一律 textContent。撤回先 window.confirm 再 POST（request 帶 X-Myriagent-Csrf: 1）：只要登入的工作階段，不再輸入密碼（U2 設計 D21）。
 // 判斷與顯示文字在 releaserules.js（純函式，tools/hub-e2e/releaserules.test.mjs）。
 
-import { formatBytes, releaseStateText, appPhaseText, shortCommit, withdrawConfirmText } from '/releaserules.js';
+import { formatBytes, releaseStateText, appPhaseText, shortCommit, withdrawConfirmText, hubUpdateText } from '/releaserules.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = new Intl.DateTimeFormat('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -27,6 +27,8 @@ export function initReleases(d) {
   $('btn-releases-reload').addEventListener('click', () => guard($('btn-releases-reload'), async () => {
     if (await loadReleases()) setMessage('已重新整理', 'ok');
   }));
+  $('btn-hub-update').addEventListener('click', () => requestHubUpdate('now'));
+  $('hub-update-auto').addEventListener('change', (e) => requestHubUpdate(e.target.checked ? 'auto-on' : 'auto-off'));
 }
 
 /**
@@ -41,6 +43,7 @@ export async function loadReleases() {
     if (mine !== seq) return false;
     render(view);
     setMessage('');
+    loadHubUpdate();
     return true;
   } catch (e) {
     if (mine !== seq) return false;
@@ -62,6 +65,56 @@ export function render(view) {
   $('devices-empty').hidden = devices.length > 0;
   $('devices-table').hidden = devices.length === 0;
   $('devices-rows').replaceChildren(...devices.map(deviceRow));
+}
+
+// ───── Hub 自己的更新（安裝程式裝的才有；其他的伺服器回 supported:false，整塊不顯示） ─────
+
+const HUB_UPDATE_POLL_MS = 5000;
+let hubTimer = 0;
+
+/** 讀一次並畫出來；更新程式正在做事時隔幾秒再讀（Hub 重新啟動的那幾秒讀不到，照樣繼續讀）。讀不到不影響版本頁的其他部分 */
+async function loadHubUpdate() {
+  clearTimeout(hubTimer);
+  let busy = false;
+  try {
+    busy = renderHubUpdate(await deps.request('GET', '/api/v1/hub-update'));
+  } catch (e) {
+    if (e instanceof deps.ApiError && (e.status === 401 || e.status === 404)) return;
+    busy = !$('hub-update').hidden;
+  }
+  if (busy && !$('view-releases').hidden) hubTimer = setTimeout(loadHubUpdate, HUB_UPDATE_POLL_MS);
+}
+
+/** 回 true＝還在進行中 */
+export function renderHubUpdate(view) {
+  const box = $('hub-update');
+  box.hidden = view?.supported !== true;
+  if (box.hidden) return false;
+  const { text, button, busy } = hubUpdateText(view, when);
+  $('hub-update-text').textContent = text;
+  const result = $('hub-update-result');
+  result.hidden = !str(view.result);
+  result.textContent = str(view.result) ? `上次：${view.result}（${when(view.resultAt)}）` : '';
+  $('btn-hub-update').textContent = button;
+  $('btn-hub-update').disabled = busy;
+  $('hub-update-auto').checked = view.auto === true;
+  return busy;
+}
+
+async function requestHubUpdate(action) {
+  const controls = [$('btn-hub-update'), $('hub-update-auto')];
+  for (const c of controls) c.disabled = true;
+  try {
+    await deps.api('POST', '/api/v1/hub-update', { action });
+    // 開關要等更新程式讀到才寫進狀態檔：先照使用者按的顯示
+    if (action !== 'now') setMessage(action === 'auto-on' ? '已開啟自動更新' : '已關閉自動更新', 'ok');
+  } catch (e) {
+    if (action !== 'now') $('hub-update-auto').checked = action !== 'auto-on';
+    setMessage(errorText(e), 'error');
+  } finally {
+    for (const c of controls) c.disabled = false;
+  }
+  if (action === 'now') await loadHubUpdate();
 }
 
 /** 目前畫出的資料（給端到端測試；還沒載入過是 null） */

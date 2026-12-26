@@ -21,6 +21,9 @@ internal sealed record AppReleasesResponse(IReadOnlyList<AppReleaseView> Release
 /// <summary><c>POST /api/v1/app/releases/{release}/withdraw</c> 的回應：<see cref="AlreadyWithdrawn"/> 是先前就撤回了（這次沒有改變、不寫稽核）</summary>
 internal sealed record AppReleaseWithdrawResponse(string Release, string State, bool AlreadyWithdrawn);
 
+/// <summary><c>POST /api/v1/hub-update</c>：<see cref="HubUpdateActions"/> 其中一個</summary>
+internal sealed record HubUpdateRequest(string? Action);
+
 /// <summary>
 /// 版本頁的擁有者 API（U2 T9，規格 §7.7）：掛既有的擁有者政策（cookie），回應以 System.Text.Json 的 Web 預設序列化（同其他擁有者 API），錯誤是 <c>{error}</c>。
 /// 非 GET 照既有的 OriginGuard 要求同源 Origin 與 <c>X-Myriagent-Csrf: 1</c>。撤回只要密碼工作階段、不要求近期驗證，擁有者下載不寫稽核
@@ -38,6 +41,8 @@ internal static class AppReleaseOwnerEndpoints
         owner.MapGet("/app/releases", ListAsync);
         owner.MapPost("/app/releases/{release}/withdraw", WithdrawAsync);
         owner.MapGet("/app/releases/{release}/package", DownloadAsync);
+        owner.MapGet("/hub-update", (HubSelfUpdate update) => Results.Ok(update.Read()));
+        owner.MapPost("/hub-update", RequestHubUpdateAsync);
         return app;
     }
 
@@ -72,6 +77,18 @@ internal static class AppReleaseOwnerEndpoints
             default:
                 throw new InvalidOperationException("不認得的撤回結果：" + outcome);
         }
+    }
+
+    /// <summary>更新 Hub 自己、開關自動更新：只寫要求給更新程式（<see cref="HubSelfUpdate"/>），回目前的狀態。沒有更新程式時 404</summary>
+    private static async Task<IResult> RequestHubUpdateAsync(HubUpdateRequest? body, HubSelfUpdate update, AuditLog audit, HttpContext http)
+    {
+        if (!HubUpdateActions.IsKnown(body?.Action))
+            return AuthEndpoints.Error(StatusCodes.Status400BadRequest, "invalid_action");
+        if (!update.Read().Supported)
+            return AuthEndpoints.Error(StatusCodes.Status404NotFound, AppReleaseErrorCodes.NotFound);
+        update.Request(body!.Action!);
+        await audit.WriteAsync(new AuditEntry(AuditActors.Owner, ShortSid(http), http.ClientIp(), AuditActions.HubUpdateRequested, body.Action, AuditOutcomes.Ok), CancellationToken.None);
+        return Results.Ok(update.Read());
     }
 
     /// <summary>擁有者以 cookie 下載 zip：跟裝置的套件端點同一段（<see cref="AppReleaseEndpoints.ServePackageAsync"/>：Range、ETag、503、410、404）；不寫稽核（D21）</summary>

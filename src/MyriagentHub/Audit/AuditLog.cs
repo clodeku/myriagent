@@ -96,6 +96,9 @@ internal static class AuditActions
     // 桌面版發佈（U2）：只記收件成功與撤回；拒收不寫稽核（原因寫服務記錄，回執帶 ASCII 代碼，U2 D19）、下載不寫稽核（U2 D21）
     public const string AppReleaseIngested = "app.release.ingested";
     public const string AppReleaseWithdrawn = "app.release.withdrawn";
+
+    /// <summary>擁有者在版本頁要求更新 Hub 自己、開關自動更新（target 是動作）</summary>
+    public const string HubUpdateRequested = "hub.update.requested";
 }
 
 /// <summary>稽核錨點：保留期清除舊列後，第一列應有的 prev_hash</summary>

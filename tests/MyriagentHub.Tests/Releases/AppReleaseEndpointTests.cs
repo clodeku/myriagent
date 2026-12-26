@@ -363,7 +363,8 @@ public sealed class AppReleaseEndpointTests
         {
             (await store.WithdrawAsync(v301.Release, CancellationToken.None)).Should().Be(AppReleaseWithdrawOutcome.Withdrawn);
             await store.PruneAsync(CancellationToken.None);
-            File.Exists(store.ZipPathOf(v301.Release)).Should().BeTrue("下載中的 zip 開著、沒有刪除權：資料夾刪不掉，留到下一輪");
+            if (OperatingSystem.IsWindows())   // Mac 刪得掉開著的檔，開著的那一份照樣讀得完
+                File.Exists(store.ZipPathOf(v301.Release)).Should().BeTrue("下載中的 zip 開著、沒有刪除權：資料夾刪不掉，留到下一輪");
             (await store.FindAsync(v301.Release, CancellationToken.None))!.State.Should().Be(AppReleaseStates.Withdrawn);
             (await LatestAsync(client, token))!.Release.Should().Be(v300.Release, "撤回之後 latest 立刻改回前一個可用版本");
             await ExpectGoneAsync(client, v301, token);
@@ -377,7 +378,8 @@ public sealed class AppReleaseEndpointTests
             await IngestAsync(host, v302);
             await IngestAsync(host, v303);
             await store.PruneAsync(CancellationToken.None);
-            File.Exists(store.ZipPathOf(v300.Release)).Should().BeTrue("下載中的 zip 刪不掉");
+            if (OperatingSystem.IsWindows())
+                File.Exists(store.ZipPathOf(v300.Release)).Should().BeTrue("下載中的 zip 刪不掉");
             (await store.FindAsync(v300.Release, CancellationToken.None))!.State.Should().Be(AppReleaseStates.Pruned, "資料列先改標 pruned（D5）");
             (await LatestAsync(client, token))!.Release.Should().Be(v303.Release);
             await ExpectGoneAsync(client, v300, token);

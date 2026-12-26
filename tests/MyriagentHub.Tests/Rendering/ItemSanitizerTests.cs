@@ -5,6 +5,7 @@ using Myriagent.Agents;
 using Myriagent.Rendering;
 using Myriagent.Tests.Rendering;
 using MyriagentHub.Rendering;
+using MyriagentHub.Tests.TestSupport;
 
 namespace MyriagentHub.Tests.Rendering;
 
@@ -21,7 +22,7 @@ public sealed class ItemSanitizerTests
 
     // ───────────────────────────── 正向：Markdig 的正常輸出原樣通過 ─────────────────────────────
 
-    [Fact]
+    [WindowsFact]
     public void 桌面語料以伺服器形狀的網址渲染_淨化前後相同()
     {
         var urls = new ServerShapedUrls();

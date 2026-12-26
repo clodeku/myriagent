@@ -22,7 +22,7 @@
 
   <ItemGroup>
     <!-- 開發機的發佈私鑰檔（keygen 的 dpapi-file、sign 的 key-file 選項）以 DPAPI 加密：LocalKeyFile.cs -->
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.12" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
   </ItemGroup>
 
 </Project>

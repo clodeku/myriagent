@@ -18,7 +18,7 @@ namespace MyriagentHub.Data;
 /// transaction），更糟的是一個流程的寫入可能被另一個流程的交易一起回滾，違反「伺服器確認後的持久事件一筆都不能丟」。
 /// 上游 dotnet/efcore#39008，修正是 #39012（2026-09-18 併進 release/10.0），上游給的替代做法就是 Pooling=False；
 /// 已比對 v10.0.12 tag 的 <c>src/Microsoft.Data.Sqlite.Core/SqliteConnectionInternal.cs</c>，<c>Activate</c> 仍是先設
-/// <c>_active</c> 再設擁有者，而 NuGet 上 10.x 最新就是 10.0.12。
+/// <c>_active</c> 再設擁有者。之後的版本沒有再比對：要改回連線池之前先確認修正真的在用的那一版裡。
 /// </para>
 /// <para>
 /// 不用池之後連線 Dispose 就真的關檔（搬檔、刪檔、檢查點之前不必再清池，也就沒有 ClearPool／ClearAllPools 可呼叫；
@@ -36,8 +36,13 @@ internal static class SqliteSetup
 {
     public const int BusyTimeoutMs = 5000;
 
-    public const string PerConnectionPragmas =
-        "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-16384; PRAGMA mmap_size=0;";
+    /// <summary>
+    /// Mac 另外要 fullfsync：macOS 的 fsync 只送到磁碟的寫入快取，停電時已提交的交易照樣會不見（SQLite 要用 F_FULLFSYNC 才算落盤）；
+    /// 「伺服器落盤之後才確認」在兩個平台都要成立
+    /// </summary>
+    public static readonly string PerConnectionPragmas =
+        "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-16384; PRAGMA mmap_size=0;"
+        + (OperatingSystem.IsMacOS() ? " PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;" : string.Empty);
 
     /// <summary>連線字串：一律 Pooling=False（原因見類別說明）；<paramref name="dataSource"/> 也可以是 <c>file:</c> URI（immutable 讀取）</summary>
     public static string ConnectionString(string dataSource, bool readOnly = false, int defaultTimeoutSeconds = 30) =>

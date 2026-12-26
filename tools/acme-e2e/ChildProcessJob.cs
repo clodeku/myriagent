@@ -22,6 +22,9 @@ internal sealed partial class ChildProcessJob : IDisposable
 
     public static ChildProcessJob Create()
     {
+        // Mac 沒有對應的東西：照「加不進 job」的路走，結束時逐一結束
+        if (!OperatingSystem.IsWindows())
+            return new ChildProcessJob(0);
         var job = CreateJobObjectW(0, null);
         if (job == 0)
             throw new InvalidOperationException("CreateJobObject 失敗：" + Marshal.GetLastPInvokeError());

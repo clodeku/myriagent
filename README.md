@@ -10,6 +10,19 @@ Clode Myriagent 是 **Windows 與 Mac** 的桌面程式（同一份 .NET 10 原�
 
 ![儀表板](docs/images/dashboard.png)
 
+## 下載安裝
+
+不必安裝 .NET、不必自己建置：下載、打開、按「安裝」。之後有新版會**自動更新**（先驗簽章再換；新版起不來會自動換回原本那一版）。
+
+| | Windows（10 22H2／11，x64） | Mac（macOS 14 以上，Apple 晶片） |
+|---|---|---|
+| **桌面 app**<br>每台要用代理的電腦各裝一份 | [**Myriagent-Windows-Setup.exe**](https://github.com/clodeku/myriagent/releases/latest/download/Myriagent-Windows-Setup.exe) | [**Myriagent-Mac.dmg**](https://github.com/clodeku/myriagent/releases/latest/download/Myriagent-Mac.dmg) |
+| **MyriagentHub**（選用）<br>多電腦同步、手機與瀏覽器操作；挑**一台**長時間開機的電腦裝，Windows 或 Mac 都可以 | [**MyriagentHub-Windows-Setup.exe**](https://github.com/clodeku/myriagent/releases/latest/download/MyriagentHub-Windows-Setup.exe) | [**MyriagentHub-Mac.dmg**](https://github.com/clodeku/myriagent/releases/latest/download/MyriagentHub-Mac.dmg) |
+
+- 只用一台電腦：裝桌面 app 就好。桌面 app 與 Hub 的平台可以混搭（例如 Hub 裝在 Mac mini，電腦有 Windows 也有 Mac）。
+- Hub 另外需要一個網域名稱與從網際網路連得到的 TCP 443，準備事項與安裝步驟見 [架設 MyriagentHub](docs/hub-setup.md)。
+- **第一次打開會看到系統的警告**：安裝檔沒有向微軟或蘋果購買的簽章。Windows 按「其他資訊 → 仍要執行」；Mac 到「系統設定 → 隱私權與安全性」按「仍要打開」。每個檔的 SHA-256 在[發佈頁](https://github.com/clodeku/myriagent/releases/latest)的 `SHA256SUMS.txt`。
+
 ## 功能特色
 
 **多家代理、多個帳戶**
@@ -36,7 +49,7 @@ Clode Myriagent 是 **Windows 與 Mac** 的桌面程式（同一份 .NET 10 原�
 - 能不能被遠端操作，由每台電腦自己決定：不接受、只能查看或可以操作。
 - 對話裡的代理可以用 `myriagent-remote` 在其他配對的電腦執行主控台指令。被操作的那台要先在本機開啟這個功能，高風險指令還要那台的人在現場同意。
 - 協作人：建立帳號密碼，把指定的對話分享給別人一起用。
-- app 自我更新：用你自己的金鑰簽章發佈新版，所有電腦會自動更新（見 [docs/release.md](docs/release.md)）。
+- 自動更新：從這個 repo 的 Releases 下載安裝的 app 與 Hub 會自己更新；用你自己的金鑰簽章、從自己的 Hub 發佈也可以（見 [docs/release.md](docs/release.md)）。
 
 **其他**
 - 排程頁：管理代理替你建立的排程（Windows 工作排程器、Mac 的 launchd），失敗時通知並自動請代理診斷；也能設定定時訊息，代理在對話裡可以用 `myriagent-schedule` 自己建立。
@@ -61,19 +74,27 @@ Clode Myriagent 是 **Windows 與 Mac** 的桌面程式（同一份 .NET 10 原�
 ```
 
 - **桌面 app** 不需要 Hub 也能完整使用。只在你配對之後，才會載入同步元件並連線。
-- **MyriagentHub** 只在 Windows 上執行，是 ASP.NET Core 的 Windows 服務（Kestrel 直接聽 443）。它內建 ACME，會自動申請與續期 Let's Encrypt 憑證，資料庫是 SQLite，每天自動備份。
+- **MyriagentHub** 可以裝在 Windows（Windows 服務）或 Mac（launchd 的系統服務），兩種是同一份 ASP.NET Core 程式（Kestrel 直接聽 443）。它內建 ACME，會自動申請與續期 Let's Encrypt 憑證，資料庫是 SQLite，每天自動備份。
 - Claude、Codex 等 AI 帳戶的憑證永遠不離開它所在的電腦。伺服器收到的是帳戶清單、用量數字與對話內容；上傳之前，桌面會先遮蔽常見格式的權杖與金鑰。
 
 ## 系統需求
 
-| 項目 | 桌面 app（Windows） | 桌面 app（Mac） | MyriagentHub |
-|---|---|---|---|
-| 作業系統 | Windows 10 22H2／Windows 11（x64） | macOS 14 以上、Apple 晶片（Intel 的 Mac 沒有） | Windows 10／11 或 Windows Server 2019 以上（x64），長時間開機 |
-| 執行環境 | .NET 10 Desktop Runtime、WebView2 Runtime（Windows 11 內建） | app 自帶，不需另外安裝 | 自含式發佈，不需另外安裝 |
-| 建置 | .NET 10 SDK、git | .NET 10 SDK、Xcode、git | .NET 10 SDK、git |
-| 其他 | 至少一種代理 CLI 與它的訂閱帳戶 | 同左 | 一個網域名稱、從網際網路連得到的 TCP 443 |
+| 項目 | 桌面 app（Windows） | 桌面 app（Mac） | MyriagentHub（Windows） | MyriagentHub（Mac） |
+|---|---|---|---|---|
+| 作業系統 | Windows 10 22H2／Windows 11（x64） | macOS 14 以上、Apple 晶片（Intel 的 Mac 沒有） | Windows 10／11 或 Windows Server 2019 以上（x64） | 同左邊的 Mac |
+| 執行環境 | 安裝檔自帶 .NET；WebView2 Runtime（Windows 11 內建） | app 自帶 | 自帶 | 自帶 |
+| 其他 | 至少一種代理 CLI 與它的訂閱帳戶 | 同左 | 長時間開機、一個網域名稱、從網際網路連得到的 TCP 443、安裝時要系統管理員 | 同左 |
+| 從原始碼建置 | .NET 10 SDK、git | .NET 10 SDK、Xcode、git | .NET 10 SDK、git | 以安裝檔安裝；自己建要一台 Windows 加一台有 Xcode 的 Mac |
 
 ## 快速開始
+
+從上面的[下載安裝](#下載安裝)裝好桌面 app。第一次開啟後：
+
+1. 在「儀表板」確認自動加入的帳戶。要新增帳戶，按「新增帳戶」登入 Claude Code、Codex、Grok 或 Antigravity。還沒安裝 CLI 的話，可以到「設定 → CLI」安裝。
+2. 按「新對話」，選帳戶與工作資料夾，開始對話。
+3. 想要開機自動啟動，在「設定 → 一般」打開。
+
+想從原始碼執行：
 
 ```powershell
 git clone https://github.com/clodeku/myriagent.git
@@ -82,7 +103,7 @@ dotnet build Myriagent.slnx -c Release
 dotnet run --project src/Myriagent -c Release
 ```
 
-Mac 上建出 app 與安裝用的磁碟映像（DMG）：
+Mac 上建出 app 與磁碟映像（DMG）：
 
 ```bash
 git clone https://github.com/clodeku/myriagent.git
@@ -90,11 +111,7 @@ cd myriagent
 tools/mac/build-on-mac.sh        # 輸出在 out/mac，把 app 拖進「應用程式」就好
 ```
 
-第一次開啟後：
-
-1. 在「儀表板」確認自動加入的帳戶。要新增帳戶，按「新增帳戶」登入 Claude Code、Codex、Grok 或 Antigravity。還沒安裝 CLI 的話，可以到「設定 → CLI」安裝。
-2. 按「新對話」，選帳戶與工作資料夾，開始對話。
-3. 想要固定安裝、開機自動啟動、自動更新：在「設定 → 版本與更新」選「安裝到這台電腦」（Mac 是放進「應用程式」）。
+自己建出來的是開發版，不會自動更新。
 
 完整步驟見 **[安裝文件](docs/install.md)**；要讓多台電腦同步、用手機操作，見 **[架設 MyriagentHub](docs/hub-setup.md)**。
 
@@ -104,8 +121,8 @@ tools/mac/build-on-mac.sh        # 輸出在 out/mac，把 app 拖進「應用�
 |---|---|
 | [docs/install.md](docs/install.md) | 桌面 app 的安裝、更新、資料位置與移除 |
 | [docs/usage.md](docs/usage.md) | 使用說明：帳戶、對話、儀表板、排程、同步、遠端操作與設定 |
-| [docs/hub-setup.md](docs/hub-setup.md) | 架設 MyriagentHub：網域與憑證、安裝、更新、配對、備份、還原、疑難排解 |
-| [docs/release.md](docs/release.md) | 用自己的金鑰簽章並發佈桌面版，讓所有電腦自動更新 |
+| [docs/hub-setup.md](docs/hub-setup.md) | 架設 MyriagentHub（Windows 或 Mac）：網域與憑證、安裝、自動更新、配對、備份、還原、疑難排解 |
+| [docs/release.md](docs/release.md) | 發佈新版：四個安裝檔與 GitHub Releases、用自己的金鑰簽章、從自己的 Hub 發佈 |
 | [docs/development.md](docs/development.md) | 開發：專案結構、建置與測試、程式風格 |
 | [docs/web-protocol.md](docs/web-protocol.md) | 網頁 ↔ 桌面宿主的訊息協定 |
 | [docs/sync-protocol.md](docs/sync-protocol.md) | 桌面 ↔ MyriagentHub 的同步協定 |
@@ -117,13 +134,15 @@ tools/mac/build-on-mac.sh        # 輸出在 out/mac，把 app 拖進「應用�
 src/Myriagent             桌面 app（WinForms＋WebView2；網頁介面在 Web/）
 src/Myriagent.Mac         Mac 版：編譯同一份桌面原始碼，另放 Mac 的視窗、程序與安裝實作
 src/Myriagent.Protocol    桌面與伺服器共用的模型、規則與協定 DTO
-src/MyriagentHub          同步伺服器（ASP.NET Core Windows 服務）
+src/MyriagentHub          同步伺服器（ASP.NET Core；Windows 服務或 Mac 的 launchd 服務）
+src/MyriagentHubUpdater   Hub 的安裝、自動更新、退回與移除（跟著 Hub 一起裝）
 src/MyriagentRemote       myriagent-remote：代理在其他電腦執行指令的命令列工具
 src/MyriagentSchedule     myriagent-schedule：代理建立定時訊息的命令列工具
 tests/                    單元與整合測試（xUnit）
 tools/hub                 Hub 主機的安裝與更新腳本
 tools/deploy              Hub 發佈套件的打包與安裝（健康閘門、自動回滾）
-tools/release、release-tool  桌面版的打包、簽章與送件
+tools/hub-setup           Hub 的安裝檔（Windows 的 exe、Mac 的 DMG）
+tools/release、release-tool  打包、簽章、發佈到 GitHub Releases 或送進自己的 Hub
 tools/setup               把桌面 app 包成一個 exe 的安裝程式（自帶 .NET；單機版或一般版）
 tools/mac                 Mac 版的建置（app 包、簽章、DMG）、測試與換版的端到端
 tools/ui-probe、hub-e2e…   介面探針與端到端測試

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace MyriagentHub.Ops;
 
@@ -92,11 +93,31 @@ internal sealed class OpsMetrics(TimeProvider time)
                     lastCpuSampleTicks = ticks;
                 }
             }
-            var sample = new ProcessSample(time.GetUtcNow().ToUnixTimeMilliseconds(), process.PrivateMemorySize64, process.WorkingSet64, process.Threads.Count, cpuPercent, window);
+            var sample = new ProcessSample(time.GetUtcNow().ToUnixTimeMilliseconds(), PrivateBytesOf(process), process.WorkingSet64, process.Threads.Count, cpuPercent, window);
             Volatile.Write(ref last, sample);
             return sample;
         }
     }
+
+    /// <summary>
+    /// 程序的私有記憶體。.NET 在 Mac 上的 PrivateMemorySize64 一律是 0（記憶體保險絲就永遠不會動作）：改問系統的 phys_footprint，
+    /// 也就是「活動監視器」的「記憶體」那一欄
+    /// </summary>
+    private static long PrivateBytesOf(Process process)
+    {
+        if (!OperatingSystem.IsMacOS())
+            return process.PrivateMemorySize64;
+        var usage = new byte[RusageV0Bytes];
+        return proc_pid_rusage(process.Id, 0, usage) == 0 ? BitConverter.ToInt64(usage, RusagePhysFootprintOffset) : process.WorkingSet64;
+    }
+
+    /// <summary>rusage_info_v0：uuid（16 位元組）之後是 user、system、pkg_idle_wkups、interrupt_wkups、pageins、wired、resident、phys_footprint、start、exit</summary>
+    private const int RusageV0Bytes = 16 + 10 * sizeof(ulong);
+
+    private const int RusagePhysFootprintOffset = 16 + 7 * sizeof(ulong);
+
+    [DllImport("libSystem.dylib")]
+    private static extern int proc_pid_rusage(int pid, int flavor, [Out] byte[] usage);
 
     private void Trim(long now)
     {

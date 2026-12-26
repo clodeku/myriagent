@@ -1,10 +1,12 @@
 using System.Net;
 using MyriagentHub.Data;
 using MyriagentHub.Hosting;
+using MyriagentHub.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.Identity;
 
 namespace MyriagentHub.Auth;
@@ -22,10 +24,19 @@ internal static class AuthServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddHubAuth(this IServiceCollection services, HubOptions options, HubPaths paths)
     {
-        // Data Protection 金鑰：固定放資料根、以 DPAPI LocalMachine 加密（原型是明文，啟動會警告）
-        services.AddDataProtection()
-            .PersistKeysToFileSystem(new DirectoryInfo(paths.DataProtectionKeysDir))
-            .ProtectKeysWithDpapi(protectToLocalMachine: true)
+        // Data Protection 金鑰：固定放資料根、以 DPAPI LocalMachine 加密（原型是明文，啟動會警告）；Mac 沒有 DPAPI，由 SecretXmlRepository 整檔加密
+        var dataProtection = services.AddDataProtection();
+        if (OperatingSystem.IsWindows())
+        {
+            dataProtection.PersistKeysToFileSystem(new DirectoryInfo(paths.DataProtectionKeysDir)).ProtectKeysWithDpapi(protectToLocalMachine: true);
+        }
+        else
+        {
+            services.AddOptions<KeyManagementOptions>().Configure<ILogger<SecretXmlRepository>>((o, log) => o.XmlRepository = new SecretXmlRepository(paths.DataProtectionKeysDir, log));
+            // 沒有登記 IXmlEncryptor 就會警告「金鑰可能沒有加密」：檔案在存放那一層已經加密
+            services.AddLogging(l => l.AddFilter("Microsoft.AspNetCore.DataProtection.KeyManagement.XmlKeyManager", LogLevel.Error));
+        }
+        dataProtection
             // 改名（MyriagentHub → MyriagentHub，2026-10-30）之前的值：金鑰環以它隔離，改了既有的 cookie 與工作階段票證都解不開
             .SetApplicationName("MyriagentHub");
 

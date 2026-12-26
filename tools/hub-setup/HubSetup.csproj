@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Hub 的 Windows 安裝程式（單一個 exe）：內含 Hub 套件的三個檔（zip、manifest、簽章），解到只有系統管理員寫得進去的資料夾後
+    執行裡面的 MyriagentHubUpdater install（它驗簽章、建服務、啟動、確認正常、登記自動更新）。
+    用 .NET Framework 4.8：Windows 10（1903 起）、11 與 Windows Server 2022 內建，使用者什麼都不必先裝。
+    不單獨建置：由 New-HubSetup.ps1 以 -p:PackageDir=<資料夾> -p:PackageStem=<檔名開頭> -p:Version=<版本> 建置（沒給也建得起來，只是執行時說沒有內含程式）。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>MyriagentHubSetup</RootNamespace>
+    <AssemblyName>MyriagentHubSetup</AssemblyName>
+    <Product>Myriagent Hub</Product>
+    <AssemblyTitle>Myriagent Hub Setup</AssemblyTitle>
+    <Company></Company>
+    <Copyright></Copyright>
+    <ApplicationIcon>..\..\src\Myriagent\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(PackageDir)' != ''">
+    <EmbeddedResource Include="$(PackageDir)\$(PackageStem).zip" LogicalName="package/$(PackageStem).zip" Link="package.zip" />
+    <EmbeddedResource Include="$(PackageDir)\$(PackageStem).manifest.json" LogicalName="package/$(PackageStem).manifest.json" Link="package.manifest.json" />
+    <EmbeddedResource Include="$(PackageDir)\$(PackageStem).manifest.sig" LogicalName="package/$(PackageStem).manifest.sig" Link="package.manifest.sig" />
+  </ItemGroup>
+
+</Project>

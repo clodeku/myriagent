@@ -4,6 +4,7 @@
     <Project Path="src/Myriagent/Myriagent.csproj" />
     <Project Path="src/Myriagent.Mac/Myriagent.Mac.csproj" />
     <Project Path="src/MyriagentHub/MyriagentHub.csproj" />
+    <Project Path="src/MyriagentHubUpdater/MyriagentHubUpdater.csproj" />
     <Project Path="src/MyriagentRemote/MyriagentRemote.csproj" />
     <Project Path="src/MyriagentSchedule/MyriagentSchedule.csproj" />
     <Project Path="src/MyriagentDeskService/MyriagentDeskService.csproj" />
@@ -13,5 +14,6 @@
     <Project Path="tests/Myriagent.Tests/Myriagent.Tests.csproj" />
     <Project Path="tests/Myriagent.Mac.Tests/Myriagent.Mac.Tests.csproj" />
     <Project Path="tests/MyriagentHub.Tests/MyriagentHub.Tests.csproj" />
+    <Project Path="tests/MyriagentHubUpdater.Tests/MyriagentHubUpdater.Tests.csproj" />
   </Folder>
 </Solution>

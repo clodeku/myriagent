@@ -222,8 +222,8 @@ if (Confirm-Change $ServiceName 'failure actions restart 5s/30s/120s (reset 1 da
 # ------------------------------------------------------------------------------------------------
 # 5. Firewall
 # ------------------------------------------------------------------------------------------------
-Write-Step '5. Firewall rule MyriagentHub-HTTPS-In (TCP 443, service-scoped)'
-$ruleName = 'MyriagentHub-HTTPS-In'
+Write-Step ('5. Firewall rule {0}-HTTPS-In (TCP 443, service-scoped)' -f $ServiceName)
+$ruleName = '{0}-HTTPS-In' -f $ServiceName
 $existing = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
 $ruleDisplay = 'Myriagent Hub HTTPS (TCP 443)'
 $ruleArgs = @{

@@ -222,13 +222,17 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
             Settings.GrokAccountAdded = true;
             Settings.Save();
         }
-        // app 自我更新：已配對的電腦向伺服器的發佈來源（U3 的 HubReleaseSource，裝置的存取權杖）檢查新版；update-e2e 照舊用本機假來源（設計 8.2）
+        // app 自我更新：已配對的電腦向伺服器的發佈來源（U3 的 HubReleaseSource，裝置的存取權杖）檢查新版；給所有人下載的安裝檔另外看公開發佈
+        // （GitHub，PublicReleaseSource；不必配對，兩邊都有時取比較新的）；update-e2e 照舊用本機假來源（設計 8.2）
         var managed = appStartup.ManagedRelease;
         var sync = Sync;
+        var hubSource = new HubReleaseSource(() => sync.ReleaseHttp);
+        var publicSource = PublicReleaseSource.Create();
         updateManager = new AppUpdateManager(appStartup.Layout, AppVersionInfo.Current,
-            UpdateEnvironment.E2ESource is { } e2eSource ? new FileReleaseSource(e2eSource) : new HubReleaseSource(() => sync.ReleaseHttp),
+            UpdateEnvironment.E2ESource is { } e2eSource ? new FileReleaseSource(e2eSource)
+                : publicSource is null ? hubSource : new CombinedReleaseSource(hubSource, publicSource),
             () => InstallLayoutRules.Evaluate(managed != null, appStartup.UsesDefaultData, Settings.AutoUpdateApp, paired: sync.IsPairedSnapshot,
-                hasTestSource: UpdateEnvironment.E2ESource != null, e2e: UpdateEnvironment.IsE2E),
+                hasTestSource: UpdateEnvironment.E2ESource != null, e2e: UpdateEnvironment.IsE2E, hasPublicSource: publicSource != null),
             ReleaseKeys.Trusted(allowTestKey: UpdateEnvironment.IsE2E), new RegistryRuntimeProbe());
         updateCoordinator = new AppUpdateCoordinator(Hub, updateManager, this, appStartup.Layout, AppPaths.Root, managed, appStartup.UsesDefaultData,
             UpdateEnvironment.E2EFast ? AppUpdateTimings.E2E : AppUpdateTimings.Normal);

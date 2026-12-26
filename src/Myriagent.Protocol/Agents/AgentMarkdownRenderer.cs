@@ -241,15 +241,16 @@ internal static partial class AgentMarkdownRenderer
            && !url.StartsWith(Origin, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 這個完整路徑算不算：這台的寫法一律算；<paramref name="any"/>（其他電腦的項目）時另一種寫法也算，但「/」開頭的要是 Mac 常見的根
-    /// （<see cref="IsKnownPosixPath"/>）——回覆裡「/docs/x」多半是網站的路徑
+    /// 這個完整路徑算不算：平常只認這台的寫法；<paramref name="any"/>（其他電腦的項目、伺服器）時兩種都認，但「/」開頭的要是 Mac 常見的根
+    /// （<see cref="IsKnownPosixPath"/>）——回覆裡「/docs/x」多半是網站的路徑。<paramref name="any"/> 時不看這台是什麼：
+    /// 同一則訊息在 Windows 與 Mac 的伺服器上渲染出來要一樣
     /// </summary>
     private static bool Accepts(string path, bool any) => LocalPathRules.StyleOf(path) switch
     {
         null => false,
-        var style when style == LocalPathRules.Host => true,
-        LocalPathStyle.Windows => any,
-        _ => any && IsKnownPosixPath(path),
+        var style when !any => style == LocalPathRules.Host,
+        LocalPathStyle.Windows => true,
+        _ => IsKnownPosixPath(path),
     };
 
     /// <summary>Mac 上檔案會在的根：文字裡直接寫出的「/…」只有這些才當成檔案（「/usage」「/api/v1/x」是指令與網址）</summary>

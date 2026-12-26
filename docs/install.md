@@ -1,6 +1,25 @@
 # 安裝 Clode Myriagent（桌面 app）
 
-這份文件說明怎麼在一台電腦上建置、安裝與更新桌面 app。第 1～7 節是 Windows，**Mac 版見第 9 節**；第 8 節的安全須知兩種都適用。只用一台電腦的話，看完這份就能開始使用；要讓多台電腦同步、用手機操作，另外照 [hub-setup.md](hub-setup.md) 架設 MyriagentHub。
+**多數人只需要下面這一節**：下載安裝檔、安裝，之後會自動更新。第 1 節起說明從原始碼建置與安裝；第 6～8 節（資料位置、移除、安全須知）兩種安裝方式都適用，Mac 的差別在第 9 節。只用一台電腦的話，看完這份就能開始使用；要讓多台電腦同步、用手機操作，另外照 [hub-setup.md](hub-setup.md) 架設 MyriagentHub。
+
+## 下載安裝檔（建議）
+
+| 平台 | 安裝檔 | 需要 |
+|---|---|---|
+| Windows | [Myriagent-Windows-Setup.exe](https://github.com/clodeku/myriagent/releases/latest/download/Myriagent-Windows-Setup.exe) | Windows 10 22H2 或 Windows 11，x64；不需要系統管理員，也不必先裝 .NET |
+| Mac | [Myriagent-Mac.dmg](https://github.com/clodeku/myriagent/releases/latest/download/Myriagent-Mac.dmg) | macOS 14 以上、Apple 晶片（M 系列） |
+
+**Windows**：執行安裝檔，按「安裝」就好，裝完會自動開啟；之後從開始選單的「Clode Myriagent」開啟。第一次執行時 SmartScreen 會警告（安裝檔沒有程式碼簽章），按「其他資訊 → 仍要執行」。
+
+**Mac**：打開 `.dmg`，把「Clode Myriagent」拖進「應用程式」，之後從那裡開啟。第一次會被系統擋下（沒有 Apple 的公證）：到「系統設定 → 隱私權與安全性」，往下找到它、按「仍要打開」。
+
+想確認下載的檔沒有被動過，可以和[發佈頁](https://github.com/clodeku/myriagent/releases/latest)的 `SHA256SUMS.txt` 比對：Windows 用 `Get-FileHash <檔案>`，Mac 用 `shasum -a 256 <檔案>`。
+
+**自動更新**：app 每幾個小時檢查一次 GitHub 的發佈，在背景下載並驗證簽章，等你沒在使用時換版（怎麼換見第 5 節）。不想自動更新，可以在「設定 → 版本與更新」關掉。重新下載安裝檔再裝一次也可以，帳戶與對話都會保留。
+
+還需要至少一種代理 CLI（第 1 節的「代理 CLI」）；可以先不裝，開啟 app 後在「設定 → CLI」安裝。
+
+用安裝檔裝的 Windows 版不含「鎖定畫面支援」這個選用服務（從其他電腦遠端桌面時操作鎖定畫面用），其他功能相同；需要它的話，請照第 4 節從原始碼安裝。
 
 ## 1. 準備
 
@@ -85,15 +104,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup/New-Setup.ps1   
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup/New-Setup.ps1 -Edition full   # 一般的 app（可以配對 Hub）
 ```
 
+一般使用者直接用上面「下載安裝檔」那一份就好；這裡是要發給別人自己改過的版本、或不連任何伺服器的單機版時用。這樣建的安裝檔不會看 GitHub，不會自己更新（要的話照 [release.md](release.md) 的「公開發佈」）。
+
 輸出在 `out\setup\`（安裝檔與 `setup.json`）。對方執行安裝檔、按「安裝」就好；已經裝過的話會換成這一版，帳戶與對話都保留。安裝檔沒有程式碼簽章，第一次執行時 Windows SmartScreen 會警告。Mac 的 DMG 用 `tools/mac/Build-MacApp.ps1` 或 `tools/mac/build-on-mac.sh` 建（第 9 節）。單機版與一般版的差別、運作方式與測試方法見 [tools/setup/README.md](../tools/setup/README.md)；要放在自己的 Hub 給人下載，見 [hub-setup.md](hub-setup.md) 的「放安裝檔給人下載」。
 
 ## 5. 更新
 
-### 有 MyriagentHub 的話：自動更新
+### 用安裝檔裝的，或配對了會發佈新版的 Hub：自動更新
 
-配對到你的 Hub、而且你用自己的金鑰發佈新版之後，每台電腦會在背景下載並驗證簽章，等你沒在使用時，讓所有對話停在安全點再換版。新版通過健康檢查才算數；失敗或之後連續閃退，會自動退回前一版。換版後，停下的對話會自動接續。設定方法見 [release.md](release.md)。
+用安裝檔裝的看這個專案在 GitHub 的發佈；配對到 Hub、而且 Hub 的主人用自己的金鑰發佈新版時，也看 Hub 的（[release.md](release.md)），取比較新的那一版。每台電腦在背景下載並驗證簽章，等你沒在使用時，讓所有對話停在安全點再換版。新版通過健康檢查才算數；失敗或之後連續閃退，會自動退回前一版。換版後，停下的對話會自動接續。
 
-### 沒有 Hub：手動更新
+### 從原始碼安裝、沒有 Hub：手動更新
 
 ```powershell
 git pull
@@ -149,9 +170,11 @@ tools/mac/build-on-mac.sh                       # 一般的 app，輸出在 out/
 EDITION=standalone tools/mac/build-on-mac.sh    # 單機版（不配對、不同步、不自動更新）
 ```
 
-這樣建出來的是開發版：功能完整，但不會自己更新。要讓 Mac 也自動更新，由有簽章金鑰的 Windows 電腦連同 Mac 的套件一起發佈（[release.md](release.md) 的「Mac 版」）。
+這樣建出來的是開發版：功能完整，但不會自己更新。下載的安裝檔會。
 
 ### 安裝
+
+下載的與自己建的裝法一樣：
 
 1. 打開 `.dmg`，把「Clode Myriagent」拖進「應用程式」，之後從那裡開啟。
 2. 從網路下載的 app 第一次打開會被系統擋下（app 沒有 Apple 的公證）：到「系統設定 → 隱私權與安全性」，往下找到這個 app、按「仍要打開」。自己建的、用 `scp` 或隨身碟拿過去的通常不會。

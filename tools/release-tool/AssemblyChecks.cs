@@ -20,20 +20,27 @@ internal static class AssemblyChecks
     private const string InformationalVersionAttribute = "System.Reflection.AssemblyInformationalVersionAttribute";
     private const string MetadataAttribute = "System.Reflection.AssemblyMetadataAttribute";
 
-    /// <summary>通過回 null，否則回第一個不符的原因。Mac 的發佈資料夾是整個 app 包，組件在 Contents/Resources/app</summary>
-    public static string? Check(string publishDir, string release, string commit, string? platform = null)
+    /// <summary>主程式的組件檔名</summary>
+    public static string DllOf(ReleaseProduct product) => AssemblyNameOf(product) + ".dll";
+
+    private static string AssemblyNameOf(ReleaseProduct product) => product == ReleaseProduct.Desktop ? DesktopAssemblyName : product.Name;
+
+    /// <summary>通過回 null，否則回第一個不符的原因。Mac 的桌面發佈資料夾是整個 app 包，組件在 Contents/Resources/app</summary>
+    public static string? Check(string publishDir, string release, string commit, string? platform = null, ReleaseProduct? product = null)
     {
+        product ??= ReleaseProduct.Desktop;
+        var (name, file) = (AssemblyNameOf(product), DllOf(product));
         if (!ReleaseIdentity.TryParseRelease(release, out var identity))
             return $"release 格式不對：{release}";
         if (!Versioning.IsCommit(commit) || !commit.StartsWith(identity!.Build, StringComparison.Ordinal))
             return "commit 必須是 40 個小寫十六進位字，而且以 release 的 build 開頭";
         var root = Path.GetFullPath(publishDir);
-        var entry = ReleasePackageRules.EntryOf(platform);
+        var entry = product.EntryOf(platform);
         if (!File.Exists(Path.Combine(root, entry)))
             return $"發佈資料夾沒有 {entry}：{root}";
-        var dll = platform == ReleasePlatforms.Mac ? Path.Combine(root, "Contents", "Resources", "app", DesktopDll) : Path.Combine(root, DesktopDll);
+        var dll = platform == ReleasePlatforms.Mac && product == ReleaseProduct.Desktop ? Path.Combine(root, "Contents", "Resources", "app", file) : Path.Combine(root, file);
         if (!File.Exists(dll))
-            return $"發佈資料夾沒有 {DesktopDll}：{root}";
+            return $"發佈資料夾沒有 {file}：{root}";
         AssemblyFacts facts;
         try
         {
@@ -41,19 +48,19 @@ internal static class AssemblyChecks
         }
         catch (BadImageFormatException ex)
         {
-            return $"{DesktopDll} 讀不出組件中繼資料：{ex.Message}";
+            return $"{file} 讀不出組件中繼資料：{ex.Message}";
         }
-        if (facts.Name != DesktopAssemblyName)
-            return $"{DesktopDll} 的組件名稱是 {facts.Name}，不是 {DesktopAssemblyName}";
+        if (facts.Name != name)
+            return $"{file} 的組件名稱是 {facts.Name}，不是 {name}";
         // 比對不分大小寫：比 app 本身（ReleaseKeys.TestKeySpki 以序數比對）嚴格
         if (facts.Metadata.Any(m => string.Equals(m.Key, ReleaseKeys.TestKeyMetadata, StringComparison.OrdinalIgnoreCase)))
-            return $"{DesktopDll} 帶著測試金鑰的中繼資料 {ReleaseKeys.TestKeyMetadata}：正式發佈不可用 -p:MyriagentUpdateTestKeySpki 建置";
+            return $"{file} 帶著測試金鑰的中繼資料 {ReleaseKeys.TestKeyMetadata}：正式發佈不可用 -p:MyriagentUpdateTestKeySpki 建置";
         var expected = $"{identity.Version}+{commit}";
         if (facts.InformationalVersion != expected)
-            return $"{DesktopDll} 的 InformationalVersion 是「{facts.InformationalVersion ?? "（沒有）"}」，應該是「{expected}」";
+            return $"{file} 的 InformationalVersion 是「{facts.InformationalVersion ?? "（沒有）"}」，應該是「{expected}」";
         var fromAssembly = ReleaseIdentity.FromInformationalVersion(facts.InformationalVersion, facts.Version);
         if (fromAssembly.IsDev || fromAssembly.Release != release)
-            return $"{DesktopDll} 的版本解讀成 {fromAssembly.Release}，不是 {release}";
+            return $"{file} 的版本解讀成 {fromAssembly.Release}，不是 {release}";
         return null;
     }
 

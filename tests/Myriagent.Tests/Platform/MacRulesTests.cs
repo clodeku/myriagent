@@ -390,12 +390,13 @@ public sealed class MacRulesTests
     {
         const string selfContained = """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.16"}]}}""";
         const string dependent = """{"runtimeOptions":{"frameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"},{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}]}}""";
-        ReleaseRuntimeRules.TryReadMinRuntime(selfContained, out var runtime, out _, ReleasePlatforms.Mac).Should().BeTrue();
+        ReleaseRuntimeRules.TryReadMinRuntime(selfContained, out var runtime, out _, bundled: true).Should().BeTrue();
+        ReleaseRuntimeRules.IsBundled(runtime!).Should().BeTrue();
         runtime!.Name.Should().Be("Microsoft.NETCore.App");
         runtime.Version.ToString().Should().Be("10.0.16");
-        ReleaseRuntimeRules.TryReadMinRuntime(dependent, out _, out var error, ReleasePlatforms.Mac).Should().BeFalse();
+        ReleaseRuntimeRules.TryReadMinRuntime(dependent, out _, out var error, bundled: true).Should().BeFalse();
         error.Should().Contain("自帶 .NET");
-        ReleaseRuntimeRules.TryReadMinRuntime(selfContained, out _, out _).Should().BeFalse("Windows 的一律用裝好的 .NET");
+        ReleaseRuntimeRules.TryReadMinRuntime(selfContained, out _, out _).Should().BeFalse("Windows 的要明確說自帶才收");
         ReleaseRuntimeRules.TryReadMinRuntime(dependent, out _, out _).Should().BeTrue();
     }
 }

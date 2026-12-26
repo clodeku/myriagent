@@ -47,7 +47,7 @@ internal sealed class HubProcess : IDisposable
     /// <param name="settings">另外的設定（同 <see cref="HubTestHost.StartAsync"/> 的 settings，例如打開記錄檔）</param>
     public static async Task<HubProcess> StartAsync(string dataDir, int port, TimeSpan? timeout = null, string? exe = null, IDictionary<string, string?>? settings = null)
     {
-        exe ??= Path.Combine(AppContext.BaseDirectory, "MyriagentHub.exe");
+        exe ??= Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "MyriagentHub.exe" : "MyriagentHub");
         if (!File.Exists(exe))
             throw new FileNotFoundException("找不到 MyriagentHub.exe（測試輸出資料夾的由專案參考複製過來；舊組建見 src/MyriagentHub/README.md 的 MYRIAGENT_SYNC_OLD_HUB）", exe);
         var info = new ProcessStartInfo(exe)

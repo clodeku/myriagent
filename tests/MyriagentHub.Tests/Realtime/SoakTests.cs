@@ -250,7 +250,7 @@ public sealed class SoakTests(ITestOutputHelper output)
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    LastError = $"連線：{ex.GetType().Name} {ex.Message}";
+                    LastError = $"連線：{ex.GetType().Name} {ex.Message}（{ex.GetBaseException().GetType().Name} {ex.GetBaseException().Message}）";
                     await Task.Delay(100, cancellationToken);
                     continue;
                 }
@@ -284,7 +284,7 @@ public sealed class SoakTests(ITestOutputHelper output)
                     catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
                         // 伺服器被結束（呼叫失敗或連線關閉）：重連
-                        LastError = $"交握或傳送：{ex.GetType().Name} {ex.Message}";
+                        LastError = $"交握或傳送：{ex.GetType().Name} {ex.Message}（{ex.GetBaseException().GetType().Name} {ex.GetBaseException().Message}）";
                     }
                 }
             }

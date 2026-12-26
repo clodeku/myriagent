@@ -28,7 +28,7 @@ public sealed class AppReleaseInterfaceTests
 
     private static string Script => RepoFiles.Combine("tools", "release", "Publish-DesktopRelease.ps1");
 
-    [Fact]
+    [WindowsFact]
     public async Task 收件匣路徑與回執格式是腳本認的那一份()
     {
         var script = await File.ReadAllTextAsync(Script);
@@ -72,7 +72,7 @@ public sealed class AppReleaseInterfaceTests
         }
     }
 
-    [Fact]
+    [WindowsFact]
     public async Task 真的腳本對行程內主機送件成功()
     {
         using var fixture = new ReleasePackageFixture();

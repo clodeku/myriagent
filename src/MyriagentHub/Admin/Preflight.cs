@@ -48,7 +48,7 @@ internal static class Preflight
                 ? new PreflightCheck("config.backup", false, backupProblem)
                 : new PreflightCheck("config.backup", true, string.Create(CultureInfo.InvariantCulture,
                     $"keepDaily={o.Backup.KeepDaily} keepWeekly={o.Backup.KeepWeekly} maxTotalBytes={o.Backup.MaxTotalBytes} minFreeBytes={o.Backup.MinFreeBytes}")));
-            checks.Add(FromTry("config.cert_store", () => HostingRules.UseCertificateStore(o.Tls.CertStore, isProduction: true) ? "store" : "file"));
+            checks.Add(FromTry("config.cert_store", () => HostingRules.UseCertificateStore(o.Tls.CertStore, isProduction: true, OperatingSystem.IsWindows()) ? "store" : "file"));
             checks.Add(FromTry("config.deploy_drain_max_seconds", () => DrainRules.ValidateDeployDrainMaxSeconds(o.Deploy.DrainMaxSeconds).ToString(CultureInfo.InvariantCulture)));
             checks.Add(ConversationSettingsRules.Validate(o.Conversations) is { } conversationProblem
                 ? new PreflightCheck("config.conversations", false, conversationProblem)

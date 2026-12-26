@@ -37,7 +37,8 @@ internal static class HostingRules
     }
 
     /// <summary>
-    /// 資料根：--data 優先，其次 Hub:DataDir；都沒有時正式環境用 %ProgramData%\MyriagentHub，其他環境用內容根目錄下的 data。
+    /// 資料根：--data 優先，其次 Hub:DataDir；都沒有時正式環境用 %ProgramData%\MyriagentHub（Mac 是 /Library/Application Support/MyriagentHub，HostInfo），
+    /// 其他環境用內容根目錄下的 data。
     /// </summary>
     public static string ResolveDataDir(string? commandLineData, string? configuredDataDir, bool isProduction, string contentRoot, string programData)
     {
@@ -61,19 +62,23 @@ internal static class HostingRules
         throw new InvalidOperationException($"Hub:BindAddress 必須是 any、localhost 或 IP：{value}");
     }
 
-    /// <summary>TLS 憑證存放方式：有設定照設定；否則正式環境 store、其他 file</summary>
-    public static bool UseCertificateStore(string? configured, bool isProduction) =>
+    /// <summary>
+    /// TLS 憑證存放方式：有設定照設定；否則正式環境 store、其他 file。Mac 一律 file（store 是 Windows 的憑證存放區；
+    /// Mac 的 SslStream 從 PFX 匯入就能用，不像 SChannel 要先寫進使用者的金鑰存放區）
+    /// </summary>
+    public static bool UseCertificateStore(string? configured, bool isProduction, bool windows = true) =>
         string.IsNullOrWhiteSpace(configured)
-            ? isProduction
+            ? isProduction && windows
             : configured.Trim().ToLowerInvariant() switch
             {
+                "store" when !windows => throw new InvalidOperationException("Hub:Tls:CertStore 的 store 只有 Windows 有，Mac 請用 file"),
                 "store" => true,
                 "file" => false,
                 _ => throw new InvalidOperationException($"Hub:Tls:CertStore 必須是 store 或 file：{configured}"),
             };
 
-    /// <summary>唯讀隔離自檢：有設定照設定；否則只有以 Windows 服務執行時啟用</summary>
-    public static bool SelfTestEnabled(bool? configured, bool isWindowsService) => configured ?? isWindowsService;
+    /// <summary>唯讀隔離自檢：有設定照設定；否則只有以系統服務執行時啟用</summary>
+    public static bool SelfTestEnabled(bool? configured, bool isService) => configured ?? isService;
 }
 
 internal enum BindKind

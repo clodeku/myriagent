@@ -10,6 +10,7 @@
     (never deleted), build-<n>/ is this build (deleted afterwards unless -KeepRemote).
     Output: <Out>/<Name>.dmg and <Out>/app/ (the contents of the .app, for myriagent-release package --rid osx-arm64).
     Without -Release the result is a development build: it runs, but it does not update itself.
+    With -Repository (owner/name) an installed copy also updates itself from the GitHub Releases of that repository.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/mac/Build-MacApp.ps1 -Out out/mac
@@ -24,6 +25,7 @@ param(
     [string]$Release = '',
     [string]$Commit = '',
     [string]$Edition = '',
+    [string]$Repository = '',
     [string]$TestKeySpki = '',
     [string]$SshHost = 'mac',
     [string]$RemoteDir = 'myriagent-mac-build',
@@ -38,7 +40,7 @@ Set-StrictMode -Version 2.0
 if ($RepoDir) { $repo = (Get-Item -LiteralPath $RepoDir -Force).FullName.TrimEnd('\') }
 else { $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..\..') -Force).FullName.TrimEnd('\') }
 foreach ($pair in @(@($Name, '^[A-Za-z0-9 ]+$'), @($BundleId, '^[A-Za-z0-9.-]+$'), @($Version, '^([0-9]+\.[0-9]+\.[0-9]+)?$'), @($Release, '^[0-9A-Za-z.-]*$'),
-        @($Commit, '^([0-9a-f]{40})?$'), @($Edition, '^[a-z]*$'), @($RemoteDir, '^[A-Za-z0-9._-]+$'))) {
+        @($Commit, '^([0-9a-f]{40})?$'), @($Edition, '^[a-z]*$'), @($Repository, '^([A-Za-z0-9-]+/[A-Za-z0-9._-]+)?$'), @($RemoteDir, '^[A-Za-z0-9._-]+$'))) {
     if ($pair[0] -cnotmatch $pair[1]) { throw ('unexpected argument: {0}' -f $pair[0]) }
 }
 
@@ -55,6 +57,7 @@ $arguments = @('publish', $csproj, '-c', 'Release', '-r', 'osx-arm64', '--self-c
 if ($Version) { $arguments += ('-p:Version={0}' -f $Version) }
 if ($Commit) { $arguments += ('-p:SourceRevisionId={0}' -f $Commit) }
 if ($Edition) { $arguments += ('-p:AppEdition={0}' -f $Edition) }
+if ($Repository) { $arguments += ('-p:ReleaseRepository={0}' -f $Repository) }
 if ($TestKeySpki) { $arguments += ('-p:MyriagentUpdateTestKeySpki={0}' -f $TestKeySpki) }
 Invoke-Checked 'dotnet' $arguments
 
