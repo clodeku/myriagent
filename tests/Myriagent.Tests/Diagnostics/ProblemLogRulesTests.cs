@@ -51,8 +51,16 @@ public sealed class ProblemLogRulesTests
     [Fact]
     public void 種類太多時不無限長大()
     {
-        var names = Enumerable.Range(0, ProblemLogRules.MaxGroups + 50).Select(i => Entry("問題" + new string((char)('g' + i % 19), 1 + i / 19)));
+        var names = Enumerable.Range(0, ProblemLogRules.MaxGroups + 50).Select(i => Entry(Name(i)));
         ProblemLogRules.Group(names).Should().HaveCount(ProblemLogRules.MaxGroups);
+        var many = Enumerable.Range(0, ProblemLogRules.MaxGroups * 3).Select(i => Entry(Name(i), i));
+        var kept = ProblemLogRules.Group(many);
+        kept.Should().HaveCount(ProblemLogRules.MaxGroups);
+        kept[0].LastAt.Should().Be(T0.AddMinutes(ProblemLogRules.MaxGroups * 3 - 1), "滿了丟掉的是最久沒發生的，不是最新的");
+        kept[^1].LastAt.Should().Be(T0.AddMinutes(ProblemLogRules.MaxGroups * 2));
+
+        // 每個 i 一個名稱，等長（鍵只看前 200 個字）、不含數字與十六進位的字母（那些會被當成同一個問題）
+        static string Name(int i) => "問題" + string.Concat(new[] { i / 6859 % 19, i / 361 % 19, i / 19 % 19, i % 19 }.Select(d => (char)('g' + d)));
     }
 
     [Theory]

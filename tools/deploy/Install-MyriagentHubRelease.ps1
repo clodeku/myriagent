@@ -12,7 +12,8 @@
     Switch mode:   -SwitchTo <release>   (re-activate a release that is still in InstallRoot\releases)
 
     Exit codes:
-      0  deployed (or already current) and healthy
+      0  deployed (or already current) and healthy; a current release that is stopped, unhealthy or older than its
+         configuration file is restarted first
       1  refused before the service was touched (bad input, hash mismatch, preflight failed, another deploy running)
       2  deployment failed; the previous release is running again and healthy (or, on a first deployment, the
          service was left stopped)
@@ -57,6 +58,7 @@ param(
     [string]$HealthResolve = '',
     [int]$HealthTimeoutSec = 60,
     [int]$StopTimeoutSec = 30,
+    [int]$SlowStopTimeoutSec = 120,
     [int]$StartTimeoutSec = 30,
     [int]$DrainWaitSec = 10,
     [int]$PreflightTimeoutSec = 180,
@@ -69,6 +71,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $ProgressPreference = 'SilentlyContinue'
+# One line for the caller (MyriagentHubUpdater shows it): the default error text is wrapped at the console width.
+trap { [Console]::Out.WriteLine('ERROR ' + ($_.Exception.Message -replace '\s+', ' ')); exit 4 }
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # Without -HealthUrl / -HealthResolve the loopback health check uses Hub:ServerDomain and Hub:HttpsPort of the service config.
@@ -156,6 +160,13 @@ function Stop-Hub {
     if (-not $s -or $s.Status -eq 'Stopped') { return }
     if ($s.Status -ne 'StopPending') { $s.Stop() }
     $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds($StopTimeoutSec))
+}
+
+function Wait-HubStopped([int]$TimeoutSec) {
+    # A service that is still stopping cannot be started: wait until it has really stopped.
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-HubState) -eq 'StopPending' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+    return ((Get-HubState) -eq 'Stopped')
 }
 
 function Start-Hub {
@@ -250,7 +261,8 @@ function Test-StatusFile([string]$Name, [datetime]$SinceUtc) {
 function Invoke-Healthz {
     $body = [System.IO.Path]::GetTempFileName()
     try {
-        $a = @('-sS', '--max-time', '5', '-o', $body, '-w', '%{http_code}')
+        # --noproxy: with HTTPS_PROXY set, curl would ask the proxy for this computer's own service (--resolve is then ignored)
+        $a = @('-sS', '--noproxy', '*', '--max-time', '5', '-o', $body, '-w', '%{http_code}')
         if ($HealthUrl -like 'https:*') { $a += '-k' }   # loopback check of our own service; the verify job checks the certificate
         if ($HealthResolve -and $HealthResolve -ne 'none') { $a += @('--resolve', $HealthResolve) }
         $a += $HealthUrl
@@ -283,14 +295,19 @@ function Wait-Healthy([string]$Build, [string]$Version, [datetime]$SinceUtc, [in
         else {
             $okFlag = Get-Prop $st.Data 'ok'
             $stStatus = [string](Get-Prop $st.Data 'status')
-            if (-not (($okFlag -eq $true) -or (@('ok', 'pass', 'passed') -contains $stStatus.ToLowerInvariant()))) { $why += 'selftest not passing' }
+            if (-not (($okFlag -eq $true) -or (@('ok', 'pass', 'passed') -contains $stStatus.ToLowerInvariant()))) {
+                $failed = @(@(Get-Prop $st.Data 'checks') | Where-Object { $_ -and (Get-Prop $_ 'pass') -eq $false } | ForEach-Object { [string](Get-Prop $_ 'name') } | Select-Object -First 5)
+                $why += ('selftest not passing: ' + ($failed -join ', '))
+            }
         }
         $h = Invoke-Healthz
         if ($h.Code -ne '200') { $why += "healthz http=$($h.Code)" }
         else {
             $hs = [string](Get-Prop $h.Json 'status')
             $hb = [string](Get-Prop $h.Json 'build')
-            if ($hs -ne 'ok') { $why += "healthz status=$hs" }
+            # "degraded" is a warning about this computer or its data (memory, audit chain), not about the release; the
+            # self test it also covers is checked above
+            if (@('ok', 'degraded') -notcontains $hs) { $why += "healthz status=$hs" }
             if ($Build -and $hb -ne $Build) { $why += "healthz build=$hb" }
         }
         if ($why.Count -eq 0) { return @{ Ok = $true; Why = '' } }
@@ -305,7 +322,7 @@ function Wait-Healthy([string]$Build, [string]$Version, [datetime]$SinceUtc, [in
 # ------------------------------------------------------------------------------------------------
 # Result handling
 # ------------------------------------------------------------------------------------------------
-$script:Summary = [ordered]@{ result = ''; exitCode = -1; release = ''; build = ''; previous = ''; detail = '' }
+$script:Summary = [ordered]@{ result = ''; exitCode = -1; release = ''; build = ''; previous = ''; detail = ''; retry = $false }
 function Complete([int]$Code, [string]$Result, [string]$Detail) {
     $script:Summary.result = $Result
     $script:Summary.exitCode = $Code
@@ -378,9 +395,37 @@ $script:Summary.release = $release
 $script:Summary.build = $build
 Write-Log ('release={0} build={1} version={2}' -f $release, $build, $version)
 
+function Test-ConfigNewerThanService {
+    # The service reads its configuration when it starts: a file changed after that (the installer changed the domain,
+    # somebody edited it) only takes effect after a restart.
+    $configFile = Join-Path $DataRoot 'config\appsettings.Production.json'
+    $run = Test-StatusFile 'running.json' ([datetime]::MinValue)
+    $startedAt = Get-Prop $run.Data 'startedAt'
+    if (-not ($startedAt -is [ValueType]) -or [double]$startedAt -le 0 -or -not (Test-Path -LiteralPath $configFile)) { return $false }
+    $started = (New-Object datetime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)).AddMilliseconds([double]$startedAt)
+    return ([System.IO.File]::GetLastWriteTimeUtc($configFile) -gt $started)
+}
+
 if ($previous -and $previous -eq $release) {
-    $h = Wait-Healthy $build $version ([datetime]::MinValue) 15
-    if ($h.Ok) { Complete 0 'already-current' 'release is already current and healthy' }
+    $state = Get-HubState
+    if ($state -eq 'Missing') { Complete 1 'refused' "service $ServiceName does not exist; run tools/hub/Setup-MyriagentHub.ps1" }
+    $why = "service is $state"
+    if ($state -eq 'Running') {
+        if (Test-ConfigNewerThanService) { $why = 'the configuration changed after the service started' }
+        else {
+            $h = Wait-Healthy $build $version ([datetime]::MinValue) 15
+            if ($h.Ok) { Complete 0 'already-current' 'release is already current and healthy' }
+            $why = 'not healthy: ' + $h.Why
+        }
+    }
+    Write-Log "release is already current; restarting the service ($why)"
+    try { Stop-Hub } catch {
+        if (-not (Wait-HubStopped $SlowStopTimeoutSec)) { Complete 4 'stop-failed' ("could not stop ${ServiceName}: " + $_.Exception.Message) }
+    }
+    $since = (Get-Date).ToUniversalTime().AddSeconds(-2)
+    try { Start-Hub } catch { Complete 4 'start-failed' ("release is already current but the service does not start: " + $_.Exception.Message) }
+    $h = Wait-Healthy $build $version $since $HealthTimeoutSec
+    if ($h.Ok) { Complete 0 'restarted' 'release is already current; the service was restarted and is healthy' }
     Complete 4 'unhealthy-current' ("release is already current but not healthy: " + $h.Why)
 }
 
@@ -547,6 +592,17 @@ if ($state -eq 'Running') {
 
 try { Stop-Hub } catch {
     $msg = $_.Exception.Message
+    # It received the stop request but needs longer than StopTimeoutSec (a long write, a busy computer): nothing was changed
+    # yet, so wait until it has stopped and start the same release again. Without this the hub stayed down.
+    if ($previous -and (Wait-HubStopped $SlowStopTimeoutSec)) {
+        $since = (Get-Date).ToUniversalTime().AddSeconds(-2)
+        try { Start-Hub } catch { Write-Log "start after the slow stop: $($_.Exception.Message)" 'WARN' }
+        $h = Wait-Healthy (Get-ReleaseBuild $previous) (Get-ReleaseVersion $previous) $since $HealthTimeoutSec
+        if ($h.Ok) {
+            $script:Summary.retry = $true
+            Complete 2 'stop-slow' ("$ServiceName took longer than $StopTimeoutSec s to stop, nothing was changed; previous release $previous is running again | cause: " + $msg)
+        }
+    }
     try { Start-Hub } catch { }
     # What happens next depends on whether the stop request reached the service (docs/hub-setup.md, exit 4):
     #   Running: the request never reached it (Stop() itself failed, for example access denied), so it keeps serving and
@@ -592,7 +648,10 @@ try {
         Write-Log ('database copied while stopped: {0} file(s) -> {1}' -f $rows.Count, $snapDir)
     }
 }
-catch { Invoke-Rollback ("pre-deploy database copy failed: " + $_.Exception.Message) }
+catch {
+    $script:Summary.retry = $true   # the disk's fault, not the release's
+    Invoke-Rollback ("pre-deploy database copy failed: " + $_.Exception.Message)
+}
 
 try { Set-CurrentRelease $release } catch { Invoke-Rollback ("junction switch failed: " + $_.Exception.Message) }
 Write-Log "current -> $release"

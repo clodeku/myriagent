@@ -90,7 +90,7 @@ hdiutil detach "/Volumes/Myriagent Hub"
 | 只檢查 | `… update --check` | `… update --check` |
 | 開關自動更新 | `… auto off`、`… auto on` | 同左 |
 
-也可以重新下載安裝檔、按「更新」。
+也可以重新下載安裝檔、按「更新」。同一版再執行一次可以改網域、修復沒有在執行的 Hub，或讓自己編輯過的設定檔生效：需要時會重新啟動服務。
 
 **移除**：Windows 在「設定 → 應用程式」解除安裝「Myriagent Hub」；Mac 再打開一次安裝程式、按「移除 Hub…」。資料（帳號、對話、備份）會留著，之後再安裝會沿用。要連資料一起刪除，改用 `MyriagentHubUpdater uninstall --delete-data`（不能復原）。Mac 會留下 `_myriagenthub` 這個不能登入的隱藏帳號：macOS 不允許安裝程式刪除帳號。
 
@@ -126,7 +126,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\hub\Setup-MyriagentHub
 1. 檢查 TCP 443 有沒有被別的程式占用。
 2. 建立資料夾：程式在 `C:\Services\MyriagentHub\`，資料在 `C:\ProgramData\MyriagentHub\`。
 3. 建立 Windows 服務 `MyriagentHub`：虛擬帳戶 `NT SERVICE\MyriagentHub`、延遲自動啟動、失敗時自動重啟。
-4. 只在這兩個資料夾設權限：移除繼承，只有 Administrators、SYSTEM 與服務帳戶能存取。
+4. 只在這兩個資料夾設權限：移除繼承，只有 Administrators、SYSTEM 與服務帳戶能存取；程式資料夾另外讓一般使用者讀取（從「設定 → 應用程式」移除時要執行裡面的程式），資料夾裡沒有密碼與資料。
 5. 確認服務帳戶能以服務身分登入；不行的話，自動改用替代方案。
 6. 防火牆規則 `MyriagentHub-HTTPS-In`：允許 TCP 443 輸入，只限這個服務。
 7. 事件記錄來源 `MyriagentHub`。

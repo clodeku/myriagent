@@ -592,13 +592,14 @@ internal static class MediaBrowser
         return request;
     }
 
-    /// <summary>讀完本文；連線被中止（伺服器 Abort、長度不符）回 null</summary>
+    /// <summary>讀完本文；連線被中止（伺服器 Abort、長度不符）回 null。兩分鐘還沒有結果就讓測試失敗（連線沒有真的結束時，不能一直等下去）</summary>
     public static async Task<byte[]?> ReadOrAbortedAsync(HttpClient client, HttpRequestMessage request)
     {
         try
         {
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            return await response.Content.ReadAsByteArrayAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            return await response.Content.ReadAsByteArrayAsync(timeout.Token);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {

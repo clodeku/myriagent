@@ -176,54 +176,17 @@ internal sealed class AppUpdateManager : IDisposable
                 s.LastCheckAt = now;
                 return s;
             });
-            var offer = await source.GetLatestAsync(ct);
+            var found = await source.GetOffersAsync(ct);
+            var (offer, manifest, refuse, waitForSource) = Choose(found, state, stagedBefore);
             if (offer == null)
             {
-                SetIdle(stagedBefore, "沒有可用的發佈");
-                return (false, null);
+                // 有來源這次拿不到，其他的又沒有新版：不是「已是最新版」，退避之後再查
+                if (waitForSource)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(found.Problem!);
+                refuse();
+                return (found.Problem != null, (found.Problem as IRetryAfterHint)?.RetryAfter);
             }
-            if (signatureRejected.TryGetValue(offer.Release, out var rejectedReason))
-            {
-                SetProblem(AppUpdatePhase.Failed, rejectedReason, offer.Release);   // 檢查開始時清掉了 Detail，補回第一次的原因
-                return (false, null);
-            }
-            // 桌面的入口（PROTO-1）：簽章、格式、發佈政策，不看 protocolVersion（新版的協定比自己新是正常的；VerifyManifest 是伺服器收件用的）
-            var verified = ReleasePackageRules.VerifyOffer(offer.ManifestBytes, offer.SignatureJson, trustedKeys, state.RevokedKids, ReleasePlatforms.Current);
-            if (verified.Step == ReleasePackageSteps.Signature)
-            {
-                var reason = $"簽章不符：{verified.Error}";
-                signatureRejected[offer.Release] = reason;
-                Fail(reason, offer.Release);
-                return (false, null);
-            }
-            if (!verified.Ok || verified.Manifest!.Identity.Release != offer.Release)
-            {
-                Fail($"manifest 不合法：{verified.Error ?? "release 與宣告的不符"}", offer.Release);
-                return (false, null);
-            }
-            var manifest = verified.Manifest;
-            var release = manifest.Identity.Release;
-            if (!UpdaterStateRules.ShouldInstall(state, manifest.Identity, current))
-            {
-                SetIdle(stagedBefore, "已是最新版");
-                return (false, null);
-            }
-            if (IsCurrentTarget(release))
-            {
-                SetInstalled(release);
-                return (false, null);
-            }
-            if (stagedBefore == release)
-            {
-                Update(s => s with { Phase = AppUpdatePhase.Staged, AvailableRelease = release });
-                return (false, null);
-            }
-            if (!ReleaseRuntimeRules.IsBundled(manifest.MinRuntime) && !runtime.HasAtLeast(manifest.MinRuntime.Name, manifest.MinRuntime.Version))
-            {
-                SetProblem(AppUpdatePhase.Blocked,
-                    $"新版需要 {manifest.MinRuntime.Name} {manifest.MinRuntime.Version} 以上，請先安裝（https://dotnet.microsoft.com/download/dotnet）", release);
-                return (false, null);
-            }
+            var release = manifest!.Identity.Release;
             // manifest 沒有 zip 的大小：以解壓後的總大小估（zip 不會比它大），zip＋解壓＋餘裕至少 3 倍
             if (freeSpace(layout.Root) is { } free && free < 3 * manifest.TotalBytes)
             {
@@ -270,6 +233,59 @@ internal sealed class AppUpdateManager : IDisposable
             SetProblem(AppUpdatePhase.Failed, $"下載失敗：{reason}（稍後自動再試）");
             return (true, (ex as IRetryAfterHint)?.RetryAfter);
         }
+    }
+
+    /// <summary>
+    /// 挑要裝的那一版：從最新的開始看，簽章不符、需要的執行階段沒有、記成壞版的就看下一個來源的（2026-12-28：配對到自己架的伺服器、
+    /// 上面是別的金鑰簽的版本時，以前永遠看不到 GitHub 上裝得了的新版）。都不能裝時 Offer 是 null，Refuse 是要怎麼顯示——最新那一版的原因優先；
+    /// WaitForSource＝只是沒有新版、而且有來源這次拿不到
+    /// </summary>
+    private (ReleaseOffer? Offer, ReleaseManifest? Manifest, Action Refuse, bool WaitForSource) Choose(ReleaseOffers found, UpdaterState state, string? stagedBefore)
+    {
+        Action? problem = null;
+        Action idle = () => SetIdle(stagedBefore, "沒有可用的發佈");
+        foreach (var offer in found.Offers)
+        {
+            if (signatureRejected.TryGetValue(offer.Release, out var rejectedReason))
+            {
+                problem ??= () => SetProblem(AppUpdatePhase.Failed, rejectedReason, offer.Release);   // 檢查開始時清掉了 Detail，補回第一次的原因
+                continue;
+            }
+            // 桌面的入口（PROTO-1）：簽章、格式、發佈政策，不看 protocolVersion（新版的協定比自己新是正常的；VerifyManifest 是伺服器收件用的）
+            var verified = ReleasePackageRules.VerifyOffer(offer.ManifestBytes, offer.SignatureJson, trustedKeys, state.RevokedKids, ReleasePlatforms.Current);
+            if (!verified.Ok || verified.Manifest!.Identity.Release != offer.Release)
+            {
+                var signature = verified.Step == ReleasePackageSteps.Signature;
+                var reason = signature ? $"簽章不符：{verified.Error}" : $"manifest 不合法：{verified.Error ?? "release 與宣告的不符"}";
+                if (signature)
+                    signatureRejected[offer.Release] = reason;
+                Log.Info($"新版 {offer.Release} 不能裝：{reason}");
+                problem ??= () => Fail(reason, offer.Release);
+                continue;
+            }
+            var manifest = verified.Manifest;
+            var release = manifest.Identity.Release;
+            if (!UpdaterStateRules.ShouldInstall(state, manifest.Identity, current))
+            {
+                idle = () => SetIdle(stagedBefore, "已是最新版");
+                // 之後的只會更舊；記成壞版的才看下一個
+                if (state.Bad.Contains(release))
+                    continue;
+                break;
+            }
+            if (IsCurrentTarget(release))
+                return (null, null, () => SetInstalled(release), false);
+            if (stagedBefore == release)
+                return (null, null, () => Update(s => s with { Phase = AppUpdatePhase.Staged, AvailableRelease = release }), false);
+            if (!ReleaseRuntimeRules.IsBundled(manifest.MinRuntime) && !runtime.HasAtLeast(manifest.MinRuntime.Name, manifest.MinRuntime.Version))
+            {
+                problem ??= () => SetProblem(AppUpdatePhase.Blocked,
+                    $"新版需要 {manifest.MinRuntime.Name} {manifest.MinRuntime.Version} 以上，請先安裝（https://dotnet.microsoft.com/download/dotnet）", release);
+                continue;
+            }
+            return (offer, manifest, idle, false);
+        }
+        return (null, null, problem ?? idle, problem == null && found.Problem != null);
     }
 
     /// <summary>

@@ -17,6 +17,9 @@ internal interface IRetryAfterHint
     bool Offline { get; }
 }
 
+/// <param name="Problem">有來源拿不到（其他的回答了）：看完還是沒有可以裝的新版時，不能當成「已是最新版」。只是還沒連上伺服器的不算</param>
+internal sealed record ReleaseOffers(IReadOnlyList<ReleaseOffer> Offers, Exception? Problem);
+
 /// <summary>新版的來源：U1 只有端到端測試的本機資料夾（FileReleaseSource）；U3 加上 MyriagentHub（裝置權杖，Sync/HubReleaseSource.cs）</summary>
 internal interface IAppReleaseSource
 {
@@ -28,6 +31,9 @@ internal interface IAppReleaseSource
     /// （超過丟 InvalidDataException，不讀進記憶體）
     /// </summary>
     Task<ReleaseOffer?> GetLatestAsync(CancellationToken ct);
+
+    /// <summary>目前提供的版本，最新的在前面。一個來源最多一個；幾個來源一起看時（<see cref="CombinedReleaseSource"/>）最新的不能裝就看下一個</summary>
+    async Task<ReleaseOffers> GetOffersAsync(CancellationToken ct) => new(await GetLatestAsync(ct).ConfigureAwait(false) is { } offer ? [offer] : [], null);
 
     /// <summary>
     /// 下載 zip 到 destination：已經有部分內容就從它的長度接著下載（HTTP 來源用 Range）。

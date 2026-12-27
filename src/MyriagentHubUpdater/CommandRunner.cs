@@ -51,6 +51,9 @@ internal sealed class CommandRunner : ICommandRunner
             info.UserName = user;
         foreach (var arg in args)
             info.ArgumentList.Add(arg);
+        // 從 PowerShell 7 執行時會繼承它的模組位置，Windows PowerShell 5.1 照著載入 7 的模組就全部失敗；拿掉，讓它用自己的預設值
+        if (OperatingSystem.IsWindows())
+            info.Environment.Remove("PSModulePath");
         foreach (var (key, value) in environment ?? new Dictionary<string, string>())
             info.Environment[key] = value;
 

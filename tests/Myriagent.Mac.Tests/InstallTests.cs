@@ -53,6 +53,28 @@ public sealed class InstallTests : IDisposable
         Assert.False(CurrentVersion.CanWrite("/usr/bin"));
     }
 
+    /// <summary>/Applications 是共用的：別的帳號換到一半留下的刪不掉時，以前每一次換版都失敗。鎖定的檔（uchg）連 root 也刪不掉</summary>
+    [Fact]
+    public void 別人留下的刪不掉_照樣換版()
+    {
+        Assert.SkipUnless(layout.Current.StartsWith("/private/tmp/", StringComparison.Ordinal), layout.Current);
+        CurrentVersion.Create(layout, Version("0.2.1-aaaaaaa"));
+        var left = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(layout.Current)!, $".{Path.GetFileNameWithoutExtension(layout.Current)}.new-99998.app")).FullName;
+        var locked = Path.Combine(left, "locked");
+        File.WriteAllText(locked, "x");
+        MacTool.Run("/usr/bin/chflags", "uchg", locked);
+        try
+        {
+            CurrentVersion.Retarget(layout, Version("0.2.2-bbbbbbb"));
+            Assert.Equal("0.2.2-bbbbbbb", CurrentVersion.ReleaseOf(layout.Current));
+            Assert.True(File.Exists(locked));
+        }
+        finally
+        {
+            MacTool.Run("/usr/bin/chflags", "nouchg", locked);
+        }
+    }
+
     [Fact]
     public void 手動裝回以前的版本_記成目前的版本_副本沒有隔離標記()
     {

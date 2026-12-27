@@ -156,8 +156,12 @@ public sealed class SelfInstallerTests
 
         using (new FileStream(Path.Combine(dir, "Myriagent.dll"), FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            var installed = SelfInstaller.InstallPackage(WriteRelease(temp, "second", "second"), layout, Id("0.2.5-abcdef1"), registerShell: false);
-            installed.Should().Be(layout.CurrentExecutable);
+            var installed = SelfInstaller.InstallPackage(WriteRelease(temp, "second", "first"), layout, Id("0.2.5-abcdef1"), registerShell: false);
+            installed.Should().Be(layout.CurrentExecutable, "內容一樣：沿用原本的就好");
+
+            // 同一版、內容不同（單機版換成完整版）：沒有換到檔案，不能顯示安裝成功
+            var act = () => SelfInstaller.InstallPackage(WriteRelease(temp, "third", "second"), layout, Id("0.2.5-abcdef1"), registerShell: false);
+            act.Should().Throw<IOException>().WithMessage("*系統匣*結束*");
         }
 
         File.ReadAllText(Path.Combine(dir, "Myriagent.exe")).Should().Be("first", "正在執行的那一份留著");

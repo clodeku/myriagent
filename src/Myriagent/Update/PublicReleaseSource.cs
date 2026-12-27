@@ -52,7 +52,7 @@ internal sealed class PublicReleaseSource(PublicReleaseFeed feed) : IAppReleaseS
 }
 
 /// <summary>
-/// 幾個來源一起看，取版本最新的那個（正式的安裝檔配對到自己架的伺服器之後，兩邊都可能有新版）。
+/// 幾個來源一起看，從版本最新的開始（正式的安裝檔配對到自己架的伺服器之後，兩邊都可能有新版；伺服器上的可能是別的金鑰簽的、裝不了）。
 /// 一個來源拿不到不影響另一個；全部都拿不到才算失敗。下載一律向提供那一版的來源要
 /// </summary>
 internal sealed class CombinedReleaseSource(params IAppReleaseSource[] sources) : IAppReleaseSource
@@ -61,9 +61,11 @@ internal sealed class CombinedReleaseSource(params IAppReleaseSource[] sources) 
 
     public string Name => string.Join("、", sources.Select(s => s.Name));
 
-    public async Task<ReleaseOffer?> GetLatestAsync(CancellationToken ct)
+    public async Task<ReleaseOffer?> GetLatestAsync(CancellationToken ct) => (await GetOffersAsync(ct).ConfigureAwait(false)).Offers.FirstOrDefault();
+
+    public async Task<ReleaseOffers> GetOffersAsync(CancellationToken ct)
     {
-        (ReleaseOffer Offer, IAppReleaseSource Source, ReleaseVersion Version)? best = null;
+        List<(ReleaseOffer Offer, ReleaseVersion Version)> found = [];
         var answered = false;
         Exception? problem = null;
         foreach (var source in sources)
@@ -72,8 +74,10 @@ internal sealed class CombinedReleaseSource(params IAppReleaseSource[] sources) 
             {
                 var offer = await source.GetLatestAsync(ct).ConfigureAwait(false);
                 answered = true;
-                if (offer != null && ReleaseIdentity.TryParseRelease(offer.Release, out var identity) && (best is not { } current || identity!.Version > current.Version))
-                    best = (offer, source, identity!.Version);
+                if (offer == null || !ReleaseIdentity.TryParseRelease(offer.Release, out var identity))
+                    continue;
+                origins.AddOrUpdate(offer, source);
+                found.Add((offer, identity!.Version));
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException)
             {
@@ -84,14 +88,9 @@ internal sealed class CombinedReleaseSource(params IAppReleaseSource[] sources) 
                     Log.Info($"查新版（{source.Name}）：{ex.Message}");
             }
         }
-        if (best is { } found)
-        {
-            origins.AddOrUpdate(found.Offer, found.Source);
-            return found.Offer;
-        }
         if (!answered && problem is not null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(problem);
-        return null;
+        return new ReleaseOffers([.. found.OrderByDescending(f => f.Version).Select(f => f.Offer)], problem is IRetryAfterHint { Offline: true } ? null : problem);
     }
 
     public Task DownloadZipAsync(ReleaseOffer offer, string zipName, string destination, IProgress<long>? progress, CancellationToken ct)

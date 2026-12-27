@@ -248,8 +248,12 @@ internal static class SelfInstaller
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Log.Info($"{Path.GetFileName(target)} 已經安裝而且正在使用：沿用原本的檔案（{ex.Message}）");
+                // 內容不一樣（同一版的單機版換成完整版）：沿用原本的等於沒裝，不能顯示成功
+                var same = SameContent(partial, target);
                 Directory.Delete(partial, recursive: true);
+                if (!same)
+                    throw new IOException($"{ShellRules.AppTitle} 正在執行，換不了檔案：請先從系統匣的圖示選「結束」，再安裝一次");
+                Log.Info($"{Path.GetFileName(target)} 已經安裝而且正在使用：沿用原本的檔案（{ex.Message}）");
                 return;
             }
         }
@@ -263,6 +267,23 @@ internal static class SelfInstaller
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Warn($"重裝前的那一份刪不掉（{aside}）：{ex.Message}");
+        }
+    }
+
+    /// <summary>新複製的那一份，每個檔在原本的那一份裡都有而且內容相同（檔案正在執行也讀得到）；讀不到算不同</summary>
+    private static bool SameContent(string fresh, string installed)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(fresh, "*", SearchOption.AllDirectories).All(file =>
+            {
+                var other = new FileInfo(Path.Combine(installed, Path.GetRelativePath(fresh, file)));
+                return other.Exists && other.Length == new FileInfo(file).Length && Sha256Of(other.FullName) == Sha256Of(file);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 

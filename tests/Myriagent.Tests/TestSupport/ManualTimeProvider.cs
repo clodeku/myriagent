@@ -71,6 +71,13 @@ internal sealed class ManualTimeProvider : TimeProvider
         }
     }
 
+    /// <summary>時間過去了、計時器卻沒有觸發（整台電腦停住）：到期的要等下一次 <see cref="Advance"/> 才觸發，那時都已經晚了</summary>
+    public void Jump(TimeSpan by)
+    {
+        lock (gate)
+            now += by;
+    }
+
     /// <summary>撥快；每觸發一個計時器就等 <paramref name="settle"/>（讓收到回呼的執行緒做完它的工作、排好下一個計時器）</summary>
     public async Task AdvanceAsync(TimeSpan by, Func<Task> settle)
     {

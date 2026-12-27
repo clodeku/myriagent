@@ -529,8 +529,8 @@ internal sealed partial class AgentHub
                             return;
                         if (task.Exception?.GetBaseException() is { } ex)
                         {
-                            Log.Error($"排程：{action} {target} 失敗", ex);
-                            Toast($"排程 {t.Name}：{ex.Message}", isError: true, view);
+                            Log.Error($"排程：{action}「{target}」失敗", ex);
+                            Toast($"排程「{t.Name}」：{ex.Message}", isError: true, view);
                         }
                         else
                         {

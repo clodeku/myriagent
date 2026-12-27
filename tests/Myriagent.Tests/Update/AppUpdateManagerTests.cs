@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using Myriagent.Sync;
 using Myriagent.Tests.TestSupport;
 using Myriagent.Update;
 using Newtonsoft.Json.Linq;
@@ -45,7 +46,10 @@ public sealed class AppUpdateManagerTests : IDisposable
 
         public string? Removed { get; set; }
 
-        public bool HasAtLeast(string name, ReleaseVersion version) => Has;
+        /// <summary>前幾次問的時候沒有</summary>
+        public int MissingTimes { get; set; }
+
+        public bool HasAtLeast(string name, ReleaseVersion version) => Has && MissingTimes-- <= 0;
 
         public string? RemovedRuntime => Removed;
     }
@@ -542,6 +546,54 @@ public sealed class AppUpdateManagerTests : IDisposable
         await bad.CheckAsync();
         bad.Status.Phase.Should().Be(AppUpdatePhase.Idle);
         Directory.Exists(layout.VersionDirectory("0.2.2-bbbbbb2")).Should().BeFalse();
+    }
+
+    /// <summary>2026-12-28：配對到自己架的伺服器，上面最新的是別的金鑰簽的、要沒裝的 .NET 的、或已經記成壞版時，GitHub 上裝得了的那一版也要裝得到</summary>
+    [Theory]
+    [InlineData("signature")]
+    [InlineData("runtime")]
+    [InlineData("bad")]
+    public async Task 最新的那一版不能裝_改裝另一個來源的(string kind)
+    {
+        using var other = ReleaseFixtures.NewKey();
+        var hub = temp.CreateDirectory("hub");
+        ReleaseFixtures.WriteRelease(hub, "0.2.9-ccccccc", Files, kind == "signature" ? other : key);
+        ReleaseFixtures.WriteRelease(source, "0.2.2-bbbbbb2", Files, key);
+        if (kind == "bad")
+        {
+            UpdaterStateStore.Update(layout, s =>
+            {
+                s.Bad.Add("0.2.9-ccccccc");
+                return s;
+            });
+        }
+
+        // 需要的執行階段：先問的是 0.2.9 的（沒有），再問 0.2.2 的（有）
+        using var m = Manager(new CombinedReleaseSource(new FileReleaseSource(hub), new FileReleaseSource(source)), runtime: new FakeRuntime { MissingTimes = kind == "runtime" ? 1 : 0 });
+        await m.CheckAsync();
+        m.Status.Phase.Should().Be(AppUpdatePhase.Staged, m.Status.Detail);
+        m.Status.StagedRelease.Should().Be("0.2.2-bbbbbb2");
+    }
+
+    [Fact]
+    public async Task 有來源拿不到而另一個沒有新版_退避重試_不說已是最新版()
+    {
+        ReleaseFixtures.WriteRelease(source, "0.2.1-aaaaaa1", Files, key);
+        var hub = new FlakySource(temp.CreateDirectory("hub"));
+        var web = new FlakySource(source) { Throw = new ReleaseSourceUnavailableException("GitHub 回 HTTP 503", TimeSpan.FromMinutes(5)) };
+        using var m = Manager(new CombinedReleaseSource(hub, web));
+        await m.CheckAsync();
+        m.Status.Phase.Should().Be(AppUpdatePhase.Failed);
+        m.Status.Detail.Should().Contain("503").And.Contain("稍後自動再試");
+        m.ConsecutiveFailuresForTest.Should().Be(1);
+
+        // 只是還沒連上伺服器、GitHub 回答了：照常
+        web.Throw = null;
+        hub.Throw = new ReleaseSourceUnavailableException("沒有連上伺服器", offline: true);
+        await m.CheckAsync();
+        m.Status.Phase.Should().Be(AppUpdatePhase.Idle);
+        m.Status.Detail.Should().Be("已是最新版");
+        m.ConsecutiveFailuresForTest.Should().Be(0);
     }
 
     [Fact]

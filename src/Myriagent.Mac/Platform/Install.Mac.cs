@@ -78,9 +78,9 @@ namespace Myriagent.Update
             var parent = Path.GetDirectoryName(layout.Current)!;
             Directory.CreateDirectory(parent);
             var prefix = $".{Path.GetFileNameWithoutExtension(layout.Current)}.new-";
-            // 上次換到一半就當掉、斷電留下的（看不見、幾百 MB）
+            // 上次換到一半就當掉、斷電留下的（看不見、幾百 MB）。別的帳號留下的刪不掉：不能因此換不了（/Applications 是共用的）
             foreach (var left in Directory.EnumerateDirectories(parent, prefix + "*.app").ToList())
-                Directory.Delete(left, recursive: true);
+                TryDeleteBundle(left);
             var fresh = Path.Combine(parent, $"{prefix}{Environment.ProcessId}.app");
             Clone(target, fresh);
             // 版本資料夾根目錄的發佈清單不屬於 app 包：留著的話包裡有沒簽到的檔，簽章就不合格
@@ -94,13 +94,18 @@ namespace Myriagent.Update
             if (renamex_np(fresh, layout.Current, RenameSwap) != 0)
                 throw new IOException($"換不了 {layout.Current}：{Marshal.GetLastPInvokeErrorMessage()}");
             // 互換之後 fresh 是舊的那一包：執行中的程序還開著裡面的檔也刪得掉
+            TryDeleteBundle(fresh);
+        }
+
+        private static void TryDeleteBundle(string bundle)
+        {
             try
             {
-                Directory.Delete(fresh, recursive: true);
+                Directory.Delete(bundle, recursive: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Log.Warn($"換下來的 app 包刪不掉（{fresh}）：{ex.Message}");
+                Log.Warn($"換下來的 app 包刪不掉（{bundle}）：{ex.Message}");
             }
         }
 

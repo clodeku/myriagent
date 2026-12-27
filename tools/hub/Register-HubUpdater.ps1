@@ -17,6 +17,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+trap { [Console]::Out.WriteLine('ERROR ' + ($_.Exception.Message -replace '\s+', ' ')); exit 1 }
 . (Join-Path $PSScriptRoot 'HubSetupCommon.ps1')
 if (-not (Test-IsAdmin)) { throw 'Run as Administrator.' }
 $InstallRoot = Assert-SafeRoot -Path $InstallRoot -Name 'InstallRoot'

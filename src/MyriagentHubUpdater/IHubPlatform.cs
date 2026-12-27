@@ -38,13 +38,19 @@ internal interface IHubPlatform
     /// </summary>
     string CreatePrivateFolder();
 
-    /// <summary>服務帳號、資料夾與權限、設定檔、服務的登記、防火牆：每一步先看現況，重跑是安全的。服務這時還不啟動</summary>
+    /// <summary>
+    /// 服務帳號、資料夾與權限、設定檔、服務的登記、防火牆：每一步先看現況，重跑是安全的。服務這時還不啟動。
+    /// 設定檔的內容沒變就不重寫：<see cref="Apply"/> 靠它的修改時間看服務啟動之後有沒有改過設定
+    /// </summary>
     void Prepare(HubPackage package, SetupRequest request, ISetupLog log);
 
     /// <summary>更新時也要先 <see cref="Prepare"/>（Mac 的服務定義檔跟著版本走；Windows 的服務登記不變、重做一次權限很慢）</summary>
     bool PrepareOnUpdate { get; }
 
-    /// <summary>換到這一版：預檢、停止、備份資料庫、切換、啟動、健康檢查、失敗自動退回</summary>
+    /// <summary>
+    /// 換到這一版：預檢、停止、備份資料庫、切換、啟動、健康檢查、失敗自動退回。本來就是這一版時，沒在執行、不正常、
+    /// 或啟動之後改過設定的重新啟動，其他的什麼都不做
+    /// </summary>
     ApplyResult Apply(HubPackage package, ISetupLog log);
 
     /// <summary>登記定時叫 <c>tick</c> 的系統排程（與 Windows「應用程式」裡的移除項目）。每次更新之後也重做一次</summary>

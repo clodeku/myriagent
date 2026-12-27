@@ -243,6 +243,109 @@ public sealed class HubUpdaterTests : IDisposable
     }
 
     [Fact]
+    public async Task 重跑同一版_改了設定或沒在執行才重新啟動()
+    {
+        await InstallFirst();
+        // 假的時鐘和檔案的修改時間對齊：設定檔在服務啟動之前寫的
+        void ConfigWrittenAt(DateTimeOffset at) => File.SetLastWriteTimeUtc(install.ConfigFile, at.UtcDateTime);
+        ConfigWrittenAt(mac.Now.AddMinutes(-1));
+        var written = File.GetLastWriteTimeUtc(install.ConfigFile);
+        int Starts() => mac.Commands.Count(c => c.StartsWith("launchctl bootstrap system", StringComparison.Ordinal) && c.EndsWith("app.test.hub.plist", StringComparison.Ordinal));
+        var starts = Starts();
+        async Task Again(string? domain)
+        {
+            var (exit, message) = await Updater().InstallAsync(packages.Write(temp.Sub("again" + Guid.NewGuid().ToString("N")), 100), new SetupRequest(domain, null, null), default);
+            exit.Should().Be(UpdaterExit.Ok, message);
+            message.Should().Contain("執行中");
+        }
+
+        await Again("hub.example.com");
+        Starts().Should().Be(starts, "什麼都沒變");
+        File.GetLastWriteTimeUtc(install.ConfigFile).Should().Be(written, "內容沒變就不重寫");
+
+        await Again("new.example.com");
+        Starts().Should().Be(starts + 1, "服務啟動時才讀設定：以前說安裝成功，網域卻還是舊的");
+        mac.Commands.Should().Contain(c => c.StartsWith("curl", StringComparison.Ordinal) && c.Contains("--resolve new.example.com:443:127.0.0.1", StringComparison.Ordinal) && c.Contains("--noproxy *", StringComparison.Ordinal));
+        ConfigWrittenAt(mac.Now.AddMinutes(-1));
+        await Again(null);
+        Starts().Should().Be(starts + 1);
+
+        mac.Run("launchctl", ["bootout", "system/app.test.hub"], default);
+        await Again(null);
+        mac.ServiceRunning.Should().BeTrue("沒在執行就啟動它");
+        Starts().Should().Be(starts + 2);
+    }
+
+    [Fact]
+    public async Task 停得比較慢_換回原本的繼續執行_下次再試同一版()
+    {
+        await InstallFirst();
+        Publish(101);
+        mac.StopsNeeded = 2;
+        var (exit, message) = await Updater().UpdateAsync(checkOnly: false, default);
+        exit.Should().Be(UpdaterExit.RolledBack);
+        message.Should().Contain("停不下來").And.Contain("已換回 0.2.100");
+        mac.ServiceRunning.Should().BeTrue("以前就停在沒有執行");
+        UpdaterFiles.LoadState(install).Bad.Should().BeEmpty();
+        (await Updater().UpdateAsync(checkOnly: false, default)).Exit.Should().Be(UpdaterExit.Ok);
+        Platform().CurrentRelease.Should().Be(PackageFactory.ReleaseOf(101));
+    }
+
+    [Fact]
+    public async Task 第一次啟動失敗_不留下開機會啟動的服務_修好再裝一次()
+    {
+        mac.Broken.Add("0000064");
+        var (exit, message) = await Updater().InstallAsync(packages.Write(temp.Sub("setup"), 100), new SetupRequest("hub.example.com", null, null), default);
+        exit.Should().Be(UpdaterExit.RolledBack);
+        message.Should().Contain("沒有啟動成功");
+        mac.ServiceRunning.Should().BeFalse();
+        Platform().CurrentRelease.Should().BeNull();
+        File.Exists(Path.Combine(temp.Sub("daemons"), "app.test.hub.plist")).Should().BeFalse("重新開機時 launchd 會照樣啟動它");
+
+        mac.Broken.Clear();
+        await InstallFirst();
+        mac.ServiceRunning.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task 自動更新登記不了_照樣說安裝完成並給第一次登入的密碼()
+    {
+        mac.UpdaterRejected = true;
+        var (exit, message) = await Updater().InstallAsync(packages.Write(temp.Sub("setup"), 100), new SetupRequest("hub.example.com", null, null), default);
+        exit.Should().Be(UpdaterExit.Ok);
+        message.Should().Contain("安裝完成").And.Contain("登記自動更新沒有成功");
+        log.Logins.Should().ContainSingle();
+        log.Urls.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task 下載失敗_一小時後再試_不必等到隔天()
+    {
+        await InstallFirst();
+        mac.Now = mac.Now.AddDays(1).AddMinutes(-20);   // 隔天凌晨 4:10
+        packages.Write(temp.Sub("web"), 101);
+        github.Latest = PackageFactory.ReleaseOf(101);
+        var zip = Directory.GetFiles(temp.Sub("web"), "*.zip").Single();
+        File.Move(zip, zip + ".gone");
+        (await Updater().TickAsync(default)).Exit.Should().Be(UpdaterExit.Failed);
+        File.Move(zip + ".gone", zip);
+        mac.Now = mac.Now.AddMinutes(30);
+        (await Updater().TickAsync(default)).Message.Should().BeEmpty("剛失敗過");
+        mac.Now = mac.Now.AddMinutes(40);   // 5:20
+        (await Updater().TickAsync(default)).Exit.Should().Be(UpdaterExit.Ok);
+        Platform().CurrentRelease.Should().Be(PackageFactory.ReleaseOf(101));
+    }
+
+    [Fact]
+    public async Task 公開的專案還沒有發佈_不說成已經是最新版()
+    {
+        await InstallFirst();
+        var (exit, message) = await Updater().UpdateAsync(checkOnly: true, default);
+        exit.Should().Be(UpdaterExit.Ok);
+        message.Should().Contain("還沒有公開的發佈");
+    }
+
+    [Fact]
     public async Task 只留最近幾版()
     {
         await InstallFirst(100);

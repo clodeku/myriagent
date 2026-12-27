@@ -111,9 +111,55 @@ public sealed class UpdaterRulesTests
     [Fact]
     public void 安裝腳本的結果行()
     {
-        WindowsHubPlatform.ResultOf("""[2026-12-27 04:30:00] INFO  RESULT {"result":"deployed","exitCode":0,"detail":"previous=0.2.1-abc"}""").Should().Be("previous=0.2.1-abc");
+        WindowsHubPlatform.ResultOf("""[2026-12-27 04:30:00] INFO  RESULT {"result":"deployed","exitCode":0,"detail":"previous=0.2.1-abc"}""").Should().Be(("previous=0.2.1-abc", false));
+        WindowsHubPlatform.ResultOf("""[2026-12-27 04:30:00] ERROR RESULT {"result":"stop-slow","exitCode":2,"detail":"slow","retry":true}""").Should().Be(("slow", true));
         WindowsHubPlatform.ResultOf("RESULT {壞掉").Should().BeNull();
         WindowsHubPlatform.ResultOf("其他").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("開始\nERROR Run as Administrator.\n  + CategoryInfo : 折成好幾行\n", "Run as Administrator.")]
+    [InlineData("無法執行 powershell.exe：找不到檔案\n", "無法執行 powershell.exe：找不到檔案")]
+    [InlineData("\r\n", "沒有說明")]
+    public void 腳本失敗的原因_只拿它自己印的那一行(string output, string expected) => WindowsHubPlatform.Reason(output).Should().Be(expected);
+
+    [Fact]
+    public void 設定內容一樣嗎_縮排與註解不算()
+    {
+        var config = HubConfig.Build(null, "hub.example.com", "", "/data");
+        HubConfig.SameSettings(config, HubConfig.Build(config, "hub.example.com", null, "/data")).Should().BeTrue();
+        HubConfig.SameSettings("// 註解\n" + config.Replace("  ", "    ", StringComparison.Ordinal), config).Should().BeTrue();
+        HubConfig.SameSettings(config, HubConfig.Build(config, "new.example.com", null, "/data")).Should().BeFalse();
+        HubConfig.SameSettings(null, config).Should().BeFalse();
+        HubConfig.SameSettings("{ 壞掉", config).Should().BeFalse();
+    }
+
+    [Fact]
+    public void 隔離自檢預設不管別人的SqlServer資料夾_使用者打開的不動()
+    {
+        ((bool)JsonNode.Parse(HubConfig.Build(null, "a.example.com", null, "/data"))!["Hub"]!["SelfTest"]!["IncludeSqlServerFolders"]!).Should().BeFalse();
+        ((bool)JsonNode.Parse(HubConfig.Build("""{"Hub":{"SelfTest":{"IncludeSqlServerFolders":true}}}""", "a.example.com", null, "/data"))!["Hub"]!["SelfTest"]!["IncludeSqlServerFolders"]!).Should().BeTrue();
+    }
+
+    [Fact]
+    public void 執行PowerShell時不帶呼叫端的模組位置()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var before = Environment.GetEnvironmentVariable("PSModulePath");
+        try
+        {
+            // 從 PowerShell 7 執行時就是這樣：5.1 找到 7 的模組、載入不了，連 Get-FileHash 都沒有
+            Environment.SetEnvironmentVariable("PSModulePath", @"C:\Program Files\PowerShell\7\Modules");
+            var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            var result = new CommandRunner().Run(powershell, ["-NoProfile", "-NonInteractive", "-Command", "(Get-Command Get-FileHash).ModuleName"], TimeSpan.FromMinutes(1));
+            result.Ok.Should().BeTrue(result.Output);
+            result.Output.Should().Contain("Microsoft.PowerShell.Utility");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PSModulePath", before);
+        }
     }
 
     [Fact]

@@ -57,6 +57,11 @@ function fullLayout() {
 
 const NEAR_BOTTOM = 4;   // 視為「在最底下」
 const LEAVE_BOTTOM = 80; // 離底部超過這個距離才停止自動捲動
+/**
+ * Safari 27 起自己有捲動錨定，但補的那一下排在我們捲到最底之後（2026-12-28 以 WebKit 跑探針發現）：分批補上較早的項目時 ResizeObserver 已經
+ * 捲到最底，畫面又被往上挪幾十 px、停在那裡，最後一段字被切掉，要等內容再變才回到最底。Chromium 的錨定在排版時就做完，不必多看這一次
+ */
+const LATE_ANCHOR = CSS.supports('overflow-anchor', 'auto') && !/Chrom(e|ium)\//.test(navigator.userAgent);
 const DROP_IDLE_MS = 1200; // 拖曳中瀏覽器每隔幾百毫秒就送一次 dragover（滑鼠不動也會）；這麼久沒收到＝已拖走或取消
 const HEAD_FLASH_MS = 1300; // 標題列閃爍的長度（chat.css 的 ch-flash；減少動態時是靜態標示這麼久）
 const PROG_EXIT_FX_MS = 900; // 背景程式自己結束時晶片閃一下（fx.css 的 .ch-prog.fx-prog-exit）
@@ -2303,6 +2308,7 @@ export class ConvView {
       this.autoScrolled = false;
       this.atTop = false;
       if (this.farStale) { this.farStale = false; this.updateFar(); }
+      if (LATE_ANCHOR) this.checkPinned();
       return;
     }
     this.touch.lastScrollAt = performance.now();
@@ -2439,6 +2445,16 @@ export class ConvView {
   patchesInPlace(itemId, item) {
     const prev = this.items.get(itemId);
     return !!item && !!prev && this.nodes.has(itemId) && fillsInPlace(prev.kind, item.kind);
+  }
+
+  /**
+   * 自己捲到最底之後，那一次捲動事件時再看一次是不是真的在最底（只有 LATE_ANCHOR 的瀏覽器）：不在就再捲一次。一次貼底最多補一次，不和瀏覽器來回搶
+   */
+  checkPinned() {
+    const sc = this.scroller;
+    const off = this.stick && this.visible && !this.repinned && sc.scrollHeight - sc.clientHeight - sc.scrollTop >= 1;
+    this.repinned = off;
+    if (off) this.scrollToBottom();
   }
 
   /** 貼底要捲到哪（讀版面）：沒跟著最底、看不到、已經在最底的回 null（app.js 提早套用之後，整批讀完再一起 pinTo） */

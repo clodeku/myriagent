@@ -1108,7 +1108,7 @@ internal sealed class AccountManager : IDisposable
             // 帳戶已移除（查詢被取消）就不再記狀態
             if (!disposed && Find(accountId) != null)
             {
-                Log.Warn($"帳戶 {account.Label} 檢查失敗：{ex.Message}");
+                Log.Warn($"帳戶「{account.Label}」檢查失敗：{ex.Message}");
                 SetStatus(account, AccountStatus.Error, $"檢查失敗：{ex.Message}");
             }
         }
@@ -1691,7 +1691,7 @@ internal sealed class AccountManager : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"探查 {account.Label} 的模型清單失敗：{ex.Message}");
+            Log.Warn($"探查「{account.Label}」的模型清單失敗：{ex.Message}");
         }
     }
 
@@ -1914,9 +1914,9 @@ internal sealed class AccountManager : IDisposable
             status = AccountStatus.NotLoggedIn;
 
         if (status == AccountStatus.Error)
-            Log.Warn($"帳戶 {account.Label} 檢查失敗：{statusError}");
+            Log.Warn($"帳戶「{account.Label}」檢查失敗：{statusError}");
         else if (probe.Usage?.Status == AccountStatus.Error)
-            Log.Warn($"帳戶 {account.Label} 查詢用量失敗：{probe.Usage.Error}");
+            Log.Warn($"帳戶「{account.Label}」查詢用量失敗：{probe.Usage.Error}");
 
         ApplyIdentity(account, probe.Email, null);
         SetStatus(account, status, status == AccountStatus.Error ? $"檢查失敗：{statusError}" : null);
@@ -2310,7 +2310,7 @@ internal sealed class AccountManager : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"登入 {account.Label} 失敗：{ex.Message}");
+            Log.Warn($"登入「{account.Label}」失敗：{ex.Message}");
             if (Find(accountId) != null)
                 LoginProgress?.Invoke(accountId, $"登入失敗：{ex.Message}", true, false);
             success = false;

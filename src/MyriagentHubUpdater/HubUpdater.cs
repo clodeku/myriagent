@@ -128,20 +128,23 @@ internal sealed class HubUpdater(HubInstall install, IHubPlatform platform, HubP
         {
             log.Step(5, "正在檢查新版");
             var latest = await feed.GetLatestReleaseAsync(ct);
-            Save(s => s with { Latest = latest, CheckedAt = NowMs, Phase = UpdatePhases.Idle });
-            if (latest is null || !IsNewer(latest, current))
-                return (UpdaterExit.Ok, $"已經是最新版（{VersionOf(current)}）。");
-            if (checkOnly)
-                return (UpdaterExit.Ok, $"有新版 {VersionOf(latest)}{(UpdaterFiles.LoadState(install).Auto ? string.Empty : "（自動更新已關閉）")}。");
-            if (UpdaterFiles.LoadState(install).Bad.Contains(latest))
-                return (UpdaterExit.Ok, $"新版 {VersionOf(latest)} 之前裝不起來，等下一版。");
+            var known = UpdaterFiles.LoadState(install);
+            var nothingToInstall = latest is null ? "GitHub 上還沒有公開的發佈。"
+                : !IsNewer(latest, current) ? $"已經是最新版（{VersionOf(current)}）。"
+                : checkOnly ? $"有新版 {VersionOf(latest)}{(known.Auto ? string.Empty : "（自動更新已關閉）")}。"
+                : known.Bad.Contains(latest) ? $"新版 {VersionOf(latest)} 之前裝不起來，等下一版。"
+                : null;
+            // 要裝的先不記「檢查過了」：下載失敗時一小時後再試，不必等到隔天凌晨
+            Save(s => s with { Latest = latest, CheckedAt = nothingToInstall is null ? s.CheckedAt : NowMs, Phase = UpdatePhases.Idle });
+            if (nothingToInstall is not null)
+                return (UpdaterExit.Ok, nothingToInstall);
 
-            log.Step(10, $"正在下載 {VersionOf(latest)}");
+            log.Step(10, $"正在下載 {VersionOf(latest!)}");
             Save(s => s with { Phase = UpdatePhases.Downloading });
-            if (await source.DownloadAsync(feed, latest, install.StagingDir, new DownloadProgress(log, latest), ct) is not { } package)
+            if (await source.DownloadAsync(feed, latest!, install.StagingDir, new DownloadProgress(log, latest!), ct) is not { } package)
             {
-                Save(s => s with { Phase = UpdatePhases.Idle });
-                return (UpdaterExit.Ok, $"{VersionOf(latest)} 沒有這個平台的 Hub。");
+                Save(s => s with { Phase = UpdatePhases.Idle, CheckedAt = NowMs });
+                return (UpdaterExit.Ok, $"{VersionOf(latest!)} 沒有這個平台的 Hub。");
             }
             Save(s => s with { Phase = UpdatePhases.Installing });
             if (platform.PrepareOnUpdate)
@@ -160,17 +163,28 @@ internal sealed class HubUpdater(HubInstall install, IHubPlatform platform, HubP
     {
         log.Info($"{result.Outcome}：{result.Detail}");
         var version = VersionOf(package.Release);
+        var sameRelease = before == package.Release;
         var message = result.Outcome switch
         {
-            ApplyOutcome.Installed => before is null ? $"Hub {version} 安裝完成。" : before == package.Release ? $"Hub {version} 執行中。" : $"Hub 已更新到 {version}。",
+            ApplyOutcome.Installed => before is null ? $"Hub {version} 安裝完成。" : sameRelease ? $"Hub {version} 執行中。" : $"Hub 已更新到 {version}。",
             ApplyOutcome.Refused => $"沒有安裝 {version}：{result.Detail}",
+            _ when sameRelease => $"Hub {version} 沒有正常執行：{result.Detail}",
             ApplyOutcome.RolledBack => before is null ? $"Hub {version} 沒有啟動成功：{result.Detail}" : $"{version} 沒有通過檢查，已換回 {VersionOf(before)}：{result.Detail}",
             _ => $"更新到 {version} 失敗，Hub 可能沒有在執行：{result.Detail}",
         };
         if (result.Outcome == ApplyOutcome.Installed)
         {
             log.Step(95, "正在登記自動更新");
-            platform.RegisterSchedule(version, log);
+            try
+            {
+                platform.RegisterSchedule(version, log);
+            }
+            catch (Exception ex) when (ex is IOException or HubSetupException or UnauthorizedAccessException)
+            {
+                // Hub 已經在執行：照常說安裝完成（第一次登入的密碼還沒給使用者），另外說清楚自動更新沒有登記好
+                log.Info(ex.Message);
+                message += $"但{ex.Message}（Hub 照常執行；再執行一次安裝程式會重新登記）。";
+            }
         }
         Save(s => s with
         {
@@ -178,8 +192,8 @@ internal sealed class HubUpdater(HubInstall install, IHubPlatform platform, HubP
             Phase = result.Outcome == ApplyOutcome.Installed ? UpdatePhases.Idle : UpdatePhases.Failed,
             Result = message,
             ResultAt = NowMs,
-            CheckedAt = s.CheckedAt ?? NowMs,
-            Bad = result.Outcome is ApplyOutcome.RolledBack or ApplyOutcome.Broken && before is not null && !result.Retry ? [.. s.Bad.Append(package.Release).Distinct().TakeLast(20)] : s.Bad,
+            CheckedAt = NowMs,
+            Bad = result.Outcome is ApplyOutcome.RolledBack or ApplyOutcome.Broken && before is not null && !sameRelease && !result.Retry ? [.. s.Bad.Append(package.Release).Distinct().TakeLast(20)] : s.Bad,
         });
         TryClean(install.StagingDir);
         return (result.Outcome switch

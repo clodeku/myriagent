@@ -28,6 +28,9 @@ internal sealed class ProblemLog : IDisposable
 
     private const int MaxTracked = 1000;
 
+    /// <summary>寫不進去（防毒、備份正開著檔）時馬上再試幾次：程序結束前的那一筆沒有下次</summary>
+    private const int WriteAttempts = 4;
+
     internal static readonly TimeSpan RepeatWindow = TimeSpan.FromMinutes(30);
 
     private static readonly UTF8Encoding Utf8 = new(false);
@@ -41,6 +44,10 @@ internal sealed class ProblemLog : IDisposable
     private readonly Dictionary<string, Raw> pendingByKey = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Repeat> repeats = new(StringComparer.Ordinal);
     private readonly Queue<string> steps = new();
+
+    /// <summary>寫不進去、下次再寫的（已經遮蔽過）；只在 writeGate 裡用</summary>
+    private readonly List<ProblemEntry> unwritten = [];
+
     private bool flushing;
     private bool disposed;
     private DateTime lastCleanupDay;
@@ -163,6 +170,7 @@ internal sealed class ProblemLog : IDisposable
     {
         Flush();
         List<ProblemEntry> entries = [];
+        var oldest = time.GetLocalNow().AddDays(-RetentionDays);
         lock (writeGate)
         {
             foreach (var file in Files().OrderBy(f => f, StringComparer.Ordinal))
@@ -180,7 +188,12 @@ internal sealed class ProblemLog : IDisposable
                     // 這個檔讀不到就少這一份：在這裡記警告會再寫進同一份記錄
                 }
             }
+
+            entries.AddRange(unwritten);
         }
+
+        // 一個月一個檔，整個檔過期了才刪：檔裡過期的那幾筆不列、不匯出
+        entries.RemoveAll(e => e.At < oldest);
 
         return ProblemLogRules.Group(entries);
     }
@@ -197,6 +210,7 @@ internal sealed class ProblemLog : IDisposable
         lock (writeGate)
         {
             repeats.Clear();
+            unwritten.Clear();
             var ok = true;
             foreach (var file in Files().ToList())
             {
@@ -317,26 +331,58 @@ internal sealed class ProblemLog : IDisposable
         }
     }
 
+    /// <summary>附加到這個月的檔；寫不進去的留著，下次有新的問題或結束時再寫（在這裡記警告會再走回來，所以什麼都不記）</summary>
     private void Append(List<ProblemEntry> entries)
     {
+        entries = [.. unwritten, .. entries];
+        unwritten.Clear();
         if (entries.Count == 0)
             return;
+        foreach (var month in entries.GroupBy(e => ProblemLogRules.FileName(e.At)))
+        {
+            if (!TryAppend(month.Key, string.Concat(month.Select(e => ProblemLogRules.ToLine(e) + "\n"))))
+                unwritten.AddRange(month);
+        }
+
+        // 一直寫不進去（磁碟滿、沒有權限）：留最新的
+        if (unwritten.Count > MaxPending)
+            unwritten.RemoveRange(0, unwritten.Count - MaxPending);
+        if (lastCleanupDay != time.GetLocalNow().Date)
+            Cleanup();
+    }
+
+    private bool TryAppend(string fileName, string text)
+    {
+        var path = Path.Combine(directory, fileName);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(directory);
+                Roll(path);
+                // 別的程式正在讀（記事本、備份）也寫得進去
+                using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                stream.Write(Utf8.GetBytes(text));
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= WriteAttempts)
+                    return false;
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    /// <summary>滿了換一個檔；正被讀著改不了名就先接著寫，下次再換</summary>
+    private static void Roll(string path)
+    {
         try
         {
-            System.IO.Directory.CreateDirectory(directory);
-            foreach (var month in entries.GroupBy(e => ProblemLogRules.FileName(e.At)))
-            {
-                var path = Path.Combine(directory, month.Key);
-                Log.RollIfTooLarge(path, MaxFileBytes, Path.ChangeExtension(month.Key, null) + ".1.jsonl");
-                File.AppendAllText(path, string.Concat(month.Select(e => ProblemLogRules.ToLine(e) + "\n")), Utf8);
-            }
-
-            if (lastCleanupDay != time.GetLocalNow().Date)
-                Cleanup();
+            Log.RollIfTooLarge(path, MaxFileBytes, Path.GetFileNameWithoutExtension(path) + ".1.jsonl");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // 磁碟滿、沒有權限：這幾筆不記（記警告會再走回這裡）
         }
     }
 
@@ -345,8 +391,15 @@ internal sealed class ProblemLog : IDisposable
         lastCleanupDay = time.GetLocalNow().Date;
         foreach (var file in Files().ToList())
         {
-            if (File.GetLastWriteTime(file) < time.GetLocalNow().DateTime.AddDays(-RetentionDays))
-                File.Delete(file);
+            try
+            {
+                if (File.GetLastWriteTime(file) < time.GetLocalNow().DateTime.AddDays(-RetentionDays))
+                    File.Delete(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 正被別的程式開著：明天再刪
+            }
         }
     }
 }

@@ -154,7 +154,7 @@ internal static partial class ProblemLogRules
         static string? Text(JObject json, string name) => json[name] is { Type: JTokenType.String } value ? (string?)value : null;
     }
 
-    /// <summary>不同的問題最多留這麼多種（伺服器的記錄檔可能很大：一筆一筆併進來，不把每一行留在記憶體）</summary>
+    /// <summary>不同的問題最多留這麼多種，留最近發生的（伺服器的記錄檔可能很大：一筆一筆併進來，不把每一行留在記憶體）</summary>
     public const int MaxGroups = 2000;
 
     /// <summary>合併成一個問題一筆，最近發生的在前面；說明、細節與之前的操作取最近一次有的</summary>
@@ -166,15 +166,16 @@ internal static partial class ProblemLogRules
             var key = Fingerprint(entry.Kind, entry.Message);
             if (!byKey.TryGetValue(key, out var merged))
             {
-                if (byKey.Count >= MaxGroups)
-                    continue;
+                // 記錄從舊的讀到新的：滿了丟掉最久沒發生的一半，不是不收新的
+                if (byKey.Count >= MaxGroups * 2)
+                    byKey = byKey.OrderByDescending(p => p.Value.LastAt).Take(MaxGroups).ToDictionary(StringComparer.Ordinal);
                 byKey[key] = merged = new Merged(entry);
             }
 
             merged.Add(entry);
         }
 
-        return byKey.Values.Select(m => m.ToGroup()).OrderByDescending(g => g.LastAt).ToList();
+        return byKey.Values.Select(m => m.ToGroup()).OrderByDescending(g => g.LastAt).Take(MaxGroups).ToList();
     }
 
     private sealed class Merged(ProblemEntry first)
@@ -185,6 +186,8 @@ internal static partial class ProblemLogRules
         private ProblemEntry? steps;
         private DateTimeOffset firstAt = first.At;
         private long count;
+
+        public DateTimeOffset LastAt => last.At;
 
         public void Add(ProblemEntry entry)
         {

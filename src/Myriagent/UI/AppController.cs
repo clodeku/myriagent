@@ -1010,6 +1010,9 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         if (Exiting && !closeMainForm)
             return;
         Exiting = true;
+        // Windows 登出、關機時程序在 Application.Run 返回之前就會被結束：先刪掉「正在執行」的標記，下次啟動才不會當成上次當掉
+        // （快速啟動的關機、登出再登入都不算重新開機，EndedAbnormally 分不出來）
+        InstanceHandover.ClearRunning(AppPaths.Root);
         StopSyncStartTimers();
         DetachSyncEvents();
         // 遠端執行指令：停止這台正在執行的（結束碼盡量送出）、不再收 myriagent-remote 的連線

@@ -14,7 +14,8 @@
       2. Service MyriagentHub (virtual account NT SERVICE\MyriagentHub, delayed auto start, restart on failure,
          service SID type, TMP/TEMP pointing to DataRoot\tmp).
       3. ACLs on MyriagentHub's own folders only (inheritance removed; Administrators and SYSTEM full control,
-         the service SID read/execute on InstallRoot and modify on DataRoot).
+         the service SID read/execute on InstallRoot and modify on DataRoot; Users read/execute on InstallRoot only:
+         Windows Settings starts the uninstaller there without administrator rights and it then asks for them).
       4. Logon probe (only before the first deployment): if the virtual account cannot log on (error 1069),
          grant SeServiceLogonRight through secedit; if that is not enough, fall back to
          NT AUTHORITY\LocalService with SID type unrestricted (ACLs keep targeting NT SERVICE\MyriagentHub).
@@ -37,6 +38,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# One line for the caller (MyriagentHubUpdater shows it): the default error text is wrapped at the console width.
+trap { [Console]::Out.WriteLine('ERROR ' + ($_.Exception.Message -replace '\s+', ' ')); exit 1 }
 . (Join-Path $PSScriptRoot 'HubSetupCommon.ps1')
 $script:Cmdlet = $PSCmdlet
 function Confirm-Change([string]$Target, [string]$Action) { return $script:Cmdlet.ShouldProcess($Target, $Action) }
@@ -149,7 +152,7 @@ if (Confirm-Change $ServiceName ("sidtype {0}; description; TMP/TEMP (restart-on
 # ------------------------------------------------------------------------------------------------
 Write-Step '3. ACLs (own folders only)'
 $aclPlan = @(
-    @{ Path = $InstallRoot; Grants = @("${sidAdmins}:(OI)(CI)F", "${sidSystem}:(OI)(CI)F", ('*{0}:(OI)(CI)RX' -f $serviceSid)) },
+    @{ Path = $InstallRoot; Grants = @("${sidAdmins}:(OI)(CI)F", "${sidSystem}:(OI)(CI)F", ('*{0}:(OI)(CI)RX' -f $serviceSid), "${sidUsers}:(OI)(CI)RX") },
     @{ Path = $DataRoot; Grants = @("${sidAdmins}:(OI)(CI)F", "${sidSystem}:(OI)(CI)F", ('*{0}:(OI)(CI)M' -f $serviceSid)) }
 )
 foreach ($item in $aclPlan) {
@@ -158,6 +161,7 @@ foreach ($item in $aclPlan) {
     }
     if (Test-Path -LiteralPath $item.Path) {
         $known = @($script:HubWellKnown.Administrators, $script:HubWellKnown.System, $serviceSid)
+        if ($item.Path -eq $InstallRoot) { $known += $script:HubWellKnown.Users }
         $extra = @(Get-ExplicitAceSummary -Path $item.Path | Where-Object { $known -notcontains (($_ -split ':')[0]) })
         foreach ($e in $extra) { Write-Note ('other explicit entry kept on {0}: {1}' -f $item.Path, $e) }
     }
@@ -268,6 +272,8 @@ elseif (Confirm-Change $configPath 'write initial configuration') {
             HttpsPort    = 443
             # Enabled is required: the service default is false so that development and tests never call Let's Encrypt
             Acme         = [ordered]@{ Enabled = $true; Directory = $AcmeDirectory; Email = $AcmeEmail }
+            # SQL Server on the same computer: its folders belong to its owner, their permissions must not block the hub
+            SelfTest     = [ordered]@{ IncludeSqlServerFolders = $false }
         }
     }
     [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))

@@ -91,12 +91,12 @@ dotnet run --project tools/release-tool -c Release -- selftest   # 打包、簽�
 
 app 與 Hub 都有 Windows 與 Mac 兩種版本，**改功能、修錯誤一律兩個版本一起**：同一份原始碼、同一個版本號、同一次發佈。Mac 專案在 slnx 裡，在 Windows 上建置就會一起編譯，共用程式碼用到 Windows 才有的東西會讓建置失敗。
 
-- **Hub 是同一個專案**（`MyriagentHub.csproj`，發佈時換 `-r osx-arm64`），不會編譯失敗來提醒你：碰到服務、權限、路徑、記憶體與磁碟這類隨平台不同的東西，以 `OperatingSystem.IsWindows()` 分開、兩邊都寫，改完跑 `Test-MacHub.ps1`。預設路徑經 `HostInfo`，不要自己組 `%ProgramData%`。
+- **Hub 是同一個專案**（`MyriagentHub.csproj`，發佈時換 `-r osx-arm64`），不會編譯失敗來提醒你：碰到服務、權限、路徑、記憶體與磁碟這類隨平台不同的東西，以 `OperatingSystem.IsWindows()` 分開、兩邊都寫，改完跑 `Test-MacHub.ps1`。預設路徑經 `HostInfo`，不要自己組 `%ProgramData%`。Mac 上中止連線送 FIN、不送 RST（`HubApplication.ConfigureHubKestrel` 的 `FinOnError`）：macOS 27 同一台電腦的連線，資料剛送完就 RST 的多半收不到，瀏覽器會一直等。
 
 - **新增 Windows 專屬的程式時**：能共用的規則留在共用的檔；一整個檔都是 Windows 的，在 `Myriagent.Mac.csproj` 加一行 `Compile Remove`，並在 `Platform/` 或 `Shell/` 寫同名同介面的 Mac 實作；一個檔裡只有一段是，用 `#if !MACOS`；只差一個判斷就用 `OperatingSystem.IsWindows()`。Mac 上做不到的功能要讓畫面說得出來，不能按了沒反應。
 - **路徑**：可能是 `C:\…` 或 `/Users/…`，判斷一律經 `LocalPathRules`；在電腦之間傳的相對路徑一律反斜線，收到的那一台轉成自己的。
 - **畫面上的字與按鍵**：檔案總管／Finder、Ctrl／⌘ 這類隨平台不同的，C# 經 `Core/OsText.cs`、網頁經 `Web/platform.js`。
-- **網頁**要同時能在 Chromium（Windows、Android）與 WebKit（Mac、iPhone）執行：沒把握的 CSS 與 API 先查支援度，不支援的要有退路。`user-select` 一律連同 `-webkit-user-select` 一起寫；判斷輸入法還在選字時 `isComposing` 之外也看 `keyCode === 229`。
+- **網頁**要同時能在 Chromium（Windows、Android）與 WebKit（Mac、iPhone）執行：沒把握的 CSS 與 API 先查支援度，不支援的要有退路。Safari 27 自己的捲動錨定補得比我們捲到最底還晚（`conversation.js` 的 `LATE_ANCHOR`／`checkPinned`）：改到貼底、捲動時以 `MYRIAGENT_PROBE_ENGINE=webkit` 跑一次 live-probe 的相關情境。`user-select` 一律連同 `-webkit-user-select` 一起寫；判斷輸入法還在選字時 `isComposing` 之外也看 `keyCode === 229`。
 - **Mac 外殼的主執行緒工作一律經 `MsAsync`**（`Native/MacShell.m`）：對話框是主佇列上的一個工作在跑巢狀迴圈，`dispatch_async` 到主佇列的東西在它關掉之前都不會執行。
 - **Mac 的程序沒有工作物件**：開著的 CLI 記在 `<資料根目錄>/run/cli-roots.txt`，app 當掉之後的下次啟動先結束留下來的（`ChildProcessJob.EndLeftovers`）；登出、關機與 SIGTERM 不問確認、存檔後馬上結束。
 - **排程頁在 Mac 讀 launchd**：它不記上次執行的時間，以 `launchctl print` 的 `runs` 變了推出來；下次執行從 `StartCalendarInterval` 推算。

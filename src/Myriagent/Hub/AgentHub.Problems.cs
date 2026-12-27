@@ -64,18 +64,22 @@ internal sealed partial class AgentHub
     {
         if (problemLog is not { } log)
             return;
-        ReadProblems(log, groups => Post(view, RenderProblems(groups)));
+        ReadProblems(log, RenderProblems, message => Post(view, message));
     }
 
-    /// <summary>讀檔在背景執行緒，結果回 UI 執行緒</summary>
-    private void ReadProblems(ProblemLog log, Action<IReadOnlyList<ProblemGroup>> then) =>
-        _ = Task.Run(log.Read).ContinueWith(t => host.BeginInvoke(() =>
+    /// <summary>
+    /// 讀檔與 <paramref name="make"/>（遮蔽、組字、寫檔：對話標題有好幾百個、問題有上千種時要好幾秒）在背景執行緒，
+    /// 結果回 UI 執行緒交給 <paramref name="then"/>
+    /// </summary>
+    private void ReadProblems<T>(ProblemLog log, Func<IReadOnlyList<ProblemGroup>, T> make, Action<T> then) =>
+        _ = Task.Run(() => make(log.Read())).ContinueWith(t => host.BeginInvoke(() =>
         {
             if (disposed)
                 return;
-            if (t.IsFaulted)
-                Log.Info($"讀使用問題記錄失敗：{t.Exception!.GetBaseException().Message}");
-            then(t.IsCompletedSuccessfully ? t.Result : []);
+            if (t.IsCompletedSuccessfully)
+                then(t.Result);
+            else
+                Log.Error("讀使用問題記錄失敗", t.Exception?.GetBaseException());
         }), TaskScheduler.Default);
 
     internal JObject RenderProblems(IReadOnlyList<ProblemGroup> groups) => new()
@@ -93,11 +97,13 @@ internal sealed partial class AgentHub
         })),
     };
 
-    /// <summary>匯出與回報另外換掉只有中樞知道的名稱：帳戶、對話標題、其他電腦</summary>
+    /// <summary>匯出與回報另外換掉只有中樞知道的名稱：帳戶、對話標題、排程、其他電腦、配對的伺服器</summary>
     private ProblemRedactor ProblemRedactorNow(ProblemLog log) => log.Redactor.WithNames(
         accounts.Accounts.SelectMany(a => new[] { a.Label, a.Email })
             .Concat(conversations.Values.Select(c => c.Meta.Title).Where(t => t is { Length: >= 4 }))
-            .Concat((sync?.InitRemote()?["devices"] as JArray ?? []).Select(d => (d as JObject)?.Value<string>("name"))));
+            .Concat((scheduleScan?.Tasks ?? []).Select(t => (string?)t.Name).Where(n => n is { Length: >= 4 }))
+            .Concat((sync?.InitRemote()?["devices"] as JArray ?? []).Select(d => (d as JObject)?.Value<string>("name")))
+            .Append(Uri.TryCreate((sync?.InitRemote()?["sync"] as JObject)?.Value<string>("server"), UriKind.Absolute, out var server) ? server.Host : null));
 
     private IReadOnlyList<(string Name, string Value)> ProblemEnvironment() =>
     [
@@ -112,24 +118,34 @@ internal sealed partial class AgentHub
             return;
         var redactor = ProblemRedactorNow(log);
         var environment = ProblemEnvironment();
-        ReadProblems(log, groups =>
+        var folder = ProblemExportFolderForTest ?? PeerFileRules.DownloadsFolder();
+        ReadProblems(log, groups => WriteProblemReport(folder, environment, groups, redactor), result =>
         {
-            var now = DateTimeOffset.Now;
-            var path = Path.Combine(ProblemExportFolderForTest ?? PeerFileRules.DownloadsFolder(), $"Myriagent-問題記錄-{now:yyyyMMdd-HHmmss}.txt");
-            try
+            if (result.Error is { } error)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, ProblemLogRules.Report("Clode Myriagent 使用問題記錄", environment, groups, now, redactor), new System.Text.UTF8Encoding(true));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Toast($"匯出失敗：{ex.Message}", isError: true, view: view);
+                Toast($"匯出失敗：{error}", isError: true, view: view);
                 return;
             }
 
-            host.RevealInExplorer(path);
-            Toast($"已匯出到「下載」資料夾：{Path.GetFileName(path)}", view: view);
+            host.RevealInExplorer(result.Path);
+            Toast($"已匯出到「下載」資料夾：{Path.GetFileName(result.Path)}", view: view);
         });
+    }
+
+    private static (string Path, string? Error) WriteProblemReport(string folder, IReadOnlyList<(string Name, string Value)> environment, IReadOnlyList<ProblemGroup> groups, ProblemRedactor redactor)
+    {
+        var now = DateTimeOffset.Now;
+        var path = Path.Combine(folder, $"Myriagent-問題記錄-{now:yyyyMMdd-HHmmss}.txt");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(path, ProblemLogRules.Report("Clode Myriagent 使用問題記錄", environment, groups, now, redactor), new System.Text.UTF8Encoding(true));
+            return (path, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (path, ex.Message);
+        }
     }
 
     private void ReportProblems(IAgentView view)
@@ -138,8 +154,8 @@ internal sealed partial class AgentHub
             return;
         var redactor = ProblemRedactorNow(log);
         var environment = ProblemEnvironment();
-        ReadProblems(log, groups => host.OpenWithShell(ProblemLogRules.IssueUrl(repository, environment, groups, redactor,
-            "完整的記錄：在 app 的「設定 → 版本與更新 → 使用問題記錄」按「匯出」，把那個檔拖進來。")));
+        ReadProblems(log, groups => ProblemLogRules.IssueUrl(repository, environment, groups, redactor,
+            "完整的記錄：在 app 的「設定 → 版本與更新 → 使用問題記錄」按「匯出」，把那個檔拖進來。"), url => host.OpenWithShell(url));
     }
 
     private void ClearProblems(IAgentView view)

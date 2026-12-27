@@ -5,7 +5,8 @@ namespace Myriagent.Core;
 
 /// <summary>
 /// 畫面停住的記錄：每 2 秒請 UI 執行緒做一件空的事，超過 <see cref="Threshold"/> 才做到就記進使用問題記錄（<see cref="ProblemLog"/>）。
-/// 同時最多一件在等，停住時不會堆積。整台電腦睡眠、整個程序排不到處理器時計時器自己也晚到，那一次不算（不是 app 的問題，也量不準）
+/// 同時最多一件在等，停住時不會堆積。整台電腦睡眠、虛擬機被暫停、整個程序排不到處理器時計時器自己也晚到，那一次不算
+/// （不是 app 的問題，也量不準；2026-12-28：一台虛擬機建立系統還原點時整台停 4～5 秒，被記成畫面停住五次）
 /// </summary>
 internal sealed class UiStallWatch : IDisposable
 {
@@ -13,8 +14,8 @@ internal sealed class UiStallWatch : IDisposable
 
     internal static readonly TimeSpan Threshold = TimeSpan.FromSeconds(3);
 
-    /// <summary>計時器比預定晚這麼多：電腦剛睡醒或整台滿載</summary>
-    internal static readonly TimeSpan TimerSlack = TimeSpan.FromSeconds(3);
+    /// <summary>計時器比預定晚這麼多：整台電腦停住。要小於 <see cref="Threshold"/> 減掉一個週期——不然整台停 3～5 秒會看成只有畫面停住</summary>
+    internal static readonly TimeSpan TimerSlack = TimeSpan.FromMilliseconds(900);
 
     private readonly Action<Action> post;
     private readonly ProblemLog log;
@@ -40,7 +41,12 @@ internal sealed class UiStallWatch : IDisposable
     {
         var now = time.GetTimestamp();
         if (time.GetElapsedTime(Interlocked.Exchange(ref lastTick, now), now) > Period + TimerSlack)
+        {
+            // 自己都晚到：整台剛恢復，大家都在搶處理器，這一次不量
             Interlocked.Increment(ref lateTicks);
+            return;
+        }
+
         if (Interlocked.CompareExchange(ref waiting, 1, 0) != 0)
             return;
         var late = Interlocked.Read(ref lateTicks);

@@ -197,6 +197,11 @@ internal static class HubApplication
     private static void ConfigureHubKestrel(this IWebHostBuilder webHost, HubOptions options)
     {
         var (kind, address) = HostingRules.ParseBindAddress(options.BindAddress);
+        // Mac：中止連線時送 FIN、不送 RST。macOS 27 同一台電腦上的連線，資料剛送完就 RST 的多半收不到（最小的例子 40 次有 26 次）：
+        // 瀏覽器以為還連著、一直等下去，不會顯示失敗也不會重試。FIN 有重傳、一定送得到；內容不足的照樣算失敗（Content-Length 對不上）。
+        // 要在 Kestrel 的 socket 傳輸層第一次用到之前設（它只讀一次）
+        if (OperatingSystem.IsMacOS())
+            AppContext.SetSwitch("Microsoft.AspNetCore.Server.Kestrel.FinOnError", true);
         webHost.UseSockets(sockets => sockets.MaxReadBufferSize = TransportReadBufferBytes);
         webHost.ConfigureKestrel((_, kestrel) =>
         {

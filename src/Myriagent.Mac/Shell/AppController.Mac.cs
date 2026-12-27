@@ -250,7 +250,6 @@ internal sealed partial class AppController : IDisposable
             if (mainForm.Visible)
                 Settings.Window = mainForm.CapturePlacement();
             ExitImmediately();
-            InstanceHandover.ClearRunning(AppPaths.Root);
         }
         Log.Flush();
     }

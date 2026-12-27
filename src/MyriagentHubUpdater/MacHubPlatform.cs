@@ -19,6 +19,9 @@ internal interface IMacFiles
     /// <summary>讓 <paramref name="link"/> 指到 <paramref name="target"/>：先建新的再整個換過去，中間沒有「不存在」的一刻</summary>
     void ReplaceLink(string link, string target);
 
+    /// <summary>拿掉符號連結（指到的資料夾不動）；沒有就算了</summary>
+    void RemoveLink(string link);
+
     /// <summary>擁有者（帳號名稱，null＝root）與模式（八進位的文字，例 755）；<paramref name="recursive"/> 時底下全部</summary>
     void Own(string path, string? user, string mode, bool recursive = false);
 }
@@ -108,7 +111,8 @@ internal sealed class MacHubPlatform(HubInstall install, ICommandRunner run, IMa
             Directory.CreateDirectory(dir);
             files.Own(dir, RunAs, "700");
         }
-        WriteFile(install.ConfigFile, config, RunAs, "600");
+        if (!HubConfig.SameSettings(existing, config))
+            WriteFile(install.ConfigFile, config, RunAs, "600");
         log.Info("設定檔：" + install.ConfigFile);
         if (InitialLogin.Needed(install))
             WriteFile(install.InitialPasswordFile, InitialLogin.Generate() + "\n", RunAs, "600");
@@ -260,7 +264,7 @@ internal sealed class MacHubPlatform(HubInstall install, ICommandRunner run, IMa
         var (domain, port, minFree) = HubConfig.Read(File.ReadAllText(install.ConfigFile, Encoding.UTF8));
         if (domain is null)
             return new ApplyResult(ApplyOutcome.Refused, "設定檔裡沒有網域名稱");
-        if (previous == release && IsRunning() && Healthy(package.Build, domain, port, DateTimeOffset.MinValue, out _))
+        if (previous == release && !ConfigNewerThanService() && IsRunning() && Healthy(package.Build, domain, port, DateTimeOffset.MinValue, out _))
             return new ApplyResult(ApplyOutcome.Installed, "已經是這一版");
 
         log.Step(35, "正在解開檔案");
@@ -285,8 +289,9 @@ internal sealed class MacHubPlatform(HubInstall install, ICommandRunner run, IMa
         if (IsRunning())
         {
             Drain(release);
+            // launchd 等 ExitTimeOut 之後會強制結束它，停不下來是一時的：什麼都還沒換，把原本的啟動回來，下次再試
             if (!Stop())
-                return new ApplyResult(ApplyOutcome.Broken, "Hub 停不下來");
+                return Rollback(previous, domain, port, "Hub 停不下來", log) with { Retry = true };
         }
 
         try
@@ -315,6 +320,11 @@ internal sealed class MacHubPlatform(HubInstall install, ICommandRunner run, IMa
         Prune(release, previous);
         return new ApplyResult(ApplyOutcome.Installed, $"{release} 執行中");
     }
+
+    /// <summary>服務啟動之後設定檔改過（安裝程式改了網域、使用者自己編輯）：重新啟動才會用到</summary>
+    private bool ConfigNewerThanService()
+        => Number(ReadJson(Path.Combine(install.StatusDir, "running.json")), "startedAt") is > 0 and var startedAt
+            && new DateTimeOffset(File.GetLastWriteTimeUtc(install.ConfigFile)).ToUnixTimeMilliseconds() > startedAt;
 
     private string[] Databases() => Path.Combine(install.DataRoot, "db") is var folder && Directory.Exists(folder) ? Directory.GetFiles(folder) : [];
 
@@ -438,7 +448,10 @@ internal sealed class MacHubPlatform(HubInstall install, ICommandRunner run, IMa
         Stop();
         if (previous is null)
         {
-            // 第一次安裝：沒有可以退回去的，停在沒有執行，讓人看得到原因、修好再裝一次
+            // 第一次安裝：沒有可以退回去的，停在沒有執行，讓人看得到原因、修好再裝一次。連結與服務定義拿掉：
+            // 不然重新開機時 launchd 會照樣啟動它，再裝一次也會被當成「已經裝過這一版」
+            files.RemoveLink(install.CurrentLink);
+            File.Delete(ServicePlist);
             return new ApplyResult(ApplyOutcome.RolledBack, "第一次啟動沒有成功：" + reason);
         }
         log.Step(90, "新版沒有通過檢查，正在換回原本的版本");
@@ -499,7 +512,7 @@ internal sealed class MacHubPlatform(HubInstall install, ICommandRunner run, IMa
             why = "隔離自檢沒過：" + string.Join("、", Failures(selftest.Value));
             return false;
         }
-        var health = run.Run("/usr/bin/curl", ["-sk", "--max-time", "5", "--resolve", $"{domain}:{port}:127.0.0.1", $"https://{domain}:{port}/healthz"], Quick);
+        var health = run.Run("/usr/bin/curl", ["-sk", "--noproxy", "*", "--max-time", "5", "--resolve", $"{domain}:{port}:127.0.0.1", $"https://{domain}:{port}/healthz"], Quick);
         if (!health.Ok || !health.Output.Contains($"\"build\":\"{build}\"", StringComparison.Ordinal))
         {
             why = "/healthz 沒有回應這一版" + (health.Output.Trim() is { Length: > 0 } text ? "：" + text[..Math.Min(text.Length, 200)] : string.Empty);
@@ -653,6 +666,12 @@ internal sealed class MacFiles(ICommandRunner run) : IMacFiles
         File.CreateSymbolicLink(temp, target);
         if (rename(temp, link) != 0)
             throw new IOException($"換不了 {link}（errno {Marshal.GetLastPInvokeError()}）");
+    }
+
+    public void RemoveLink(string link)
+    {
+        if (LinkTarget(link) is not null)
+            File.Delete(link);
     }
 
     public void Own(string path, string? user, string mode, bool recursive = false)

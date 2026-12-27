@@ -137,6 +137,12 @@ internal sealed class FakeMac(HubInstall install) : ICommandRunner, IMacFiles
 
     public bool PreflightFails { get; set; }
 
+    /// <summary>還要叫幾次停止才停得下來（launchd 等它自己結束、超過時間才強制結束）</summary>
+    public int StopsNeeded { get; set; } = 1;
+
+    /// <summary>登記自動更新的排程失敗</summary>
+    public bool UpdaterRejected { get; set; }
+
     /// <summary>macOS 不讓沒有「完全取用磁碟」的程式刪帳號</summary>
     public bool AccountsProtected { get; set; }
 
@@ -158,6 +164,8 @@ internal sealed class FakeMac(HubInstall install) : ICommandRunner, IMacFiles
 
     public void ReplaceLink(string path, string target) => link = target;
 
+    public void RemoveLink(string path) => link = null;
+
     public void Own(string path, string? user, string mode, bool recursive = false) => Owners[path] = $"{user ?? "root"} {mode}{(recursive ? " -R" : string.Empty)}";
 
     public MacHubPlatform Platform(string daemons)
@@ -178,8 +186,14 @@ internal sealed class FakeMac(HubInstall install) : ICommandRunner, IMacFiles
                     case "print":
                         return loaded.Contains(label) ? new CommandResult(0, "state = running\n\tpid = 42\n") : new CommandResult(113, "Could not find service");
                     case "bootout":
-                        if (!loaded.Remove(label))
+                        if (!loaded.Contains(label))
                             return new CommandResult(3, "No such process");
+                        if (label == install.ServiceName && StopsNeeded > 1)
+                        {
+                            StopsNeeded--;
+                            return new CommandResult(0, "");
+                        }
+                        loaded.Remove(label);
                         if (label == install.ServiceName)
                         {
                             // 正常停下時 SQLite 併回主檔並刪掉這兩個
@@ -189,6 +203,8 @@ internal sealed class FakeMac(HubInstall install) : ICommandRunner, IMacFiles
                         return new CommandResult(0, "");
                     default:
                         var service = Path.GetFileNameWithoutExtension(args[2]);
+                        if (UpdaterRejected && service != install.ServiceName)
+                            return new CommandResult(5, "Input/output error");
                         loaded.Add(service);
                         if (service == install.ServiceName)
                             StartHub();

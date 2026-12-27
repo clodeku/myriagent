@@ -60,7 +60,7 @@ internal static class InstallLayoutRules
 
     public static string Describe(UpdateBlockReason reason) => reason switch
     {
-        UpdateBlockReason.NotManaged => "開發版（不是從安裝位置執行），不自動更新",
+        UpdateBlockReason.NotManaged => AppVersionInfo.Current.IsDev ? "開發版（不是從安裝位置執行），不自動更新" : "還沒安裝到這台電腦（不是從安裝位置執行），不自動更新",
         UpdateBlockReason.CustomData => "以其他資料夾（--data）執行，不自動更新",
         UpdateBlockReason.Disabled => "已關閉自動更新",
         UpdateBlockReason.NotPaired => "這台電腦還沒有配對，配對後才會自動更新",

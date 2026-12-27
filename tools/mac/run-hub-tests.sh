@@ -17,7 +17,7 @@ group() {
   local name="$1" log="$work/$1.log"
   "${as[@]}" "${clean[@]}" "$work/repo/run/hub-tests" "$2" > "$log" 2>&1 && { echo "$name：$(tail -1 "$log")"; return 0; }
   echo "$name 有失敗，重跑一次："
-  grep -A 3 -E '^(失敗 |執行錯誤)' "$log" | cut -c1-1200 | head -40
+  grep -A 3 -E '^(失敗 |執行錯誤|卡住)' "$log" | cut -c1-1200 | head -40
   "${as[@]}" "${clean[@]}" "$work/repo/run/hub-tests" "$2" > "$log" 2>&1 && { echo "$name：$(tail -1 "$log")"; return 0; }
   cat "$log"
   return 1

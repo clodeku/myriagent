@@ -16,6 +16,8 @@ internal sealed class WindowsHubPlatform(HubInstall install, ICommandRunner run)
 {
     private const string SetupFolder = "setup";
 
+    private const string ErrorPrefix = "ERROR ";
+
     /// <summary>服務隔離自檢與憑證都要時間，另外大的資料庫要複製：整個換版最多等這麼久</summary>
     private static readonly TimeSpan ApplyTimeout = TimeSpan.FromMinutes(40);
 
@@ -57,11 +59,14 @@ internal sealed class WindowsHubPlatform(HubInstall install, ICommandRunner run)
         List<string> args = ["-InstallRoot", install.InstallRoot, "-DataRoot", install.DataRoot, "-ServiceName", install.ServiceName, "-Domain", domain];
         var result = Script(package, "Setup-MyriagentHub.ps1", args, StepTimeout, log);
         if (!result.Ok)
-            throw new HubSetupException("建立服務沒有成功：" + LastLine(result.Output));
+            throw new HubSetupException("建立服務沒有成功：" + Reason(result.Output));
         // 設定檔由這裡寫（腳本只在沒有時寫一份最小的）：資料夾這時已經收好權限
-        var temp = install.ConfigFile + ".tmp";
-        File.WriteAllText(temp, config, new UTF8Encoding(false));
-        File.Move(temp, install.ConfigFile, overwrite: true);
+        if (!HubConfig.SameSettings(existing, config))
+        {
+            var temp = install.ConfigFile + ".tmp";
+            File.WriteAllText(temp, config, new UTF8Encoding(false));
+            File.Move(temp, install.ConfigFile, overwrite: true);
+        }
         if (InitialLogin.Needed(install))
             File.WriteAllText(install.InitialPasswordFile, InitialLogin.Generate() + "\n", new UTF8Encoding(false));
     }
@@ -69,21 +74,23 @@ internal sealed class WindowsHubPlatform(HubInstall install, ICommandRunner run)
     public ApplyResult Apply(HubPackage package, ISetupLog log)
     {
         var free = HubConfig.Read(File.Exists(install.ConfigFile) ? File.ReadAllText(install.ConfigFile, Encoding.UTF8) : null).MinFreeBytes;
-        string? summary = null;
+        (string Detail, bool Retry)? summary = null;
         var result = Script(package, "Install-MyriagentHubRelease.ps1",
         [
             "-Zip", package.ZipPath, "-Manifest", package.ManifestPath,
             "-ZipSha256", package.Manifest.ZipSha256, "-ManifestSha256", ReleaseManifestRules.Sha256Hex(File.ReadAllBytes(package.ManifestPath)),
             "-ExpectedBuild", package.Build, "-InstallRoot", install.InstallRoot, "-DataRoot", install.DataRoot, "-ServiceName", install.ServiceName,
             "-MinFreeGB", Math.Clamp((free + (1L << 30) - 1) >> 30, 1, 1024).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-HealthTimeoutSec", "90",
         ], ApplyTimeout, log, line => summary = ResultOf(line) ?? summary);
-        var detail = summary ?? LastLine(result.Output);
+        var detail = summary?.Detail ?? Reason(result.Output);
+        var retry = summary?.Retry ?? false;
         return result.ExitCode switch
         {
             0 => new ApplyResult(ApplyOutcome.Installed, detail),
             1 => new ApplyResult(ApplyOutcome.Refused, detail),
-            2 => new ApplyResult(ApplyOutcome.RolledBack, detail),
-            _ => new ApplyResult(ApplyOutcome.Broken, detail),
+            2 => new ApplyResult(ApplyOutcome.RolledBack, detail, retry),
+            _ => new ApplyResult(ApplyOutcome.Broken, detail, retry),
         };
     }
 
@@ -93,7 +100,7 @@ internal sealed class WindowsHubPlatform(HubInstall install, ICommandRunner run)
         var result = PowerShell(Path.Combine(folder, "Register-HubUpdater.ps1"),
             ["-InstallRoot", install.InstallRoot, "-DataRoot", install.DataRoot, "-ServiceName", install.ServiceName, "-Version", version], StepTimeout, log);
         if (!result.Ok)
-            throw new HubSetupException("登記自動更新沒有成功：" + LastLine(result.Output));
+            throw new HubSetupException("登記自動更新沒有成功：" + Reason(result.Output));
     }
 
     public void Uninstall(bool deleteData, ISetupLog log)
@@ -109,11 +116,11 @@ internal sealed class WindowsHubPlatform(HubInstall install, ICommandRunner run)
             args.Add("-DeleteData");
         var result = PowerShell(script, args, StepTimeout, log);
         if (!result.Ok)
-            throw new HubSetupException("移除沒有完成：" + LastLine(result.Output));
+            throw new HubSetupException("移除沒有完成：" + Reason(result.Output));
     }
 
-    /// <summary>安裝腳本最後一行「RESULT {json}」裡的說明</summary>
-    internal static string? ResultOf(string line)
+    /// <summary>安裝腳本最後一行「RESULT {json}」裡的說明，與是不是這台一時的問題（下次再試同一版）</summary>
+    internal static (string Detail, bool Retry)? ResultOf(string line)
     {
         var at = line.IndexOf("RESULT {", StringComparison.Ordinal);
         if (at < 0)
@@ -121,7 +128,9 @@ internal sealed class WindowsHubPlatform(HubInstall install, ICommandRunner run)
         try
         {
             using var json = JsonDocument.Parse(line[(at + "RESULT ".Length)..]);
-            return json.RootElement.TryGetProperty("detail", out var detail) ? detail.GetString() : null;
+            return json.RootElement.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String
+                ? (detail.GetString()!, json.RootElement.TryGetProperty("retry", out var retry) && retry.ValueKind == JsonValueKind.True)
+                : null;
         }
         catch (JsonException)
         {
@@ -157,5 +166,10 @@ internal sealed class WindowsHubPlatform(HubInstall install, ICommandRunner run)
         return path;
     }
 
-    private static string LastLine(string output) => output.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "沒有說明";
+    /// <summary>腳本為什麼失敗：腳本自己印的「ERROR 原因」那一行；沒有（腳本根本沒跑起來）就用最後一行</summary>
+    internal static string Reason(string output)
+    {
+        var lines = output.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        return lines.LastOrDefault(l => l.StartsWith(ErrorPrefix, StringComparison.Ordinal))?[ErrorPrefix.Length..] ?? lines.LastOrDefault() ?? "沒有說明";
+    }
 }

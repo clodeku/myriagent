@@ -8,7 +8,7 @@
 // 用法：cd tools/ui-probe && npm install && node live-probe.mjs
 //   只跑名稱開頭符合的檢查：node live-probe.mjs --only fakeHub（多個前綴以逗號分隔：--only harness,th）
 //   顯示瀏覽器視窗：node live-probe.mjs --headed
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +27,7 @@ const OUT = OUT_NAME ? path.join(here, 'out-' + OUT_NAME) : path.join(here, 'out
 const ONLY = (() => { const i = process.argv.indexOf('--only'); return i > 0 ? String(process.argv[i + 1] || '').split(',').filter(Boolean) : null; })();
 const onlyMatch = (name) => !ONLY || ONLY.some((p) => name.startsWith(p));
 const HEADED = process.argv.includes('--headed');
+const WEBKIT = process.env.MYRIAGENT_PROBE_ENGINE === 'webkit';
 const NOW = Date.now();
 /** 版號前面的日期時間（init.app.commitAt）：今年的 10/23 14:05（版號旁省略年份），探針哪一年跑都一樣 */
 const COMMIT_AT = new Date(new Date().getFullYear(), 9, 23, 14, 5).getTime();
@@ -2494,7 +2495,8 @@ const cardState = (app, convId, itemId) => app.page.evaluate((sel) => {
 }, cardSel(convId, itemId));
 
 /** 點卡片的第 i 個選項（1 起算） */
-const clickOption = (app, convId, itemId, i) => app.page.click(cardSel(convId, itemId) + ' .opt[data-idx="' + i + '"]');
+const clickOption = (app, convId, itemId, i) => (WEBKIT ? clickSettled(app, cardSel(convId, itemId) + ' .opt[data-idx="' + i + '"]')
+  : app.page.click(cardSel(convId, itemId) + ' .opt[data-idx="' + i + '"]'));
 
 /** 結果送到頁面之前假 hub 回的 commandResult（頁面收到的） */
 const resultOf = async (app, id) => (await HP.msgsOf(app, 'commandResult')).find((m) => m.commandId === id) || null;
@@ -2915,6 +2917,23 @@ async function runHubAccountWhileRunning() {
   await HP.closePage(app);
 }
 
+/**
+ * 捲到按鈕、等版面停下來才點：Playwright 在 WebKit 的 scrollIntoViewIfNeeded 有時沒有捲（連捲動事件都沒有）、點在畫面外，
+ * 剛載入時捲完馬上按則會落在還在移動的版面上。真的使用者是捲完、看到了才按
+ */
+async function clickSettled(app, sel) {
+  const loc = app.page.locator(sel);
+  let last = null;
+  await until(async () => {
+    await loc.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    const box = await loc.boundingBox();
+    const same = !!box && !!last && Math.abs(box.y - last.y) < 1;
+    last = box;
+    return same || null;
+  }, 3000, 150);
+  await loc.click();
+}
+
 async function runCardDigests() {
   const app = await openWithLayout('card-digests', layoutOf([[[LF.CONV.running], LF.CONV.running]]));
   const { page, hub } = app;
@@ -2930,7 +2949,7 @@ async function runCardDigests() {
   { approve: ap && ap.cmd, approvePlan: pl && pl.cmd, locked });
   // 問卷：選第一個選項再送出
   await clickOption(app, LF.CONV.running, 'i4', 1);
-  await page.click(cardSel(LF.CONV.running, 'i4') + ' .card-actions .btn.acc');
+  await clickSettled(app, cardSel(LF.CONV.running, 'i4') + ' .card-actions .btn.acc');
   const an = await until(() => hub.cmds('answer')[0] || null, 3000);
   check('hubAnswerCarriesDigest', !!an && an.cmd.itemId === 'i4' && an.cmd.requestDigest === LF.DIGEST.question && JSON.stringify(an.cmd.answers) === JSON.stringify({ q1: ['3 分鐘（建議）'] }),
     { answer: an && an.cmd });
@@ -2941,7 +2960,7 @@ async function runSkipNoDigest() {
   const app = await openWithLayout('skip-no-digest', layoutOf([[[LF.CONV.running], LF.CONV.running]]));
   const { hub } = app;
   await waitLoaded(app, [LF.CONV.running]);
-  await app.page.click(cardSel(LF.CONV.running, 'i4') + ' .card-actions .btn.ghost');
+  await clickSettled(app, cardSel(LF.CONV.running, 'i4') + ' .card-actions .btn.ghost');
   const sk = await until(() => hub.cmds('skipQuestion')[0] || null, 3000);
   await sleep(200);
   const st = await cardState(app, LF.CONV.running, 'i4');
@@ -5748,7 +5767,8 @@ async function runDesktopReplicaMedia() {
   const { page } = app;
   const imgs = await until(() => page.evaluate((sel) => {
     const list = [...document.querySelectorAll(sel + ' .items img')];
-    return list.length === 2 && list.every((i) => i.complete && i.naturalWidth > 0) ? list.map((i) => i.getAttribute('src')) : null;
+    // 先放縮圖、看得到才換原圖（imagefirst.js）：等代理產出的那張換好
+    return list.length === 2 && list.every((i) => i.complete && i.naturalWidth > 0) && list.some((i) => i.getAttribute('src').includes('/m/')) ? list.map((i) => i.getAttribute('src')) : null;
   }, convSel(id)), 5000);
   check('desktopReplicaMedia', !!imgs && imgs.includes('https://myriagent.local/t/' + key + '?s=320') && imgs.includes('https://myriagent.local/m/' + key) && app.csp.length === 0,
     { imgs, csp: app.csp });
@@ -5777,7 +5797,7 @@ async function runDesktopReplicaMediaLate() {
   app.host.send({ type: 'item', conversationId: id, item: Object.assign({}, m1, { attachments: [{ id: 'x1', name: 'screen.png', kind: 'Image', size: '1 KB',
     url: 'https://myriagent.local/m/' + key, thumbUrl: 'https://myriagent.local/t/' + key + '?s=320', path: '' }] }) });
   app.host.send({ type: 'item', conversationId: id, item: Object.assign({}, m2, { media: [{ url: 'https://myriagent.local/m/' + key, kind: 'image', name: 'screen.png', path: null }] }) });
-  const after = await until(async () => { const st = await state(); return st.imgs.length === 2 && st.imgs.every((i) => i.ok) ? st : null; }, 5000);
+  const after = await until(async () => { const st = await state(); return st.imgs.length === 2 && st.imgs.every((i) => i.ok) && st.imgs.some((i) => i.src.includes('/m/')) ? st : null; }, 5000);
   check('desktopReplicaMediaLate', before.imgs.length === 0 && !!after && after.order.join() === 'm1,m2'
     && after.imgs.some((i) => i.src === 'https://myriagent.local/t/' + key + '?s=320') && after.imgs.some((i) => i.src === 'https://myriagent.local/m/' + key) && app.csp.length === 0,
   { before, after, csp: app.csp });
@@ -7558,7 +7578,8 @@ const SCENARIOS = [
 
 let exitCode = 1;
 try {
-  browser = await chromium.launch({ channel: 'chrome', headless: !HEADED });
+  // MYRIAGENT_PROBE_ENGINE=webkit：以 WebKit（Mac app、iPhone、Safari 的引擎）跑；要 CDP 的情境（觸控、假時鐘的一部分、裝置模擬）會中止
+  browser = await (WEBKIT ? webkit.launch({ headless: !HEADED }) : chromium.launch({ channel: 'chrome', headless: !HEADED }));
   report.chrome = browser.version();
   H = HP.createPages(browser, { now: NOW });
   for (const s of SCENARIOS) {

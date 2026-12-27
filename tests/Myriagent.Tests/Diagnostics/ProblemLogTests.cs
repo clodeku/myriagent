@@ -110,6 +110,46 @@ public sealed class ProblemLogTests : IDisposable
         File.Exists(Path.Combine(Folder, "2026-10.1.jsonl")).Should().BeTrue();
     }
 
+    /// <summary>2026-12-28 檢查：寫的時候檔案剛好被別的程式開著，那幾筆以前就不見了，之後同一個問題也只累計次數、沒有細節</summary>
+    [Fact]
+    public void 寫不進去的留著_下次再寫()
+    {
+        log.Record(ProblemKinds.Error, "先有檔案");
+        log.Flush();
+        var file = Path.Combine(Folder, "2026-10.jsonl");
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            log.Record(ProblemKinds.Crash, "當掉了", "呼叫堆疊");
+            log.Flush();
+            log.Record(ProblemKinds.Crash, "當掉了", "呼叫堆疊");
+            log.Flush();
+        }
+
+        LinesOnDisk().Should().ContainSingle();
+        log.Read().Should().Contain(g => g.Kind == ProblemKinds.Crash && g.Detail == "呼叫堆疊" && g.Count == 2, "還沒寫進去的也看得到");
+        log.Flush();
+        LinesOnDisk().Count(l => l.Contains("呼叫堆疊")).Should().Be(1);
+
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            log.Record(ProblemKinds.Error, "有人正在看");
+            log.Flush();
+            LinesOnDisk().Should().Contain(l => l.Contains("有人正在看"), "別的程式只是讀著時照樣寫得進去");
+        }
+    }
+
+    [Fact]
+    public void 過期的不列()
+    {
+        log.Record(ProblemKinds.Error, "很久以前");
+        log.Flush();
+        time.Advance(TimeSpan.FromDays(ProblemLog.RetentionDays - 1));
+        log.Record(ProblemKinds.Error, "最近");
+        log.Read().Should().HaveCount(2);
+        time.Advance(TimeSpan.FromDays(2));
+        log.Read().Should().ContainSingle().Which.Message.Should().Be("最近");
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData("{ 壞掉", true)]
@@ -183,5 +223,32 @@ public sealed class ProblemLogTests : IDisposable
         time.Advance(UiStallWatch.Period);
         ui.Dequeue()();
         log.Read().Should().ContainSingle();
+    }
+
+    /// <summary>虛擬機建立還原點、整台被暫停：計時器自己也晚到，不是畫面停住</summary>
+    [Fact]
+    public void 整台電腦停住的那一次不記()
+    {
+        Queue<Action> ui = new();
+        using var watch = new UiStallWatch(ui.Enqueue, log, time);
+        foreach (var seconds in new[] { 3.2, 4, 5, 8, 600 })
+        {
+            time.Advance(UiStallWatch.Period);
+            // 這一件送出之後整台停住：恢復時計時器與畫面都晚到，誰先跑不一定
+            time.Jump(TimeSpan.FromSeconds(seconds));
+            var before = ui.Dequeue();
+            if (seconds == 4)
+                time.Advance(TimeSpan.Zero);
+            before();
+            time.Advance(UiStallWatch.Period);
+            while (ui.TryDequeue(out var next))
+                next();
+        }
+
+        log.Read().Should().BeEmpty();
+        for (var i = 0; i < 3; i++)
+            time.Advance(UiStallWatch.Period);
+        ui.Dequeue()();
+        log.Read().Should().ContainSingle("之後真的停住照樣記");
     }
 }

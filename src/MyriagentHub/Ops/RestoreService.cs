@@ -39,6 +39,7 @@ internal static class RestoreService
 
         var stamp = time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         var staging = UniqueDirectory(Path.Combine(paths.TmpDir, "restore-" + stamp));
+        string? moved = null;
         try
         {
             // 1. 驗證每個檔：存在、大小與 SHA-256 符合，暫存複本的 integrity_check 是 ok
@@ -74,7 +75,7 @@ internal static class RestoreService
 
             // 2. 目前的資料庫檔（含 -wal、-shm）整組移到 pre-restore（不刪，萬一要反悔）。
             //    服務已停止（service.lock）；這個程序自己開過的連線（讀世代）都已 Dispose，不用連線池所以檔案已關
-            var preRestore = UniqueDirectory(Path.Combine(paths.BackupsDir, "pre-restore-" + stamp));
+            var preRestore = moved = UniqueDirectory(Path.Combine(paths.BackupsDir, "pre-restore-" + stamp));
             Directory.CreateDirectory(paths.DbDir);
             foreach (var file in manifest.Files)
             {
@@ -109,11 +110,13 @@ internal static class RestoreService
 
             // 5. sync.db：同一個世代、seq 跳號、每台裝置要對帳
             var seqFloor = File.Exists(paths.SyncDb) ? MarkSyncRestored(paths.SyncDb, generation, currentSeqHigh) : null;
-            DataOwner.Adopt(paths.Root, Directory.EnumerateFiles(paths.DbDir).Append(preRestore).Concat(Directory.EnumerateFiles(preRestore)));
             return new RestoreResult(from, generation, preRestore, revoked, manifest.Files.Select(f => f.Name).ToList(), seqFloor);
         }
         finally
         {
+            // 開始動資料庫之後不管成不成功都要做：Mac 上這個指令是 root 執行的，中途失敗留下 root 的檔，服務就開不了資料庫
+            if (moved is not null)
+                DataOwner.Adopt(paths.Root, Directory.EnumerateFiles(paths.DbDir).Append(moved).Concat(Directory.EnumerateFiles(moved)));
             try
             {
                 Directory.Delete(staging, recursive: true);

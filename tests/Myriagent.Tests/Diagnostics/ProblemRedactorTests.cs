@@ -27,6 +27,49 @@ public sealed class ProblemRedactorTests
     [InlineData(@"C:\Users\Amy2\x.txt", "<路徑>.txt")]
     public void 路徑只留副檔名_app自己的檔留著(string text, string expected) => Redactor.Redact(text).Should().Be(expected);
 
+    /// <summary>2026-12-28 的檢查：資料夾名稱有空白、括號、標點時，後半段會原樣留下來</summary>
+    [Theory]
+    [InlineData(@"Could not find file 'D:\客戶資料 2026\王小明 (機密).docx'.", "Could not find file '<路徑>.docx'.")]
+    [InlineData(@"Access to the path 'C:\Users\Amy\我的 專案\祕密計畫' is denied.", "Access to the path '<家目錄>/…' is denied.")]
+    [InlineData(@"Could not find file 'D:\Bob's stuff\list.txt'.", "Could not find file '<路徑>.txt'.")]
+    [InlineData(@"C:\Program Files (x86)\祕密公司\工具, 第二版\run.exe 結束碼 1", "<路徑>.exe 結束碼 1")]
+    [InlineData(@"讀 D:\案子、報價\甲公司（2026）\報價單.xlsx 失敗", "讀 <路徑>.xlsx 失敗")]
+    [InlineData(@"D:\案子\v1.final 2026.xlsx 讀/寫失敗", "<路徑>.xlsx 讀/寫失敗")]
+    [InlineData(@"從 C:\甲 案\x 搬到 D:\乙 案\y.txt 失敗", "從 <路徑> <路徑>.txt 失敗")]
+    [InlineData(@"D:\甲公司\祕密 資料夾：沒有權限", "<路徑>：沒有權限")]
+    [InlineData("/Users/bob/文件、資料 (1)/報價單.pdf 打不開", "<路徑>.pdf 打不開")]
+    [InlineData(@"{""path"":""D:\\甲 公司 (1)\\乙.txt"",""ok"":false}", @"{""path"":""<路徑>.txt"",""ok"":false}")]
+    [InlineData(@"寫不進 C:\Users\Amy\AppData\Local\Myriagent\cache 拒絕存取", "寫不進 <資料>/cache 拒絕存取")]
+    [InlineData(@"C:\Users\Amy\AppData\Local\Myriagent 不在", "<資料> 不在")]
+    [InlineData(@"C:\Users\Amy\AppData\Local\Myriagent\conversations\x1\secret-client\notes.json 壞了", "<資料>/conversations/x1/…/….json 壞了")]
+    [InlineData(@"C:\Users\Amy\AppData\Local\Myriagent\conversations\x1\attachments\.kept\ab12\a.png", "<資料>/conversations/x1/attachments/.kept/…/….png")]
+    [InlineData(@"C:\Users\Amy\AppData\Local\Myriagent\accounts\a1\claude\projects\D--secret-client\memory\note.json", "<資料>/accounts/a1/claude/projects/…/…/….json")]
+    [InlineData(@"C:\Users\Amy\AppData\Local\Myriagent\schedules\import\secret-plan.json 不合格", "<資料>/schedules/import/….json 不合格")]
+    public void 有空白與標點的路徑也整條換掉(string text, string expected)
+    {
+        Redactor.Redact(text).Should().Be(expected);
+        Redactor.Redact(expected).Should().Be(expected, "匯出時會再遮蔽一次");
+    }
+
+    [Theory]
+    [InlineData("對話「甲「乙」丙」存不了", "對話「…」存不了")]
+    [InlineData("對話「很長的標題被截", "對話「…")]
+    [InlineData("『報價』與「甲\n下一行", "『…』與「…\n下一行")]
+    [InlineData("No such host is known. (hub.example.com:443)", "No such host is known. (<主機>:443)")]
+    [InlineData("連 api.anthropic.com:443 逾時", "連 api.anthropic.com:443 逾時")]
+    [InlineData("app.js:120 錯誤", "app.js:120 錯誤")]
+    [InlineData("連 fe80::1c2d:3e4f 逾時，::1 可以，時間 12:34:56", "連 <IP> 逾時，::1 可以，時間 12:34:56")]
+    public void 巢狀的引號_主機與IPv6換掉(string text, string expected) => Redactor.Redact(text).Should().Be(expected);
+
+    [Theory]
+    [InlineData("""{"user":"x","password":"my pass word"}""", "my pass")]
+    [InlineData("password=hunter22 被拒", "hunter22")]
+    [InlineData("Authorization: Basic YWJjOmRlZg==", "YWJjOmRlZg")]
+    [InlineData("Bearer abc123 過期", "abc123")]
+    [InlineData("api key: k-998877", "k-998877")]
+    [InlineData("密碼：Abcd1234", "Abcd1234")]
+    public void 短的密碼與權杖也不留(string text, string secret) => Redactor.Redact(text).Should().NotContain(secret);
+
     [Theory]
     [InlineData("連不上 https://hub.example.com/healthz?x=1", "連不上 <網址>")]
     [InlineData("下載 https://github.com/a/b/releases 失敗", "下載 https://github.com/… 失敗")]
@@ -71,6 +114,7 @@ public sealed class ProblemRedactorTests
         var watch = System.Diagnostics.Stopwatch.StartNew();
         Redactor.Redact(string.Concat(Enumerable.Repeat(@"C:\a b\c d\e f ", 800))).Should().NotContain(@"C:\a");
         Redactor.Redact(new string('a', 20000) + "@").Should().NotBeEmpty();
+        Redactor.Redact(string.Concat(Enumerable.Repeat("/Users/x（、", 800))).Should().NotBeEmpty();
         Redactor.Redact(new string('/', 5000) + new string('「', 5000)).Should().NotBeEmpty();
         watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(20));
     }

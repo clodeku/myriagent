@@ -116,13 +116,25 @@ $shimText = @'
 $script:FakeState = '__STATE__'
 $script:FakeCalls = '__CALLS__'
 function Write-FakeCall([string]$What) { [System.IO.File]::AppendAllText($script:FakeCalls, $What + [Environment]::NewLine) }
-function Get-HubState { return ([System.IO.File]::ReadAllText($script:FakeState)).Trim() }
+function Get-HubState {
+    $s = ([System.IO.File]::ReadAllText($script:FakeState)).Trim()
+    if ($s -notlike 'StopPending until *') { return $s }
+    # a slow stop: Stopped once the time has come
+    if ((Get-Date).ToUniversalTime().Ticks -lt [int64]$s.Substring('StopPending until '.Length)) { return 'StopPending' }
+    [System.IO.File]::WriteAllText($script:FakeState, 'Stopped')
+    return 'Stopped'
+}
 function Stop-Hub {
     Write-FakeCall 'stop'
     $behaviorFile = Join-Path $InstallRoot 'current\fake-behavior.json'
     if (Test-Path -LiteralPath $behaviorFile) {
         $b = [System.IO.File]::ReadAllText($behaviorFile) | ConvertFrom-Json
         if ($b.stopFails) { throw 'fake service did not accept the stop request' }
+        if ($b.stopSlow) {
+            # Stopped only after the timeout of the first wait
+            [System.IO.File]::WriteAllText($script:FakeState, ('StopPending until {0}' -f (Get-Date).ToUniversalTime().AddSeconds(2).Ticks))
+            throw 'Time out has expired and the operation has not been completed.'
+        }
         if ($b.stopHangs) {
             # The stop request reaches the service, but it does not reach Stopped within the timeout.
             [System.IO.File]::WriteAllText($script:FakeState, 'StopPending')
@@ -138,9 +150,9 @@ function Start-Hub {
     $b = [System.IO.File]::ReadAllText($behaviorFile) | ConvertFrom-Json
     if ($b.startFails) { throw 'fake service failed to start' }
     $enc = New-Object System.Text.UTF8Encoding($false)
-    $run = @{ build = $b.runningBuild; version = $b.version; pid = 4242; startedAt = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json
+    $run = @{ build = $b.runningBuild; version = $b.version; pid = 4242; startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json
     [System.IO.File]::WriteAllText((Join-Path $StatusDir 'running.json'), $run, $enc)
-    $st = @{ ok = [bool]$b.selftestOk; checks = @() } | ConvertTo-Json
+    $st = @{ ok = [bool]$b.selftestOk; checks = @(@{ name = 'write C:'; pass = $true }, @{ name = 'list D:'; pass = [bool]$b.selftestOk }) } | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText((Join-Path $StatusDir 'selftest.json'), $st, $enc)
     [System.IO.File]::WriteAllText($script:FakeState, 'Running')
 }
@@ -255,7 +267,7 @@ function New-FakeRelease([string]$Version, [string]$Build, [hashtable]$Behavior)
     Copy-Item -LiteralPath $fakeExe -Destination (Join-Path $pub 'MyriagentHub.exe')
     [System.IO.File]::WriteAllText((Join-Path $pub 'wwwroot\index.html'), "<html>$Build</html>", $utf8)
     [System.IO.File]::WriteAllBytes((Join-Path $pub 'MyriagentHub.dll'), [byte[]](1..64 | ForEach-Object { Get-Random -Maximum 256 }))
-    $b = @{ version = $Version; runningBuild = $Build; healthBuild = $Build; healthStatus = 'ok'; healthCode = 200; selftestOk = $true; preflightExit = 0; startFails = $false; stopFails = $false; stopHangs = $false }
+    $b = @{ version = $Version; runningBuild = $Build; healthBuild = $Build; healthStatus = 'ok'; healthCode = 200; selftestOk = $true; preflightExit = 0; startFails = $false; stopFails = $false; stopSlow = $false; stopHangs = $false }
     foreach ($k in $Behavior.Keys) { $b[$k] = $Behavior[$k] }
     [System.IO.File]::WriteAllText((Join-Path $pub 'fake-behavior.json'), ($b | ConvertTo-Json), $utf8)
     $out = Join-Path $WorkDir ("out-$Version-$Build")
@@ -277,7 +289,7 @@ function New-FakeRelease([string]$Version, [string]$Build, [hashtable]$Behavior)
 
 function Invoke-Install([string[]]$Extra) {
     $common = @('-InstallRoot', $installRoot, '-DataRoot', $dataRoot, '-ServiceName', 'MyriagentHubFake', '-ServiceShim', $shim,
-        '-HealthUrl', ('http://127.0.0.1:{0}/healthz' -f $port), '-HealthResolve', 'none', '-HealthTimeoutSec', '8', '-DrainWaitSec', '5')
+        '-HealthUrl', ('http://127.0.0.1:{0}/healthz' -f $port), '-HealthResolve', 'none', '-HealthTimeoutSec', '8', '-DrainWaitSec', '5', '-SlowStopTimeoutSec', '6')
     $ErrorActionPreference = 'Continue'   # keep the child's stderr as text instead of a terminating error
     $output = & $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $installer @($Extra + $common) 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
@@ -472,6 +484,21 @@ try {
     $r = Invoke-Install @('-SwitchTo', $E.release)
     Assert-True ($r.Code -eq 0 -and $r.Text -match 'already-current') "S10 already-current (got $($r.Code))"
 
+    Write-Host 'S10b the configuration changed after the service started, or the service is stopped -> restarted, the next run is already-current'
+    $configFile = Join-Path $dataRoot 'config\appsettings.Production.json'
+    New-Item -ItemType Directory -Path (Split-Path $configFile -Parent) -Force | Out-Null
+    Start-Sleep -Milliseconds 50
+    [System.IO.File]::WriteAllText($configFile, '{"Hub":{"ServerDomain":"new.example.com"}}', $utf8)
+    $startsBefore = Get-CallCount 'start'
+    $r = Invoke-Install @('-SwitchTo', $E.release)
+    Assert-True ($r.Code -eq 0 -and $r.Text -match 'the configuration changed after the service started' -and $r.Text -match '"result":"restarted"') "S10b restarted for the new configuration (got $($r.Code))"
+    $r = Invoke-Install @('-SwitchTo', $E.release)
+    Assert-True ($r.Code -eq 0 -and $r.Text -match 'already-current') "S10b already-current again (got $($r.Code))"
+    [System.IO.File]::WriteAllText($stateFile, 'Stopped', $utf8)
+    $r = Invoke-Install @('-SwitchTo', $E.release)
+    Assert-True ($r.Code -eq 0 -and $r.Text -match 'service is Stopped' -and ([System.IO.File]::ReadAllText($stateFile)).Trim() -eq 'Running') "S10b a stopped service is started (got $($r.Code))"
+    Assert-True ((Get-CallCount 'start') -eq $startsBefore + 2 -and (Get-Current) -eq $E.release) 'S10b started exactly twice, current still E'
+
     Write-Host 'S11 the build is exactly the 7-character lower-case commit hash (manifest = running.json = healthz)'
     $ErrorActionPreference = 'Continue'
     $out11 = & $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $packager -PublishDir (Join-Path $WorkDir 'publish-1.0.4-eeeeeee') `
@@ -560,10 +587,18 @@ try {
     Assert-True ($r.Text -match 'service is Running and not stopping: it lifts this deployment.s drain by itself after Hub:Deploy:DrainMaxSeconds') 'S13 message: the service is Running and lifts the deploy drain by itself after Hub:Deploy:DrainMaxSeconds'
     Assert-True ((Get-Current) -eq $H.release -and ([System.IO.File]::ReadAllText($stateFile)).Trim() -eq 'Running') 'S13 current still H and the service still running'
 
-    Write-Host 'S14 the stop request reaches H but it does not finish stopping (StopPending) -> stop-failed, no automatic undrain'
+    Write-Host 'S14a H stops, but only after the timeout -> nothing was changed, H is started again, exit 2, try again later'
     $hBehavior = Join-Path $installRoot 'current\fake-behavior.json'
     $hb = [System.IO.File]::ReadAllText($hBehavior) | ConvertFrom-Json
     $hb.stopFails = $false
+    $hb.stopSlow = $true
+    [System.IO.File]::WriteAllText($hBehavior, ($hb | ConvertTo-Json), $utf8)
+    $r = Invoke-Install (Install-Args $I)
+    Assert-True ($r.Code -eq 2 -and $r.Text -match '"result":"stop-slow"' -and $r.Text -match '"retry":true') "S14a exit 2 stop-slow with retry (got $($r.Code))"
+    Assert-True ((Get-Current) -eq $H.release -and ([System.IO.File]::ReadAllText($stateFile)).Trim() -eq 'Running') 'S14a current still H and it is running again'
+
+    Write-Host 'S14 the stop request reaches H but it does not finish stopping (StopPending) -> stop-failed, no automatic undrain'
+    $hb.stopSlow = $false
     $hb.stopHangs = $true
     [System.IO.File]::WriteAllText($hBehavior, ($hb | ConvertTo-Json), $utf8)
     $startsBefore = Get-CallCount 'start'

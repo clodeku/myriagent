@@ -45,7 +45,8 @@ internal static partial class HubConfig
 
     /// <summary>
     /// 設定檔的內容（<paramref name="existing"/> 是原本的，沒有是 null）加上這次給的網域、信箱（null＝不改）。
-    /// 原本就有的其他設定不動；第一次安裝才寫連接埠、Let's Encrypt 與可用空間下限。原本的內容讀不懂丟 <see cref="InvalidDataException"/>（不蓋掉）
+    /// 原本就有的其他設定不動；第一次安裝才寫連接埠、Let's Encrypt 與可用空間下限，隔離自檢預設不管 SQL Server 的資料夾
+    /// （那些資料夾是別人的，權限沒收緊時 Hub 會因此裝不起來）。原本的內容讀不懂丟 <see cref="InvalidDataException"/>（不蓋掉）
     /// </summary>
     public static string Build(string? existing, string? domain, string? email, string dataRoot, int? port = null)
     {
@@ -70,12 +71,26 @@ internal static partial class HubConfig
         acme["Directory"] ??= LetsEncrypt;
         if (email is not null)
             acme["Email"] = email;
+        Child(hub, "SelfTest")["IncludeSqlServerFolders"] ??= false;
         if (existing is null)
         {
             Child(hub, "Backup")["MinFreeBytes"] ??= DefaultMinFreeBytes;
             Child(hub, "Media")["MinFreeBytes"] ??= DefaultMinFreeBytes;
         }
         return root.ToJsonString(Indented) + "\n";
+    }
+
+    /// <summary>兩份設定的內容一樣嗎（縮排、註解、欄位順序不算）。讀不懂的當成不一樣</summary>
+    public static bool SameSettings(string? existing, string config)
+    {
+        try
+        {
+            return !string.IsNullOrWhiteSpace(existing) && JsonNode.DeepEquals(JsonNode.Parse(existing, documentOptions: Lenient), JsonNode.Parse(config, documentOptions: Lenient));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>設定檔裡更新程式要用的幾項；讀不到的用預設值</summary>
