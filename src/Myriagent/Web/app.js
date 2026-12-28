@@ -893,7 +893,9 @@ function onInit(m) {
     ws.restore(layout, isHub ? [] : [...(Array.isArray(m.restoredDrafts) ? m.restoredDrafts : []), ...(Array.isArray(m.movedIn) ? m.movedIn : [])], { autoNew: !isHub, replicasPending: !isHub && m.replicasPending === true });
     if (state.view !== 'chat') ws.setChatVisible(false);
   }
+  const firstInit = !state.ready;
   state.ready = true;
+  if (isHub && firstInit && state.mode !== 'popout') ws.resumeNewConversation(); // 換版重新載入之前按了新對話、還沒開好的
   dash.markDirty();
   dash.render(state.view === 'dashboard');
   if (state.view === 'dashboard') dash.onShown();

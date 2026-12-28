@@ -18,6 +18,7 @@ node probe.mjs --health --only 1440             # 只跑儀表板的健康度（
 node probe.mjs --mcp --only 1440                # 只跑儀表板的 MCP（Claude 帳戶卡的一行、明細、授權與重新連線、重新檢查；約 10 秒）
 node probe.mjs --schedules --only 1440          # 只跑排程頁（排程鈕與失敗數、篩選、時間軸、快速操作、交給代理、設定頁的自動診斷、深淺色；約 15 秒）
 MYRIAGENT_PROBE_ENGINE=webkit node live-probe.mjs --only hubLoadChunkedOrder,hubSkipNoDigest   # 以 WebKit（Mac app、Safari、iPhone 的引擎）跑 live-probe 的情境；要 CDP 的（觸控、裝置模擬、假時鐘）會中止，hubTabBadge（Playwright 不讓 favicon 進攔截）、hubUploadChipsSentElsewhere（注入的檔案大小是 0）、hubVoiceDictationMeter／DiagMode（假麥克風）在 WebKit 一定失敗、不是 app 的問題
+node newconv-webkit.mjs                         # 手機按「＋新對話」在 WebKit 上跑一次（連線正常、重新連線中、連線已死、頁面被凍結過、被拒、一直沒回應；約 35 秒），截圖在 out-webkit-newconv/
 node probe.mjs --codex                         # Codex 目標、技能、速度、原生審查與壓縮入口，含深淺色與窄視窗（約 10 秒）
 node probe.mjs --claudeopt --only 1440          # 只跑 Claude 對話的選項與操作（主代理與輸出風格、目標晶片、取消插入、背景工作的詳細與停止、回溯、子代理用量、等額度重置、快取提醒；約 20 秒）
 node probe.mjs --fork --only 1440               # 只跑延伸成新對話（選單、同一個窗格的新分頁、提示樣式、失敗不留空分頁、原對話被拖走或關掉；約 10 秒）
@@ -104,6 +105,7 @@ node --test filelinks.test.mjs && node filelinks-probe.mjs   # 回覆中的本�
 | `accountrules.test.mjs` | WP4.8：`W/accountrules.js` 的純規則（矩陣與各電腦 CLI 的按鈕、停用與原因、確認框、送出時的提示、分頁自己追蹤的遠端登入與指令結果），兩個新檔的 HTML 寫入點掃描（含陽性對照）、`remoteaccounts.js` 的 import 集合 |
 | `remote-accounts-scenarios.mjs` | WP4.8：瀏覽器版的帳戶與 CLI 操作的情境（`remote-probe.mjs` 匯入、組 ctx、`SCENARIOS` 最後一列；檢查名稱 `hubAcct*`、`desktopNoRemoteButtons`） |
 | `filelinks.test.mjs`、`filelinks-probe.mjs` | 回覆中的本機檔案連結（`W/filelinkrules.js` 的純規則；桌面的 `/open?path=` 連結開「下載或開啟檔案」框送 `saveFile`／`openPath`、圖片進燈箱可另存，網頁的 `#local-file=` 連結送 `fileFetch`、大簡報照實顯示大小、圖片拿到 `/f/` 網址直接進燈箱並可下載；文字裡直接寫出的路徑與行內程式碼的路徑連結〔連結色、桌面燈箱與開啟框、網頁 `fileFetch`〕；CSP 與主控台錯誤皆為零） |
+| `live-newconv.mjs`（`live-probe.mjs` 的 `hubMobileNewConversation*`）、`newconv-webkit.mjs` | 手機按「＋新對話」（2026-12-28，使用者回報「無法正常開啟新對話」）：iPhone 的使用者代理、390×844、觸控。檢查側欄的按鈕有字而且 44px 高、平常按了就開而且不閃說明、重新連線中按的在連回來之後只補送一次、連線其實已經死掉時幾秒內重連並補送、頁面被凍結過一回前景就重連、好幾台電腦時先選、等的時候改看別的對話就不再跳出來、被拒與一直沒回應時有原因與「再試一次」、晚到的多一份由網頁關掉 |
 
 ## 網頁即時檢視（WP4.6）
 

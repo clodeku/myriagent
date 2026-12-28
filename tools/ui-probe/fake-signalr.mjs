@@ -224,6 +224,19 @@ export class FakeSignalRHub {
     this.hangs += n;
   }
 
+  /** 網路恢復：不再卡住新的連線，還停在 CONNECTING 的那幾條當場失敗（頁面照自己的退避再連） */
+  releaseHung() {
+    this.hangs = 0;
+    for (const c of this.connections.filter((x) => x.hung && x.open)) {
+      this.closed(c, 1006, 'probe: released');
+      try {
+        c.ws.close({ code: 1006, reason: 'probe: released' });
+      } catch {
+        // 頁面已經關了
+      }
+    }
+  }
+
   /** 下一個 ready 晚 ms 才回 init（Infinity＝不回） */
   holdInit(ms) {
     this.hold = ms;

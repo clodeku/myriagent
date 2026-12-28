@@ -594,7 +594,7 @@ async function importTransport(win) {
 }
 
 function fakeHub(extra) {
-  const calls = { post: [], onMessage: [], retryNow: 0 };
+  const calls = { post: [], onMessage: [], retryNow: 0, check: 0 };
   const hub = Object.assign({
     version: 1,
     ok: true,
@@ -602,6 +602,7 @@ function fakeHub(extra) {
     onMessage: (fn) => calls.onMessage.push(fn),
     status: () => ({ state: 'online', hubInit: true }),
     retryNow: () => { calls.retryNow++; },
+    check: () => { calls.check++; },
   }, extra);
   return { hub, calls };
 }
@@ -633,7 +634,8 @@ test('transport_kind_webview', async () => {
   assert.deepEqual(posted[1], { withFiles: { cmd: 'addFiles' }, files: ['f1'] });
   assert.equal(T.status(), null);
   T.retryNow();
-  assert.deepEqual(calls, { post: [], onMessage: [], retryNow: 0 }, '沒有碰 hub');
+  T.check();
+  assert.deepEqual(calls, { post: [], onMessage: [], retryNow: 0, check: 0 }, '沒有碰 hub');
 });
 
 test('transport_kind_hub', async () => {
@@ -670,7 +672,7 @@ test('transport_kind_none', async () => {
     T.retryNow();
     assert.equal(T.status(), null, label);
     assert.equal(T.postWithFiles({ cmd: 'addFiles' }, []), false, label);
-    if (calls) assert.deepEqual(calls, { post: [], onMessage: [], retryNow: 0 }, label + '：不合格的 transport-hub 一律不用');
+    if (calls) assert.deepEqual(calls, { post: [], onMessage: [], retryNow: 0, check: 0 }, label + '：不合格的 transport-hub 一律不用');
   }
 });
 
@@ -938,7 +940,7 @@ test('clientState', () => {
 // ───── transport-hub 的狀態機（假的 SignalR、假時鐘；node:vm）─────
 // 假的 HubConnection 照 signalr 10.0.11 實測的行為：start() 經 withUrl 的 WebSocket 選項建 socket，onopen 才成功、
 // 還沒開啟就關閉才失敗；WebSocket 還在 CONNECTING 時 stop() 結束不了 start()（程式庫的 stop 先等 start 的內部流程）。
-// 時鐘是假的（setTimeout、Date.now 照 advance 前進），所以 1、2、4 秒的重送與 30 秒的逾時都不用真的等
+// 時鐘是假的（setTimeout、Date.now 照 advance 前進），所以 1、2、4 秒的重送與 15 秒的逾時都不用真的等
 
 const flushAsync = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
@@ -1253,15 +1255,15 @@ test('transportHub_setting限流放棄或太大_畫面改回', async () => {
   assert.equal(h.cmds('setting').length, 4);
 });
 
-test('transportHub_WebSocket開啟握手卡住_30秒放棄並照退避重試', async () => {
+test('transportHub_WebSocket開啟握手卡住_15秒放棄並照退避重試', async () => {
   const h = hubHarness({ hangSockets: true });
   h.T.post({ cmd: 'ready', mode: 'main' });
   await h.advance(0);
   assert.equal(h.sockets.length, 1);
   assert.equal(h.sockets[0].argCount, 1, '參數原樣轉傳（程式庫只傳 url）');
   assert.equal(h.sockets[0].url, 'wss://hub.test/hubs/v1/browser');
-  await h.advance(29999);
-  assert.equal(h.T.status().state, null, '30 秒之前還在第一次嘗試');
+  await h.advance(14999);
+  assert.equal(h.T.status().state, null, '15 秒之前還在第一次嘗試');
   assert.equal(h.sockets[0].closeCalls, 0);
   await h.advance(1);
   assert.equal(h.sockets[0].closeCalls, 1, '還在 CONNECTING 的 socket 直接關掉');
@@ -1270,8 +1272,8 @@ test('transportHub_WebSocket開啟握手卡住_30秒放棄並照退避重試', a
   assert.equal(st.attempt, 1);
   assert.equal(h.fetches, 2, '第一次失敗後不等（退避 0 秒），立刻問 auth/me 再連');
   assert.equal(h.sockets.length, 2);
-  // 第二次也卡住：30 秒後放棄，這次等 1 秒那一階
-  await h.advance(30000);
+  // 第二次也卡住：15 秒後放棄，這次等 1 秒那一階
+  await h.advance(15000);
   assert.equal(h.sockets[1].closeCalls, 1);
   assert.equal(h.T.status().attempt, 2);
   assert.equal(h.fetches, 2, '退避期間不連');

@@ -7,6 +7,7 @@ import { h, iconButton, copyToClipboard, baseName, fmtClock } from './util.js';
 import { icon } from './icons.js';
 import { state, post, isHub, newId, peerId, isCollaborator } from './store.js';
 import { openDialog, toast, hasLayer, spinner } from './ui.js';
+import { keepNewWait } from './newwait.js';
 import { pickDevice, notifyPlan, notifyText, controlBanner, normBuild, buildChanged, reloadPlan, reloadDraftsJson, parseReloadDrafts, RELOAD_CHECK_MS, clipboardAccept, CLIPBOARD_MAX_MS, fileRefView, originOf, peerOf, controllable, outsideFileView, deviceOf } from './liverules.js';
 import * as cmdtrack from './cmdtrack.js';
 import * as ws from './workspace.js';
@@ -563,6 +564,7 @@ function markReload(now) {
  * 載入後要以同帳戶、同電腦重開）。存好（或沒有要存的）回 true；存不下回 false（不自動重新載入，免得字不見）
  */
 function saveDrafts() {
+  keepNewWait(); // 按了新對話、還沒開好的：新的頁面接著開
   const drafts = ws.draftTexts().map((d) => {
     const cv = ws.getConv(d.conversationId);
     const hd = cv && cv.header;

@@ -320,7 +320,7 @@
   /** online 之後多久沒收到 init 就關掉重連 */
   const INIT_TIMEOUT_MS = 20000;
   /** start() 多久沒完成（WebSocket 連不上、握手沒回）就放棄這一次 */
-  const START_TIMEOUT_MS = 30000;
+  const START_TIMEOUT_MS = 15000;
   /** GET /api/v1/auth/me 多久沒回應就當成網路錯誤 */
   const AUTH_TIMEOUT_MS = 15000;
   /** 429 的 Retry-After 最多照幾秒 */
@@ -334,7 +334,15 @@
   /** 頁面藏起來超過多久，回到前景時要確認連線還活著 */
   const RESUME_PROBE_AFTER_HIDDEN_MS = 5000;
   /** 回到前景的確認多久沒有回應就當成斷線（手機把頁面凍結後 socket 已經死了卻不通知，等程式庫的 30 秒逾時太久） */
-  const RESUME_PROBE_MS = 8000;
+  const RESUME_PROBE_MS = 5000;
+  /**
+   * 頁面被凍結過（手機切到別的 app、鎖定螢幕，電腦睡眠）：計時器停了這麼久，這條連線一定已經被伺服器關掉——伺服器 30 秒沒收到用戶端的 ping
+   * 就關（BrowserRegistration.ClientTimeoutInterval），只是 close 事件還沒到。不必等 RESUME_PROBE_MS 確認，直接重連。
+   * 不能更短：Chrome 把背景分頁的計時器節流成一分鐘一次，那時連線還活著（程式庫的 ping 從收到訊息的回呼排，不受節流）
+   */
+  const FROZEN_DEAD_MS = 75000;
+  /** 看頁面有沒有被凍結的節拍 */
+  const HEARTBEAT_MS = 5000;
   /** 自己關掉連線之後多久沒有收到 onclose 就直接當成斷線 */
   const DROP_GRACE_MS = 3000;
 
@@ -386,6 +394,8 @@
   /** 每個合併鍵最近一次送出的序號：舊指令的結果晚到時不重送（不會讓舊值蓋掉新值） */
   const latestSeq = new Map();
   let cmdSeq = 0;
+  /** 節拍最近一次跑的時間（heartbeat） */
+  let heartbeatAt = 0;
   let clientStateTimer = 0;
   let clientStateRetryTimer = 0;
   /** 這條連線上次送出的 ClientState（JSON 文字）；內容沒變不送 */
@@ -508,7 +518,7 @@
     c.on('Msg', (m) => { if (gen === generation) received(gen, m); });
     c.onclose((error) => fail(gen, error, 0));
     const startTimer = setTimeout(() => {
-      // start() 30 秒沒完成就放棄這一次：WebSocket 還在 CONNECTING 時直接關掉（start() 才會真的失敗、不留卡住的 socket），
+      // start() 15 秒沒完成就放棄這一次：WebSocket 還在 CONNECTING 時直接關掉（start() 才會真的失敗、不留卡住的 socket），
       // 再照失敗處理排下一次（萬一 start() 還是沒結束，狀態也會離開「連線中」）；晚到的 reject、onclose 由 fail() 的世代與狀態擋掉
       if (gen !== generation || connected || !connecting) return;
       try {
@@ -545,14 +555,18 @@
     }, INIT_TIMEOUT_MS);
   }
 
-  /** 關掉這條連線並確定會重連：程式庫的 stop() 正常會觸發 onclose → fail；萬一沒有（關不掉的 socket），過一下自己當成斷線（fail 同一世代只處理一次） */
-  function dropConnection(c, gen) {
+  /**
+   * 關掉這條連線並確定會重連：程式庫的 stop() 正常會觸發 onclose → fail；萬一沒有（關不掉的 socket），過一下自己當成斷線（fail 同一世代只處理一次）。
+   * dead：已經知道對方不在了（關閉的握手等不到回應），不等，直接當成斷線
+   */
+  function dropConnection(c, gen, dead) {
     try {
       Promise.resolve(c.stop()).catch(() => {});
     } catch {
       // 關不掉也照樣當成斷線
     }
-    setTimeout(() => fail(gen, null, 0), DROP_GRACE_MS);
+    if (dead) fail(gen, null, 0);
+    else setTimeout(() => fail(gen, null, 0), DROP_GRACE_MS);
   }
 
   /**
@@ -913,9 +927,33 @@
     probeTimer = setTimeout(() => {
       probeTimer = 0;
       if (gen !== generation || c !== conn || !connected) return;
-      dropConnection(c, gen);
+      dropConnection(c, gen, true);
     }, RESUME_PROBE_MS);
     sendClientState(false, true);
+  }
+
+  /** 網頁等不到回覆時（newwait.js：按了新對話）：連著的確認還活著，沒連著的馬上再試一次 */
+  function check() {
+    if (connected) probeConnection();
+    else retryNow();
+  }
+
+  /**
+   * 節拍（計時器與回到前景時各看一次，哪個先到不一定）：計時器停過 FROZEN_DEAD_MS 以上的，連著的那條一定死了，馬上重連。
+   * 退避從頭算（剛回來的第一次常常失敗）
+   */
+  function heartbeat() {
+    const now = Date.now();
+    const frozen = heartbeatAt ? now - heartbeatAt : 0;
+    heartbeatAt = now;
+    if (frozen < FROZEN_DEAD_MS || !connected) return;
+    attempt = 0;
+    dropConnection(conn, generation, true);
+  }
+
+  function keepHeartbeat() {
+    heartbeat();
+    setTimeout(keepHeartbeat, HEARTBEAT_MS);
   }
 
   function onVisibility() {
@@ -926,6 +964,7 @@
     }
     const away = hiddenAt ? Date.now() - hiddenAt : 0;
     hiddenAt = 0;
+    heartbeat();
     scheduleClientState();
     if (away >= RESUME_PROBE_AFTER_HIDDEN_MS) {
       // 離開過一陣子：連著的確認還活著；沒連著的退避從頭算（剛回來的第一次常常失敗，不要因為背景裡累積的失敗次數就等 30 秒）
@@ -951,6 +990,7 @@
     window.addEventListener('offline', onOffline);
     // 從上一頁下一頁的快取還原（登入失效導向之後按返回）：頁面的狀態是離開當時的，重新檢查
     window.addEventListener('pageshow', (e) => { if (e && e.persisted) retryNow(); });
+    keepHeartbeat();
     attemptNow();
   }
 
@@ -1026,5 +1066,6 @@
     onMessage,
     status,
     retryNow,
+    check,
   });
 })();

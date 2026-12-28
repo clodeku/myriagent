@@ -64,3 +64,8 @@ export function status() {
 export function retryNow() {
   if (hub && typeof hub.retryNow === 'function') hub.retryNow();
 }
+
+/** 瀏覽器版：確認目前的連線還活著（沒有回應就關掉重連）；沒連著時同 retryNow */
+export function check() {
+  if (hub && typeof hub.check === 'function') hub.check();
+}

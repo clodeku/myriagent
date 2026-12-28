@@ -8,6 +8,7 @@ import { ConvView } from './conversation.js';
 import { moveInputHistory } from './composer.js';
 import { keepOnRestore, awaitsList, isDraftId, draftCarryOver, layoutDeviceFields, backgroundWaiting, openPlan } from './liverules.js';
 import * as live from './liveview.js';
+import { initNewWaits, requestDraft, takeDraft, resendNewWaits, leaveNewWait, dropSwapsOf, takeKeptNewWait } from './newwait.js';
 import { isFlashing, stopFlash } from './attnflash.js';
 import { markRead } from './readmark.js';
 import { tabDragHold, dropIndexAt, insertMarkX, EXTERNAL_DRAG_MS, sideTabsOn, clampSideWidth, SIDE_TABS_MIN, SIDE_TABS_MAX } from './tabdragrules.js';
@@ -52,10 +53,6 @@ const recreatedDrafts = new Set();
 const deferredOpen = new Set();
 // 〔同步〕桌面還原版面時還不在清單裡、留著等清單的分頁（其他電腦的對話；liverules.awaitsList）：不送 open，清單到了由 settleAwaiting 接上或關掉
 const awaitingList = new Set();
-// 〔遠端〕等新草稿回來的換位：伺服器重開後重建的草稿（只還原字）與草稿換電腦（oldId、carry：舊草稿的標頭）；
-// { paneId, index, text, deviceId, at, oldId?, carry? }
-const draftSwaps = [];
-const DRAFT_SWAP_MS = 20000;
 // 「延伸成新對話」（forkConversation）送出、還在等宿主回 conversation 的：記號（送給宿主的 paneId）→ { sourceId, paneId, at }。
 // 回覆到了才在原對話的窗格開新分頁（緊接在原對話的分頁後面）：宿主失敗（只送 toast）時不留空分頁
 const pendingForks = new Map();
@@ -95,6 +92,10 @@ function openDeferred(id) {
 
 export function initWorkspace(container) {
   root = container;
+  initNewWaits({
+    bodyOf: (paneId) => { const p = paneById(paneId); return p ? p.body : null; },
+    fallback: () => (focusedPane() || addPane()).id,
+  });
   // 〔多視窗〕別的視窗拖來的分頁放在窗格以外的地方（側欄、儀表板、標頭）：一樣接住，放進聚焦的窗格（窗格自己的處理先到，已處理的不重複）
   document.addEventListener('dragover', (e) => {
     if (e.defaultPrevented || !isExternalTabDrag(e)) return;
@@ -194,7 +195,7 @@ function createPane(id) {
   const p = { id, tabs: [], active: null, mru: [], insAt: -1, dragGeo: null, tabsSide: 'top', tabsWidth: null, width: 0 };
   p.tabsEl = h('div', { class: 'tabs', role: 'tablist', 'aria-label': '分頁' });
   p.newBtn = iconButton('plus', keyLabel('在這個窗格開新對話（Ctrl+N）'), () => newConversation(currentAccountOf(p), p.id));
-  p.newBtn.classList.add('owner-only'); // 多人協作：協作人不能開新對話
+  p.newBtn.classList.add('owner-only', 'strip-new'); // 多人協作：協作人不能開新對話
   p.splitBtn = iconButton('split', keyLabel('分割窗格（Ctrl+\\）'), () => splitPane(p.id));
   p.closeBtn = iconButton('x', '關閉窗格', () => closePane(p.id));
   // 分頁放上方或左側（2026-11-05 使用者要求）：每個窗格各自記在版面（layout 的 panes[].tabsSide）
@@ -642,6 +643,7 @@ export function activateTab(paneId, id, focusInput) {
   const p = paneById(paneId);
   if (!p || !p.tabs.includes(id)) return;
   p.active = id;
+  if (isHub) leaveNewWait(p.id); // 〔遠端〕等新對話的時候改看別的
   touchMru(p, id);
   openDeferred(id);
   for (const cid of p.tabs) {
@@ -749,9 +751,12 @@ function openNew(accountId, paneId, deviceId) {
   sendNewConversation(accountId, p.id, deviceId);
 }
 
-function sendNewConversation(accountId, paneId, deviceId) {
+/** swap：草稿換位（瀏覽器版）；cover：等的時候在窗格上說明（瀏覽器版，newwait.js） */
+function sendNewConversation(accountId, paneId, deviceId, swap = null, cover = true) {
+  const device = typeof deviceId === 'string' && deviceId ? deviceId : null;
+  if (isHub) { requestDraft({ accountId: accountId || null, paneId, deviceId: device, swap, cover }); return; }
   const msg = { cmd: 'newConversation', accountId: accountId || null, paneId };
-  if (typeof deviceId === 'string' && deviceId) msg.deviceId = deviceId;
+  if (device) msg.deviceId = device;
   post(msg);
 }
 
@@ -1037,6 +1042,9 @@ export function handleConversation(msg) {
     // 〔遠端〕伺服器主動重送的整份（F1 流量控制、通知溢出的重讀；不帶 reload 也沒有 paneId）：沒有分頁、也沒在等這個對話的回覆
     // （open、換帳戶）就是剛關掉的分頁，丟掉，不重開成停住不動的分頁（合併前審查 LIVE-3）
     if (isHub && !msg.paneId && !awaitingReply.has(id) && !(pendingSwitch && Date.now() - pendingSwitch.at < 8000)) return;
+    // 〔遠端〕在等的新草稿：已經取消的、補送過而多回來的一份由 newwait.js 請伺服器關掉
+    const wanted = isHub && msg.paneId && msg.header && msg.header.isDraft ? takeDraft(msg) : null;
+    if (wanted && wanted.unwanted) return;
     const fork = paneById(msg.paneId) ? null : takeFork(msg.paneId);
     let p = paneById(msg.paneId) || (fork && fork.pane);
     let at = fork ? fork.at : undefined;
@@ -1046,7 +1054,7 @@ export function handleConversation(msg) {
       incoming.delete(id);
       if (p && p.id === inc.paneId && typeof inc.index === 'number') at = Math.max(0, Math.min(inc.index, p.tabs.length));
     }
-    const swap = msg.paneId && msg.header && msg.header.isDraft ? takeDraftSwap(msg) : null;
+    const swap = wanted && wanted.swap && paneById(wanted.swap.paneId) === p ? wanted.swap : null;
     if (swap) {
       // 換電腦：放在舊草稿的位置（舊草稿稍後關掉）；伺服器重開後的重建：放回原本的位置
       const oldAt = swap.oldId ? p.tabs.indexOf(swap.oldId) : -1;
@@ -1075,18 +1083,6 @@ export function handleConversation(msg) {
 }
 
 /**
- * 〔遠端〕新草稿（newConversation 的回覆，帶 paneId）是不是在等的換位：同一個窗格、20 秒內、電腦相同（標頭沒帶 deviceId 時不比）；
- * 是就從清單拿走並回傳。過期的順便丟掉
- */
-function takeDraftSwap(msg) {
-  const now = Date.now();
-  for (let i = draftSwaps.length - 1; i >= 0; i--) if (now - draftSwaps[i].at > DRAFT_SWAP_MS) draftSwaps.splice(i, 1);
-  const dev = msg.header.deviceId || null;
-  const i = draftSwaps.findIndex((s) => s.paneId === msg.paneId && paneById(s.paneId) && (!dev || !s.deviceId || dev === s.deviceId));
-  return i >= 0 ? draftSwaps.splice(i, 1)[0] : null;
-}
-
-/**
  * 〔遠端〕草稿換電腦的新草稿到了（D16）：先把舊草稿非預設的設定送到新草稿（draftCarryOver：setOption、setFolder、rename），
  * 再關掉舊草稿（送 close）、把舊草稿輸入框裡的字搬過來
  */
@@ -1108,10 +1104,9 @@ export function switchDraftDevice(id, deviceId) {
   const p = paneOf(id);
   const hd = cv && cv.header;
   if (!isHub || !p || !hd || !hd.isDraft || typeof deviceId !== 'string' || !deviceId || deviceId === hd.deviceId) return;
-  for (let i = draftSwaps.length - 1; i >= 0; i--) if (draftSwaps[i].oldId === id) draftSwaps.splice(i, 1);
-  draftSwaps.push({ paneId: p.id, index: p.tabs.indexOf(id), text: '', deviceId, at: Date.now(), oldId: id, carry: Object.assign({}, hd) });
+  dropSwapsOf(id);
   live.rememberDevice(hd.accountId, deviceId);
-  sendNewConversation(hd.accountId || null, p.id, deviceId);
+  sendNewConversation(hd.accountId || null, p.id, deviceId, { paneId: p.id, index: p.tabs.indexOf(id), text: '', oldId: id, carry: Object.assign({}, hd) }, false);
 }
 
 /** 換帳戶前呼叫（宿主會回 conversation） */
@@ -1181,9 +1176,10 @@ function recreateDraft(id) {
   const hd = cv.header || cv.reloadHeader || {};
   reopenedDrafts.delete(id);
   recreatedDrafts.add(id);
-  draftSwaps.push({ paneId: p.id, index: p.tabs.indexOf(id), text, deviceId: hd.deviceId || null, at: Date.now() });
+  const swap = { paneId: p.id, index: p.tabs.indexOf(id), text };
+  const wasActive = p.active === id;
   closeTab(id, { notify: false, keepPane: true });
-  sendNewConversation(hd.accountId || null, p.id, hd.deviceId || null);
+  sendNewConversation(hd.accountId || null, p.id, hd.deviceId || null, swap, wasActive);
   return true;
 }
 
@@ -1296,6 +1292,7 @@ export function reopenAll() {
     if (isDraftId(id)) reopenedDrafts.add(id);
     postOpen(id);
   }
+  resendNewWaits(); // 斷線之前要開的新對話：上一條連線的回覆不會來了，再送一次
   lastVisible = null;
   reportVisible(false);
   refreshTabs(); // 延後的分頁改照清單那一列
@@ -1330,6 +1327,15 @@ export function settleAwaiting(replicasPending) {
   }
   if (replicasPending !== true && state.mode !== 'popout' && !panes.some((p) => p.tabs.length)) newConversation(null, panes[0].id);
   refreshTabs();
+}
+
+/** 〔遠端〕伺服器換版重新載入之前按了新對話、還沒開好的：接著開（newwait.js 的 keepNewWait） */
+export function resumeNewConversation() {
+  const o = takeKeptNewWait();
+  if (!o || !o.deviceId) return;
+  if (state.view !== 'chat') emit('want-view', 'chat');
+  const p = paneById(o.paneId) || focusedPane() || addPane();
+  sendNewConversation(o.accountId, p.id, o.deviceId);
 }
 
 /** 彈出模式：只有一個窗格、一個對話 */

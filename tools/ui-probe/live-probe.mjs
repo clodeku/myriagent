@@ -19,6 +19,7 @@ import * as RF from './remote-fixtures.mjs';
 import { runCollaboratorView, runOwnerCollaborators } from './live-collab.mjs';
 import { runHistoryScroll, installMeter } from './older-scroll.mjs';
 import { png } from './lightbox-mem.mjs';
+import { runNewConversation, NEW_CONVERSATION_CHECKS } from './live-newconv.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // MYRIAGENT_PROBE_OUT=<名稱>：輸出改到 out-<名稱>/（同 probe.mjs），把情境以 --only 拆開同時跑
@@ -3056,6 +3057,8 @@ async function runPickSingle() {
 async function runPickAsk() {
   const app = await openWithLayout('pick-ask', layoutOf([[[], null]]), { initOpts: twoOnline() });
   const { page, hub } = app;
+  let n = 0;
+  hub.onCmd('newConversation', (cmd) => ({ push: [LF.draftMessage(NOW, LF.draftId(70 + (++n)), { paneId: cmd.paneId, deviceId: cmd.deviceId || null })] }));
   await page.keyboard.press('Control+n');
   const names = await until(() => pickDialog(app), 3000);
   const before = hub.cmds('newConversation').length;
@@ -7437,6 +7440,7 @@ const SCENARIOS = [
   { checks: ['harnessSmoke'], run: runHarnessSmoke },
   { checks: ['harnessDesktopSmoke'], run: runHarnessDesktopSmoke },
   { checks: ['fakeHubOnCmd'], run: runFakeHubOnCmd },
+  { checks: NEW_CONVERSATION_CHECKS, run: () => runNewConversation({ H, HP, NOW, check, shot, sleep, until, userAgent: IPHONE_UA }) },
   { checks: ['harnessControls'], run: runHarnessControls },
   { checks: ['thPostReturnsCommandId', 'thPostOfflineReturnsNull'], run: runThPostReturns },
   { checks: ['thTooLargeReturnsNull'], run: runThTooLarge },

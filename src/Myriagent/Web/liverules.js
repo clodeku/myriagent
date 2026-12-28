@@ -983,6 +983,69 @@ export function pickDevice({ accountId, accounts, devices, focusedDeviceId, last
   return { deviceId: null, ask: true, choices, reason: null };
 }
 
+// ───── 開新對話的等待（newwait.js） ─────
+//
+// 2026-12-28 使用者回報：手機按「＋新對話」開不起來。重現出來的原因：newConversation 沒有送出去或回不來時網頁什麼都不顯示、也不補送——
+// 連線斷了正在重連（手機切換網路、從背景回來）、連線其實已經死了頁面還不知道、伺服器拒絕（SilentCommands，不送提示）都是按了完全沒反應。
+// 現在每一次開新對話都記著等到草稿回來：等得久就在窗格上說明，斷線時留著、連回來（新的 init）自動補送，被拒或一直沒回應時說原因、可以再試一次
+
+/** 按下之後多久草稿還沒回來才蓋上「正在開新對話…」（平常幾十毫秒就回來，馬上蓋會閃一下） */
+export const NEW_WAIT_SHOW_MS = 250;
+/** 等多久改說連線有點慢 */
+export const NEW_WAIT_SLOW_MS = 4000;
+/** 送出之後多久沒回來就確認連線還活著（死掉的連線不會有 close 事件；確認不到傳輸層就重連，之後自動補送） */
+export const NEW_WAIT_CHECK_MS = 4000;
+/** 確認之後再等多久還是沒有就算失敗（傳輸層的確認最多 5 秒：連線死了的話那時早就在重連了） */
+export const NEW_WAIT_FAIL_MS = 15000;
+/** 伺服器換版重新載入時留到新的頁面接著開的，超過多久就不算了 */
+export const NEW_WAIT_KEEP_MS = 120000;
+
+/**
+ * 等新草稿的那一筆現在要做什麼：'send'＝連著卻還沒送出去、'check'＝確認連線、'fail'＝算失敗、null＝繼續等。
+ * w：{ sentAt（0＝還沒送出去）、checkedAt（0＝還沒確認過）、failed（失敗的說明，null＝沒有） }；live＝連著而且收到過 init
+ */
+export function newWaitStep(w, { live, now } = {}) {
+  if (!isObj(w) || w.failed || !live || !Number.isFinite(now)) return null;
+  if (!w.sentAt) return 'send';
+  if (!w.checkedAt) return now - w.sentAt >= NEW_WAIT_CHECK_MS ? 'check' : null;
+  return now - w.checkedAt >= NEW_WAIT_FAIL_MS ? 'fail' : null;
+}
+
+/** 窗格上那塊「正在開新對話」的字：{ title, text, busy, retry }；還不必顯示時 null */
+export function newWaitView(w, { live, now } = {}) {
+  if (!isObj(w)) return null;
+  if (w.failed) return { title: '沒有開成新對話', text: w.failed, busy: false, retry: true };
+  if (!live) return { title: '正在開新對話…', text: '現在連不上伺服器，連上之後會自動打開，不用再按一次。', busy: true, retry: false };
+  const age = now - w.at;
+  if (age < NEW_WAIT_SHOW_MS) return null;
+  return { title: '正在開新對話…', text: age >= NEW_WAIT_SLOW_MS ? '連線有點慢，還在等伺服器回應。' : '', busy: true, retry: false };
+}
+
+/** 開新對話被拒的原因（Cmd 的 error；伺服器對 newConversation 不送提示） */
+export function newWaitRejected(code) {
+  switch (code) {
+    case 'not_available': return '伺服器上沒有可以用的帳戶。';
+    case 'rate_limited': return '伺服器忙碌中，請稍等一下再試。';
+    default: return '伺服器沒有接受，請再試一次。';
+  }
+}
+
+/**
+ * 收到新草稿（conversation 帶 paneId、isDraft）：是在等的哪一筆。list 依送出的順序，每筆 { paneId, deviceId, accountId, unwanted }
+ * （unwanted＝取消了、或補送過所以可能多回來的一份：收到就關掉）。先找窗格、電腦、帳戶都對得上的——要的優先、不要的其次；
+ * 再找只有窗格與電腦對得上而且要的（伺服器找不到指定的帳戶時會換一個）。沒帶電腦的不比電腦。回索引，沒有是 -1
+ */
+export function newWaitIndex(list, { paneId, deviceId, accountId } = {}) {
+  if (!Array.isArray(list)) return -1;
+  const near = (w) => w.paneId === paneId && (!w.deviceId || !deviceId || w.deviceId === deviceId);
+  const exact = (w) => near(w) && (!w.accountId || !accountId || w.accountId === accountId);
+  for (const test of [(w) => exact(w) && !w.unwanted, (w) => exact(w) && w.unwanted, (w) => near(w) && !w.unwanted]) {
+    const i = list.findIndex(test);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
 /**
  * 草稿換電腦時要重送到新草稿的指令（D16）：model、effort、permission 和 defaults 不同時 setOption（model 在 effort 之前，
  * 換模型會重設強度）；customFolder 時 setFolder；標題不是預設的「新對話」時 rename。

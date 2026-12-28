@@ -2563,3 +2563,46 @@ test('turnPosition_前面還有移出的使用者訊息時從那裡接著數', (
   assert.equal(FXR.turnPosition(['Tool'], 0, 1), null);
   assert.deepEqual(FXR.turnPosition(['User', 'User'], 0), { n: 1, total: 2 });
 });
+
+test('newWaitStep_連著還沒送就送_4秒沒回來確認連線_再15秒才算失敗_沒連著只等', () => {
+  const w = (o) => Object.assign({ at: 0, sentAt: 1000, checkedAt: 0, failed: null }, o);
+  assert.equal(L.newWaitStep(w({ sentAt: 0 }), { live: true, now: 5000 }), 'send');
+  assert.equal(L.newWaitStep(w({ sentAt: 0 }), { live: false, now: 500000 }), null, '沒連著：留著等，不算失敗');
+  assert.equal(L.newWaitStep(w(), { live: true, now: 1000 + L.NEW_WAIT_CHECK_MS - 1 }), null);
+  assert.equal(L.newWaitStep(w(), { live: true, now: 1000 + L.NEW_WAIT_CHECK_MS }), 'check');
+  assert.equal(L.newWaitStep(w({ checkedAt: 5000 }), { live: true, now: 5000 + L.NEW_WAIT_FAIL_MS - 1 }), null, '確認過就不再確認');
+  assert.equal(L.newWaitStep(w({ checkedAt: 5000 }), { live: true, now: 5000 + L.NEW_WAIT_FAIL_MS }), 'fail');
+  assert.equal(L.newWaitStep(w({ checkedAt: 5000 }), { live: false, now: 900000 }), null, '正在重連：連回來會補送');
+  assert.equal(L.newWaitStep(w({ failed: '原因' }), { live: true, now: 900000 }), null, '失敗的等使用者決定');
+  assert.equal(L.newWaitStep(null, { live: true, now: 1 }), null);
+  assert.equal(L.newWaitStep(w()), null);
+});
+
+test('newWaitView_平常不閃_斷線馬上說_慢了說明_失敗才有再試一次', () => {
+  const w = { at: 1000, failed: null };
+  assert.equal(L.newWaitView(w, { live: true, now: 1000 + L.NEW_WAIT_SHOW_MS - 1 }), null, '平常幾十毫秒就回來');
+  const soon = L.newWaitView(w, { live: true, now: 1000 + L.NEW_WAIT_SHOW_MS });
+  assert.deepEqual(soon, { title: '正在開新對話…', text: '', busy: true, retry: false });
+  assert.match(L.newWaitView(w, { live: true, now: 1000 + L.NEW_WAIT_SLOW_MS }).text, /連線有點慢/);
+  const off = L.newWaitView(w, { live: false, now: 1000 });
+  assert.match(off.text, /連上之後會自動打開/);
+  assert.equal(off.retry, false);
+  assert.deepEqual(L.newWaitView({ at: 0, failed: '伺服器忙碌中' }, { live: false, now: 9 }), { title: '沒有開成新對話', text: '伺服器忙碌中', busy: false, retry: true });
+  assert.equal(L.newWaitView(null, { live: true, now: 1 }), null);
+  for (const code of ['not_available', 'rate_limited', 'invalid', null]) assert.ok(L.newWaitRejected(code).length > 5);
+});
+
+test('newWaitIndex_同一個窗格的草稿回來了是哪一筆_要的優先_多回來的對到不要的', () => {
+  const w = (o) => Object.assign({ paneId: 'p1', deviceId: 'd_A', accountId: 'la_1', unwanted: false }, o);
+  const msg = { paneId: 'p1', deviceId: 'd_A', accountId: 'la_1' };
+  assert.equal(L.newWaitIndex([w({ unwanted: true }), w()], msg), 1, '補送過：先到的那一份給要的');
+  assert.equal(L.newWaitIndex([w({ unwanted: true })], msg), 0, '多回來的一份是不要的');
+  assert.equal(L.newWaitIndex([w({ deviceId: 'd_B' })], msg), -1, '換過電腦：不是這一份');
+  assert.equal(L.newWaitIndex([w({ paneId: 'p2' })], msg), -1);
+  assert.equal(L.newWaitIndex([w({ deviceId: 'd_B', accountId: 'la_2' }), w({ accountId: 'la_2' })], msg), 1, '伺服器換了帳戶：窗格與電腦對得上就是');
+  assert.equal(L.newWaitIndex([w({ accountId: 'la_2', unwanted: true })], msg), -1, '不要的要全部對得上才關掉');
+  assert.equal(L.newWaitIndex([w({ deviceId: null })], msg), 0, '沒帶電腦的不比電腦');
+  assert.equal(L.newWaitIndex([], msg), -1);
+  assert.equal(L.newWaitIndex(null, msg), -1);
+  assert.equal(L.newWaitIndex([w()]), -1);
+});

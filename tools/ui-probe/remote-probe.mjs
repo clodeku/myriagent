@@ -784,7 +784,7 @@ async function runHubSignedOutStuck() {
 
 /**
  * 頁面回到前景時連線已經死了卻沒有 close 事件（手機凍結頁面之後）：藏起來 5 秒以上再回來時送 ClientState 確認，
- * 8 秒沒有回應就關掉重連——不必等程式庫 30 秒的逾時
+ * 5 秒沒有回應就關掉重連——不必等程式庫 30 秒的逾時
  */
 async function runHubResumeProbe() {
   const app = await openHub('hub-resume-probe');
@@ -795,7 +795,7 @@ async function runHubResumeProbe() {
   await sleep(5300);
   const cs0 = app.hub.frames.filter((f) => f.dir === 'in' && f.conn === first.id && f.obj && f.obj.target === 'ClientState').length;
   await app.page.evaluate(() => { window.__probeHidden = false; document.dispatchEvent(new Event('visibilitychange')); });
-  await sleep(9500);
+  await sleep(6500);
   const cs1 = app.hub.frames.filter((f) => f.dir === 'in' && f.conn === first.id && f.obj && f.obj.target === 'ClientState').length;
   const aliveOk = first.open && app.hub.connections.length === 1 && cs1 > cs0;
   // 死掉的連線：伺服器不再回任何東西
@@ -807,8 +807,39 @@ async function runHubResumeProbe() {
   const second = await until(() => (app.hub.connections.length >= 2 ? app.hub.connections[1] : null), 14000, 50);
   const reconnectMs = second ? second.openedAt - t0 : null;
   const live = await waitLive(app, 6000);
-  check('hubResumeProbe', aliveOk && reconnectMs !== null && reconnectMs >= 7000 && reconnectMs <= 12500 && !!live,
+  check('hubResumeProbe', aliveOk && reconnectMs !== null && reconnectMs >= 4500 && reconnectMs <= 9000 && !!live,
     { aliveKept: aliveOk, clientStatesOnResume: cs1 - cs0, reconnectAfterVisibleMs: reconnectMs, live: !!live, connections: app.hub.connections.length });
+  await closePage(app);
+}
+
+/**
+ * 計時器停過很久（手機把頁面凍結、電腦睡眠）：連線一定已經被伺服器關掉，回來馬上重連、不等確認。
+ * Chrome 把背景分頁的計時器節流成一分鐘一次時連線還活著：停 60 秒不能當成死了
+ */
+async function runHubFrozenReconnect() {
+  const app = await openHub('hub-frozen');
+  await waitLive(app);
+  const hide = (x) => app.page.evaluate((h) => { window.__probeHidden = h; document.dispatchEvent(new Event('visibilitychange')); }, x);
+  const skip = (ms) => app.page.evaluate((x) => { const real = Date.now; Date.now = () => real() + x; }, ms);
+  await hide(true);
+  await skip(61000);
+  await hide(false);
+  await sleep(6000); // 比節拍（5 秒）長
+  const throttledKept = app.hub.connections.length === 1 && app.hub.connections[0].open;
+  await hide(true);
+  app.hub.mute(app.hub.connections[0]);
+  await skip(80000);
+  const t0 = Date.now();
+  await hide(false);
+  const second = await until(() => app.hub.connections[1] || null, 6000, 30);
+  const live = await waitLive(app, 5000);
+  // 一直看得到的頁面（電腦睡眠醒來，沒有 visibilitychange）：下一個節拍發現
+  const third0 = app.hub.connections.length;
+  app.hub.mute(app.hub.connections.at(-1));
+  await skip(80000);
+  const third = await until(() => (app.hub.connections.length > third0 ? app.hub.connections.at(-1) : null), 8000, 50);
+  check('hubFrozenReconnect', throttledKept && !!second && second.openedAt - t0 < 2000 && !!live && !!third,
+    { throttledKept, reconnectMs: second ? second.openedAt - t0 : null, live: !!live, wokeVisible: !!third, connections: app.hub.connections.length });
   await closePage(app);
 }
 
@@ -1387,7 +1418,7 @@ async function runHubSettingRevert() {
 }
 
 async function runHubStartTimeout() {
-  // WebSocket 的開啟握手卡住（假 hub 收下、一直不完成開啟）：30 秒時傳輸層關掉還在 CONNECTING 的 socket、離開這一次嘗試，照退避再連
+  // WebSocket 的開啟握手卡住（假 hub 收下、一直不完成開啟）：15 秒時傳輸層關掉還在 CONNECTING 的 socket、離開這一次嘗試，照退避再連
   const app = await openHub('hub-start-timeout');
   const { page, hub, api } = app;
   await waitLive(app);
@@ -1404,7 +1435,7 @@ async function runHubStartTimeout() {
   const live = await waitLive(app, 5000);
   const liveMs = live && closed ? Date.now() - closed.closedAt : null;
   check('hubStartTimeout', !!hung && !!during && during.state === 'reconnecting' && during.attempt === 1 && /^重新連線中/.test(bar || '')
-    && closedMs !== null && closedMs >= 29500 && closedMs <= 32000 && !!afterClose && afterClose.attempt === 2 && afterClose.state !== 'online'
+    && closedMs !== null && closedMs >= 14500 && closedMs <= 17000 && !!afterClose && afterClose.attempt === 2 && afterClose.state !== 'online'
     && !!live && hub.connections.length === 3 && api.count('/api/v1/auth/me') === n0 + 2,
     { hungClosedAfterMs: closedMs, during, bar, afterClose, liveAfterCloseMs: liveMs, connections: hub.connections.length, authMe: api.count('/api/v1/auth/me') - n0 });
   await closePage(app);
@@ -2548,6 +2579,7 @@ const SCENARIOS = [
   { checks: ['hubVisibilityRetry'], run: runHubVisibility },
   { checks: ['hubSignedOutBanner', 'hubSignedOutRecheck', 'hubSignedOutRecovers'], run: runHubSignedOutStuck },
   { checks: ['hubResumeProbe'], run: runHubResumeProbe },
+  { checks: ['hubFrozenReconnect'], run: runHubFrozenReconnect },
   { checks: ['hubInitWatchdog'], run: runHubWatchdog },
   { checks: ['hubPopoutConversation', 'hubPopoutLayoutNotStored'], run: runHubPopout },
   { checks: ['hubRateLimitedRetry', 'hubRateLimitedGiveUp', 'hubCmdUlid'], run: runHubCommands },

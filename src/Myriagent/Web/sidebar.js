@@ -87,10 +87,12 @@ export function initSidebar(root, api) {
       isHub ? null : iconButton('refresh', '重新檢查所有帳戶的登入與用量', () => post({ cmd: 'accountRefresh', accountId: null }), 'sm')),
     accList, isHub ? null : addBtn);
   // 搜尋與篩選放在清單下方、側欄的最左下角（2026-10-23 使用者要求；手機版拇指搆得到）：搜尋框與「全部」在上、篩選下拉在最下面，選單往上開
+  const newBtn = iconButton('plus', keyLabel('新對話（Ctrl+N）'), newFromSidebar, 'sm owner-only sb-new');
+  newBtn.append(h('span', { class: 'sb-new-text', text: '新對話' })); // 手機、平板才顯示（app.css 的 .sb-new）
   const histSec = h('section', { class: 'sb-sec sb-sec-hist' },
     h('div', { class: 'sb-head' }, h('span', { class: 'sb-title', text: '對話' }),
       isHub ? null : iconButton('download', '匯入本機 CLI 歷史對話', () => openImportDialog(ws), 'sm'),
-      iconButton('plus', keyLabel('新對話（Ctrl+N）'), newFromSidebar, 'sm owner-only')),
+      newBtn),
     h('div', { class: 'sb-scroll' }, list, empty, searching),
     h('div', { class: 'sb-tools' }, h('div', { class: 'sb-search' }, icon('search', 'sb-search-ic'), search, hitCount, allBtn), filters));
   root.append(accSec, histSec);

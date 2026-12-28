@@ -28,6 +28,12 @@ export function onResult(msg) {
   return true;
 }
 
+/** 不必再等這個指令的結果了（開新對話：草稿已經回來了；伺服器接受時不會另外送結果） */
+export function forget(commandId) {
+  sentAt.delete(commandId);
+  table.items.delete(commandId);
+}
+
 /** 新的 init（重連、伺服器 resync）：還在等的全部當成結果不明 */
 export function abandonAll() {
   sentAt.clear();
