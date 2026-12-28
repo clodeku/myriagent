@@ -184,6 +184,8 @@ async function serveHub(route, o, api, seen) {
     if (name === '') name = 'index.html';
     if (name.startsWith('.') || /[\\/:]/.test(name)) return route.fulfill({ status: 404, headers: { 'Cache-Control': 'no-store' }, body: '' });
     if (name === 'app.js' && o.blockApp) return route.fulfill({ status: 404, headers: { 'Cache-Control': 'no-store' }, body: '' });
+    if (name === 'index.html' && o.staleOnce && ++o.staleOnce.pages > 1) o.stale = null; // 重新載入之後就是新的
+    if (o.stale && o.stale.name === name) return route.fulfill({ status: 200, headers: { 'Content-Type': MIME['.js'], 'Cache-Control': 'no-cache', 'Content-Security-Policy': HUB_CSP }, body: o.stale.body });
     if (name === 'index.html') {
       const scripts = o.inject === false ? [] : injectedScripts();
       if (o.earlySub && scripts.length) scripts.push('/probe-early-sub.js');
@@ -529,6 +531,40 @@ async function runHubStartOnReady() {
     && first && first.ok && first.cmd && first.cmd.cmd === 'ready' && first.cmd.mode === 'main',
     { beforeReady, connOpenedAfterPostMs: conn ? conn.openedAt - postedAt : null, authMeAfterPostMs: authAt ? authAt - postedAt : null, first });
   await closePage(app);
+}
+
+// 網頁的程式沒有啟動起來（載到一半伺服器換版、少一個檔、模組的版本對不上）：整個 app.js 都不會執行、沒有人送 ready
+async function runHubBootFailed() {
+  const text = fs.readFileSync(path.join(WEB, 'newwait.js'), 'utf8');
+  const old = text.replace('export function keepNewWait(', 'function keepNewWait(');
+  if (old === text) throw new Error('newwait.js 沒有 export function keepNewWait');
+  const stale = () => ({ name: 'newwait.js', body: old });
+  const expectFailure = (app) => {
+    app.expect((m) => m.type === 'pageerror' && /keepNewWait/.test(m.text), '刻意給少了一個匯出的 newwait.js');
+    app.expect((m) => /網頁的程式沒有啟動起來，重新載入/.test(m.text), '傳輸層重新載入前的說明');
+  };
+  const a = await openHub('hub-boot-failed', { waitReady: false, stale: stale(), staleOnce: { pages: 0 } });
+  expectFailure(a);
+  await until(() => (a.navigations.length >= 2 ? true : null), 10000, 50);
+  const live = await waitLive(a, 8000);
+  await sleep(1000);
+  check('hubBootFailedReloads', !!live && a.navigations.length === 2, { live: !!live, navigations: a.navigations.length });
+  await closePage(a);
+
+  // 重新載入也救不回來：只自動載入一次，之後說明並給按鈕（不能一直轉）
+  const b = await openHub('hub-boot-stuck', { waitReady: false, stale: stale() });
+  expectFailure(b);
+  const banner = await until(() => b.page.evaluate(() => {
+    const el = document.getElementById('appBanner');
+    return el && !el.hidden ? { text: el.textContent, height: el.getBoundingClientRect().height } : null;
+  }).catch(() => null), 10000, 100);
+  await sleep(2500);
+  const navs = b.navigations.length;
+  await shot(b.page, 'hub-boot-stuck');
+  await b.page.click('#appBanner button').catch(() => {});
+  const byHand = await until(() => (b.navigations.length > navs ? true : null), 5000, 50);
+  check('hubBootFailedGivesUp', !!banner && /網頁沒有載入完整/.test(banner.text) && banner.height > 20 && navs === 2 && !!byHand, { banner, navs, byHand: !!byHand });
+  await closePage(b);
 }
 
 async function runHubAnonymous() {
@@ -2580,6 +2616,7 @@ const SCENARIOS = [
   { checks: ['hubSignedOutBanner', 'hubSignedOutRecheck', 'hubSignedOutRecovers'], run: runHubSignedOutStuck },
   { checks: ['hubResumeProbe'], run: runHubResumeProbe },
   { checks: ['hubFrozenReconnect'], run: runHubFrozenReconnect },
+  { checks: ['hubBootFailedReloads', 'hubBootFailedGivesUp'], run: runHubBootFailed },
   { checks: ['hubInitWatchdog'], run: runHubWatchdog },
   { checks: ['hubPopoutConversation', 'hubPopoutLayoutNotStored'], run: runHubPopout },
   { checks: ['hubRateLimitedRetry', 'hubRateLimitedGiveUp', 'hubCmdUlid'], run: runHubCommands },

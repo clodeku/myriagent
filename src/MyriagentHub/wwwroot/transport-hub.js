@@ -1,8 +1,8 @@
 // 瀏覽器版的傳輸層（WP3.5；契約 docs/web-protocol.md 第六節第 13 點，與設計的差異見計畫 docs/plans/2026-10-16-wp3.5-web-transport.md 第 3 節）。
 // 伺服器在 /app/ 的 index.html 把這支（傳統腳本，不是 module）插在 SignalR 程式庫之後、app.js 之前，掛 window.myriagentHubTransport；
 // Web/transport.js 只在 version === 1 而且 ok === true 時改走這裡。
-// 最上層只定義函式與掛全域：不碰 document、不掛事件（tools/ui-probe/rules.test.mjs 以沒有 DOM 的 node:vm 載入，證明這一點）；
-// 頁面送出第一則 ready 時才開始連線、掛事件。ok：不在 WebView2 裡、而且 SignalR 程式庫已載入（self.signalR.HubConnectionBuilder）。
+// 最上層只定義函式與掛全域（tools/ui-probe/rules.test.mjs 以沒有 DOM 的 node:vm 載入，證明這一點），在瀏覽器裡另掛一個 load 事件
+// （watchBoot：網頁的程式沒有啟動起來時自己重新載入）；頁面送出第一則 ready 時才開始連線、掛其他事件。ok：不在 WebView2 裡、而且 SignalR 程式庫已載入（self.signalR.HubConnectionBuilder）。
 (function () {
   'use strict';
 
@@ -645,6 +645,75 @@
     deliver(m);
   }
 
+  // ───── 網頁的程式沒有啟動起來時自己重新載入 ─────
+  // 每一版的檔網址不同（/app/v/{版本}/），頁面載到一半時伺服器換版，剩下的檔就是 404、整個 app.js 不會執行，畫面只剩空白的外框；
+  // 網路斷了一下、少載一個檔也一樣。手機主畫面的網頁 app 沒有重新整理鈕，所以由這裡處理（2026-12-28）
+
+  /** 自動重新載入之後這麼久之內不再自動做（重新載入也救不回來時不能一直轉） */
+  const BOOT_RELOAD_MIN_MS = 60000;
+  /** 伺服器還連不上（正在重啟、沒有網路）時隔多久再問、最多問幾次 */
+  const BOOT_RETRY_MS = 2000;
+  const BOOT_RETRIES = 30;
+  const BOOT_KEY = 'myriagent.app.bootReloadAt.v1';
+
+  /** 記下這次自動重新載入；剛做過、或記不下（儲存不能用，免得循環）回 false */
+  function markBootReload() {
+    try {
+      const last = Number(window.sessionStorage.getItem(BOOT_KEY));
+      const now = Date.now();
+      if (last > 0 && now >= last && now - last < BOOT_RELOAD_MIN_MS) return false;
+      window.sessionStorage.setItem(BOOT_KEY, String(now));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 頁面本身拿得到了才重新載入（拿不到就載入會換成瀏覽器的錯誤頁，手機上回不來） */
+  async function pageReachable() {
+    try {
+      const res = await window.fetch(window.location.href, { cache: 'no-store', credentials: 'same-origin' });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function recoverBoot() {
+    for (let i = 0; i < BOOT_RETRIES; i++) {
+      if (await pageReachable()) {
+        if (!markBootReload()) break;
+        console.warn('[transport-hub] 網頁的程式沒有啟動起來，重新載入');
+        window.location.reload();
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, BOOT_RETRY_MS));
+    }
+    showBootFailed();
+  }
+
+  /** 自己救不回來：說明並給重新載入的按鈕 */
+  function showBootFailed() {
+    const el = window.document.getElementById('appBanner');
+    if (!el) return;
+    const text = window.document.createElement('span');
+    text.className = 'app-banner-text';
+    text.textContent = '網頁沒有載入完整，請重新載入。';
+    const btn = window.document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn sm';
+    btn.textContent = '重新載入';
+    btn.addEventListener('click', () => window.location.reload());
+    el.dataset.tone = 'warn';
+    el.replaceChildren(text, btn);
+    el.hidden = false;
+  }
+
+  /** load 在 module 腳本都執行完（或載入失敗）之後才到：那時還沒送過 ready，就是 app.js 沒有執行完 */
+  function watchBoot() {
+    window.addEventListener('load', () => { if (!readyMsg) recoverBoot(); });
+  }
+
   // ───── 本地提示、版面 ─────
 
   /** 給所有訂閱者一則本地提示（形狀同伺服器的 toast，app.js 照常顯示）；同一則 10 秒內只一次 */
@@ -1068,4 +1137,5 @@
     retryNow,
     check,
   });
+  if (ok && window.document && typeof window.addEventListener === 'function') watchBoot();
 })();

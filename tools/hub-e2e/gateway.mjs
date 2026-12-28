@@ -146,7 +146,7 @@ try {
     const probeReady = await waitFor(() => page.evaluate(() => (window.__hubProbe && window.__hubProbe.ready === true ? true : null)).catch(() => null), 10000);
     await page.waitForTimeout(300);
     const at = await page.evaluate(() => ({ path: location.pathname, secure: window.isSecureContext, view: window.__hubProbe?.view ?? null }));
-    const order = ['/lib/signalr-', '/transport-hub.js', 'src="app.js"'].map((x) => appAnonymous.body.indexOf(x));
+    const order = ['/lib/signalr-', '/transport-hub.js', '/app.js"></script>'].map((x) => appAnonymous.body.indexOf(x));
     const scriptsOk = order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2];
     const http = compareHttp('A');
     const violations = cspLog.filter((v) => v.page === 'A');
@@ -167,7 +167,7 @@ try {
       secure: window.isSecureContext,
       title: document.title,
     }));
-    const scriptsOk = loaded.scripts.length === 1 && loaded.scripts.at(-1)?.src === 'app.js' && loaded.scripts.at(-1)?.type === 'module';
+    const scriptsOk = loaded.scripts.length === 1 && /^v\/[\w-]{16}\/app\.js$/.test(loaded.scripts.at(-1)?.src ?? '') && loaded.scripts.at(-1)?.type === 'module';
     const loadErrors = consoleErrors();
     const noHostOk = (loaded.noHost ?? '').includes(NO_HOST_TEXT);
     step('頁面載入：CSP 0 違規、主控台 0 錯誤', response.status() === 200 && appReady && loaded.secure && loaded.violations.length === 0 && loadErrors.length === 0

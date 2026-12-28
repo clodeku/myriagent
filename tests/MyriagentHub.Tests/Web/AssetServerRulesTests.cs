@@ -26,13 +26,50 @@ public sealed class AssetServerRulesTests
     [InlineData("/APP/app.js", null)]
     [InlineData("/", null)]
     public void ResolveName(string path, string? expected) =>
-        AssetServerRules.ResolveName(new PathString(path)).Should().Be(expected);
+        AssetServerRules.ResolveName(new PathString(path), out _).Should().Be(expected);
+
+    [Theory]
+    [InlineData("/app/app.js", "app.js", null)]
+    [InlineData("/app/v/abc/app.js", "app.js", "abc")]
+    [InlineData("/app/v/a-b_C9/chat.css", "chat.css", "a-b_C9")]
+    [InlineData("/app/v/abc/", null, null)]
+    [InlineData("/app/v/abc", null, null)]
+    [InlineData("/app/v//app.js", null, null)]
+    [InlineData("/app/v/", null, null)]
+    [InlineData("/app/v/abc/d/app.js", null, "abc")]
+    [InlineData("/app/v/abc/.x", null, "abc")]
+    [InlineData("/app/v", "v", null)]
+    public void ResolveName帶版本的網址(string path, string? expected, string? version)
+    {
+        AssetServerRules.ResolveName(new PathString(path), out var actual).Should().Be(expected);
+        actual.Should().Be(version);
+    }
+
+    [Fact]
+    public void VersionUrls只改以檔名引用的腳本與樣式()
+    {
+        AssetServerRules.VersionUrls("<link rel=\"icon\" href=\"favicon.ico\">\n<link rel=\"stylesheet\" href=\"app.css\">\n<link rel=\"modulepreload\" href=\"store.js\">\n"
+                + "<script src=\"/lib/signalr-10.0.13.min.js\"></script>\n<script src=\"/transport-hub.js\"></script>\n" + Anchor, "abc")
+            .Should().Be("<link rel=\"icon\" href=\"favicon.ico\">\n<link rel=\"stylesheet\" href=\"v/abc/app.css\">\n<link rel=\"modulepreload\" href=\"v/abc/store.js\">\n"
+                + "<script src=\"/lib/signalr-10.0.13.min.js\"></script>\n<script src=\"/transport-hub.js\"></script>\n<script type=\"module\" src=\"v/abc/app.js\"></script>");
+    }
+
+    [Fact]
+    public void ContentVersion任何一個檔變了就不同_和順序無關_可以放進網址()
+    {
+        var version = AssetServerRules.ContentVersion([("a.js", "\"1\""), ("b.js", "\"2\"")]);
+        version.Should().MatchRegex("^[A-Za-z0-9_-]{16}$");
+        AssetServerRules.ContentVersion([("b.js", "\"2\""), ("a.js", "\"1\"")]).Should().Be(version);
+        AssetServerRules.ContentVersion([("a.js", "\"1\""), ("b.js", "\"3\"")]).Should().NotBe(version);
+        AssetServerRules.ContentVersion([("a.js", "\"1\""), ("c.js", "\"2\"")]).Should().NotBe(version);
+        AssetServerRules.ContentVersion([("a.js", "\"1\"")]).Should().NotBe(version);
+    }
 
     [Fact]
     public void ResolveName_反斜線與空路徑()
     {
-        AssetServerRules.ResolveName(new PathString("/app/a" + '\\' + "b.js")).Should().BeNull();
-        AssetServerRules.ResolveName(PathString.Empty).Should().BeNull();
+        AssetServerRules.ResolveName(new PathString("/app/a" + '\\' + "b.js"), out _).Should().BeNull();
+        AssetServerRules.ResolveName(PathString.Empty, out _).Should().BeNull();
     }
 
     [Fact]

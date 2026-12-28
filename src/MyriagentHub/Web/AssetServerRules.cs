@@ -32,15 +32,35 @@ internal static partial class AssetServerRules
 
     public const string LibraryFolder = "lib";
 
-    /// <summary>"/app/"→"index.html"、"/app/app.js"→"app.js"；名稱不可為空、不可含 / \ :、不可以 . 開頭；其他路徑（含 "/app"）回 null</summary>
-    public static string? ResolveName(PathString path)
+    /// <summary>
+    /// 帶版本的網址是 <c>/app/v/{版本}/{檔名}</c>（<see cref="VersionUrls"/>）：每一版的腳本與樣式網址都不同，模組之間的相對 import（./名稱.js）
+    /// 自然落在同一版，一頁不會混到兩個版本。2026-12-28 實測 WebKit（iPhone 的瀏覽器）對 modulepreload 的模組，重新載入或再次進入頁面時
+    /// 直接用記憶體裡的舊檔、不問伺服器（no-cache、no-store 都一樣）：伺服器換版後頁面是新的 app.js 配舊的其他模組，
+    /// 新的程式叫到舊檔沒有的函式就中斷，修正也沒有真的到手機上
+    /// </summary>
+    public const string VersionFolder = "v/";
+
+    /// <summary>
+    /// "/app/"→"index.html"、"/app/app.js"→"app.js"、"/app/v/abc/app.js"→"app.js"（<paramref name="version"/> 是 "abc"，沒帶版本是 null）；
+    /// 名稱不可為空、不可含 / \ :、不可以 . 開頭；其他路徑（含 "/app"、只有版本沒有檔名的）回 null
+    /// </summary>
+    public static string? ResolveName(PathString path, out string? version)
     {
+        version = null;
         var value = path.Value;
         if (value is null || !value.StartsWith(Prefix, StringComparison.Ordinal))
             return null;
         var name = value[Prefix.Length..];
         if (name.Length == 0)
             return IndexName;
+        if (name.StartsWith(VersionFolder, StringComparison.Ordinal))
+        {
+            var end = name.IndexOf('/', VersionFolder.Length);
+            if (end <= VersionFolder.Length || end == name.Length - 1)
+                return null;
+            version = name[VersionFolder.Length..end];
+            name = name[(end + 1)..];
+        }
         if (name[0] == '.' || name.AsSpan().IndexOfAny('/', '\\', ':') >= 0)
             return null;
         return name;
@@ -248,7 +268,22 @@ internal static partial class AssetServerRules
         return builder.ToString();
     }
 
-    /// <summary>index.html → no-store（部署後一定拿到新的）；其他 → no-cache（每次以 ETag 重新驗證）</summary>
+    /// <summary>這一版網頁的版本：全部檔案的名稱與 ETag（內容的雜湊）合起來再取雜湊，任何一個檔變了就不同；和提供的順序無關</summary>
+    public static string ContentVersion(IEnumerable<(string Name, string ETag)> files)
+    {
+        var builder = new StringBuilder();
+        foreach (var (name, etag) in files.OrderBy(f => f.Name, StringComparer.Ordinal))
+            builder.Append(name).Append('\n').Append(etag).Append('\n');
+        return Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())))[..16];
+    }
+
+    /// <summary>
+    /// index.html 裡以檔名引用的腳本與樣式（app.js、modulepreload、*.css）改成帶版本的網址；本站根目錄的（/lib/…、/transport-hub.js）與圖示不動
+    /// </summary>
+    public static string VersionUrls(string html, string version) =>
+        LocalAsset().Replace(html, m => m.Groups["attr"].Value + VersionFolder + version + "/" + m.Groups["name"].Value + "\"");
+
+    /// <summary>index.html → no-store（部署後一定拿到新的）；其他 → no-cache（每次以 ETag 重新驗證；帶版本的網址另外是 immutable，見 AssetServer）</summary>
     public static string CacheControl(string name) =>
         name.Equals(IndexName, StringComparison.Ordinal) ? "no-store" : "no-cache";
 
@@ -259,6 +294,9 @@ internal static partial class AssetServerRules
 
     [GeneratedRegex(@"^[ \t]*(?:import|export)\b[^'""`;]*?['""]\./(?<name>[A-Za-z0-9_.-]+\.m?js)['""]", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex StaticImport();
+
+    [GeneratedRegex(@"(?<attr>\b(?:href|src)="")(?<name>[A-Za-z0-9_.-]+\.(?:js|css))""", RegexOptions.CultureInvariant)]
+    private static partial Regex LocalAsset();
 
     [GeneratedRegex(@"^signalr-[0-9]+\.[0-9]+\.[0-9]+\.min\.js$", RegexOptions.CultureInvariant)]
     private static partial Regex SignalRLibrary();

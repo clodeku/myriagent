@@ -41,7 +41,8 @@ public sealed partial class AssetServerTests
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Content.Headers.ContentType!.ToString().Should().Be("text/html; charset=utf-8");
         var html = await response.Content.ReadAsStringAsync();
-        html.Should().Contain(AssetServerRules.Anchor).And.Contain("src=\"app.js\"").And.Contain("<title>Clode Myriagent</title>");
+        AppScript().Count(html).Should().Be(1, "app.js 以帶版本的網址載入");
+        html.Should().Contain("<title>Clode Myriagent</title>");
         html.Should().NotContain("myriagenthub-page", "不是登入頁");
 
         using var popout = await client.GetAsync("/app/?mode=popout&conversation=c1");
@@ -96,7 +97,7 @@ public sealed partial class AssetServerTests
         await SetThemeAsync(host, "light");
         var light = await client.Http.GetStringAsync("/app/");
         RootTheme(light).Should().Be("light");
-        light.Should().Contain(AssetServerRules.Anchor, "淺色版除了主題其他相同");
+        AppScript().Match(light).Value.Should().Be(AppScript().Match(await client.Http.GetStringAsync("/app/")).Value, "淺色版除了主題其他相同").And.NotBeEmpty();
 
         await SetThemeAsync(host, "dark");
         RootTheme(await client.Http.GetStringAsync("/app/")).Should().Be("dark");
@@ -236,14 +237,43 @@ public sealed partial class AssetServerTests
         var html = await client.Http.GetStringAsync("/app/");
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot", AssetServerRules.TransportFileName)))
             return;
+        var folder = AppScript().Match(html).Groups["folder"].Value;
         var preloads = ModulePreload().Matches(html).Select(m => m.Groups[1].Value).ToList();
-        preloads.Should().NotBeEmpty().And.OnlyHaveUniqueItems().And.NotContain("app.js");
-        preloads.Should().Contain(["store.js", "transport.js", "conversation.js"], "app.js 直接或間接 import 的模組");
-        html.IndexOf("modulepreload", StringComparison.Ordinal).Should().BeLessThan(html.IndexOf(AssetServerRules.Anchor, StringComparison.Ordinal));
+        preloads.Should().NotBeEmpty().And.OnlyHaveUniqueItems().And.NotContain(folder + "app.js");
+        preloads.Should().Contain([folder + "store.js", folder + "transport.js", folder + "conversation.js"], "app.js 直接或間接 import 的模組");
+        html.IndexOf("modulepreload", StringComparison.Ordinal).Should().BeLessThan(AppScript().Match(html).Index);
         foreach (var module in preloads)
         {
             using var response = await client.GetAsync("/app/" + module);
             response.StatusCode.Should().Be(HttpStatusCode.OK, module);
+        }
+    }
+
+    /// <summary>
+    /// 2026-12-28：WebKit（iPhone）重新載入時對 modulepreload 的模組直接用記憶體裡的舊檔、不問伺服器，伺服器換版後一頁混到兩個版本。
+    /// 所以 index.html 引用的腳本與樣式一定要是「這一版專用」的網址
+    /// </summary>
+    [Fact]
+    public async Task index引用的腳本與樣式都帶這一版的網址_內容不變所以可以一直快取_別的版本404()
+    {
+        await using var host = await HubTestHost.StartAsync();
+        using var client = host.CreateClient(cookies: false);
+        var html = await client.Http.GetStringAsync("/app/");
+        var folder = AppScript().Match(html).Groups["folder"].Value;
+        var urls = Regex.Matches(html, "\\b(?:href|src)=\"([^\"]+\\.(?:js|css))\"").Select(m => m.Groups[1].Value).Where(u => !u.StartsWith('/')).ToList();
+        urls.Should().Contain([folder + "app.js", folder + "app.css", folder + "chat.css"]).And.OnlyContain(u => u.StartsWith(folder, StringComparison.Ordinal));
+        foreach (var url in urls)
+        {
+            using var response = await client.GetAsync("/app/" + url);
+            response.StatusCode.Should().Be(HttpStatusCode.OK, url);
+            response.Headers.CacheControl!.ToString().Should().Be(SecurityHeaderRules.ImmutableCacheControl, url);
+            (await response.Content.ReadAsByteArrayAsync()).Should().Equal(await client.Http.GetByteArrayAsync("/app/" + url[folder.Length..]), url);
+        }
+        foreach (var path in new[] { "/app/v/0000000000000000/app.js", "/app/" + folder + "index.html", "/app/" + folder + "nope.js", "/app/" + folder })
+        {
+            using var response = await client.GetAsync(path);
+            response.StatusCode.Should().Be(HttpStatusCode.NotFound, path);
+            response.Headers.CacheControl!.ToString().Should().Be("no-store", path);
         }
     }
 
@@ -280,6 +310,9 @@ public sealed partial class AssetServerTests
             await Task.Delay(50);
         }
     }
+
+    [GeneratedRegex("<script type=\"module\" src=\"(?<folder>v/[A-Za-z0-9_-]{16}/)app\\.js\"></script>")]
+    private static partial Regex AppScript();
 
     [GeneratedRegex("<link rel=\"modulepreload\" href=\"([^\"]+)\">")]
     private static partial Regex ModulePreload();
@@ -427,11 +460,11 @@ public sealed partial class AssetServerTests
         {
             // WP3.5 合併之後：wwwroot 有 transport-hub.js，兩個腳本依序插在 app.js 之前
             html.IndexOf("/lib/signalr-", StringComparison.Ordinal).Should().BeGreaterThan(0);
-            html.IndexOf(AssetServerRules.TransportScript, StringComparison.Ordinal).Should().BeLessThan(html.IndexOf(AssetServerRules.Anchor, StringComparison.Ordinal));
+            html.IndexOf(AssetServerRules.TransportScript, StringComparison.Ordinal).Should().BeLessThan(AppScript().Match(html).Index);
             return;
         }
         html.Should().NotContain(AssetServerRules.TransportScript).And.NotContain("/lib/");
-        html.Should().Be(ReadIndex(), "沒有要插的腳本時與嵌入的原檔相同");
+        html.Replace(AppScript().Match(html).Groups["folder"].Value, "").Should().Be(ReadIndex(), "沒有要插的腳本時除了帶版本的網址，與嵌入的原檔相同");
     }
 
     [Fact]
@@ -453,7 +486,7 @@ public sealed partial class AssetServerTests
                 var html = Encoding.UTF8.GetString(index.Content);
                 var library = html.IndexOf("<script src=\"/lib/signalr-10.0.13.min.js\"></script>", StringComparison.Ordinal);
                 var transport = html.IndexOf("<script src=\"/transport-hub.js\"></script>", StringComparison.Ordinal);
-                var app = html.IndexOf(AssetServerRules.Anchor, StringComparison.Ordinal);
+                var app = AppScript().Match(html).Index;
                 library.Should().BeGreaterThan(0);
                 transport.Should().BeGreaterThan(library, "程式庫先載入");
                 app.Should().BeGreaterThan(transport, "傳輸層在 app.js 之前掛好");

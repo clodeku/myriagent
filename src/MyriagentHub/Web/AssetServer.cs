@@ -34,10 +34,11 @@ internal sealed record AssetVariants(byte[]? Brotli, byte[]? Gzip);
 /// <summary>
 /// 啟動時載入的瀏覽器介面：<see cref="Files"/> 是 index.html 以外的檔案；index.html 有深色（插入腳本後原樣）與淺色兩個版本。
 /// <see cref="RootFiles"/> 是插進 index.html 的 wwwroot 腳本（以請求路徑為鍵，例如 /transport-hub.js）：也從記憶體供應壓縮版。
-/// <see cref="Problem"/> 不是 null 時（錨點不對、wwwroot 的腳本組合不合法）/app/* 一律 503，其他端點照常
+/// <see cref="Problem"/> 不是 null 時（錨點不對、wwwroot 的腳本組合不合法）/app/* 一律 503，其他端點照常。
+/// <see cref="Version"/> 是這一版網頁的版本：index.html 以 /app/v/{版本}/ 引用腳本與樣式（<see cref="AssetServerRules.VersionFolder"/>）
 /// </summary>
 internal sealed record AssetCatalog(IReadOnlyDictionary<string, AssetFile> Files, AssetFile? IndexDark, AssetFile? IndexLight, string? Problem,
-    IReadOnlyDictionary<string, AssetFile>? RootFiles = null)
+    IReadOnlyDictionary<string, AssetFile>? RootFiles = null, string? Version = null)
 {
     /// <summary>背景的預先壓縮（<see cref="StartPrecompress"/> 之前是已完成的工作）；測試等它做完再比對壓縮版</summary>
     public Task Precompressed { get; private set; } = Task.CompletedTask;
@@ -112,7 +113,7 @@ internal sealed class AssetServer
         if (path is not null && catalog.RootFiles?.GetValueOrDefault(path) is { } rootFile
             && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)))
         {
-            await ServeAsync(context, rootFile);
+            await ServeAsync(context, rootFile, rootFile.CacheControl);
             return;
         }
         if (path is null || !(path == AssetServerRules.Root || path.StartsWith(AssetServerRules.Prefix, StringComparison.Ordinal)))
@@ -148,10 +149,12 @@ internal sealed class AssetServer
             return;
         }
 
-        var name = AssetServerRules.ResolveName(context.Request.Path);
+        var name = AssetServerRules.ResolveName(context.Request.Path, out var version);
         AssetFile? file = name switch
         {
             null => null,
+            // 別的版本（換版當下才載到一半的頁面）：給現在的內容會讓一頁混到兩版，回 404；頁面沒有啟動起來會自己重新載入（transport-hub.js 的 watchBoot）
+            _ when version is not null && (version != catalog.Version || name == AssetServerRules.IndexName) => null,
             AssetServerRules.IndexName => await IsLightAsync(context) ? catalog.IndexLight : catalog.IndexDark,
             _ => catalog.Files.GetValueOrDefault(name),
         };
@@ -161,11 +164,12 @@ internal sealed class AssetServer
             response.Headers.CacheControl = "no-store";
             return;
         }
-        await ServeAsync(context, file);
+        // 帶版本的網址內容永遠不變：瀏覽器不必每次開頁都把幾十個檔問一遍
+        await ServeAsync(context, file, version is null ? file.CacheControl : SecurityHeaderRules.ImmutableCacheControl);
     }
 
     /// <summary>回一個檔案（GET／HEAD）：選壓縮版、ETag 命中回 304</summary>
-    private static async Task ServeAsync(HttpContext context, AssetFile file)
+    private static async Task ServeAsync(HttpContext context, AssetFile file, string cacheControl)
     {
         var response = context.Response;
         var variants = file.Compressed;
@@ -174,7 +178,7 @@ internal sealed class AssetServer
         if (file.Compressible)
             response.Headers.Vary = HeaderNames.AcceptEncoding;
         response.Headers.ETag = AssetServerRules.VariantETag(file.ETag, encoding);
-        response.Headers.CacheControl = file.CacheControl;
+        response.Headers.CacheControl = cacheControl;
         if (AssetServerRules.IfNoneMatchHits(context.Request.Headers.IfNoneMatch, file.ETag))
         {
             response.StatusCode = StatusCodes.Status304NotModified;
@@ -248,6 +252,7 @@ internal sealed class AssetServer
         AssetFile? dark = null;
         AssetFile? light = null;
         var preloads = AssetServerRules.ModulePreloads(sources);
+        var version = AssetServerRules.ContentVersion(files.Values.Select(f => (f.Name, f.ETag)));
         if (index is null)
             problem ??= "嵌入的網頁沒有 index.html";
         else
@@ -258,7 +263,7 @@ internal sealed class AssetServer
                 problem ??= $"index.html 的 app.js 錨點應該正好一個，實際 {anchors} 個";
             if (problem is null)
             {
-                var injected = AssetServerRules.InjectScripts(html, scripts, preloads);
+                var injected = AssetServerRules.VersionUrls(AssetServerRules.InjectScripts(html, scripts, preloads), version);
                 dark = Index(injected);
                 light = Index(WebAssetRules.ApplyInitialTheme(injected, dark: false));
             }
@@ -267,11 +272,11 @@ internal sealed class AssetServer
         if (problem is not null)
         {
             log.LogError("瀏覽器介面（/app/）停用：{Problem}", problem);
-            return new AssetCatalog(files, dark, light, problem, rootFiles);
+            return new AssetCatalog(files, dark, light, problem, rootFiles, version);
         }
-        log.LogInformation("瀏覽器介面（/app/）：{Count} 個檔案，插入的腳本 {Scripts}、預載 {Preloads} 個模組；載入 {Ms} ms",
-            files.Count + 1, scripts.Count == 0 ? "（無）" : string.Join(", ", scripts), scripts.Count == 0 ? 0 : preloads.Count, Environment.TickCount64 - started);
-        return new AssetCatalog(files, dark, light, problem, rootFiles).StartPrecompress(log);
+        log.LogInformation("瀏覽器介面（/app/）：{Count} 個檔案、版本 {Version}，插入的腳本 {Scripts}、預載 {Preloads} 個模組；載入 {Ms} ms",
+            files.Count + 1, version, scripts.Count == 0 ? "（無）" : string.Join(", ", scripts), scripts.Count == 0 ? 0 : preloads.Count, Environment.TickCount64 - started);
+        return new AssetCatalog(files, dark, light, problem, rootFiles, version).StartPrecompress(log);
     }
 
     /// <summary>只有明確驗過擁有者的 cookie、而且漫遊偏好是 light 才給淺色版；匿名一律深色；system 交給網頁的 theme.js</summary>
