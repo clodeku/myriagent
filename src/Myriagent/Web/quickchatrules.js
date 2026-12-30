@@ -1,7 +1,35 @@
 // 臨時對話（右上角的對話鈕開的浮動面板，2026-11-11 使用者要求；quickchat.js）的純規則：面板的位置與大小、朗讀的分段。
 
-/** 面板記號（workspace 的 dock、quickChat 的 paneId） */
+/** 面板記號（workspace 的 dock、quickChat 的 paneId）：第一個面板與獨立視窗裡的那一個 */
 export const QUICK_DOCK = 'quick:dock';
+
+/**
+ * 同一個畫面最多同時開幾個面板（2026-12-30 使用者要求：可以同時開多個臨時對話）。再多就開成獨立視窗，或先關掉一個——
+ * 每個面板都是一個完整的對話畫面，也要留得下位置
+ */
+export const QUICK_MAX_PANELS = 6;
+
+/** 第 n 個面板（從 1 起）的記號：第一個是 QUICK_DOCK，之後 quick:dock:2、quick:dock:3… */
+export function dockToken(n) {
+  return n > 1 ? QUICK_DOCK + ':' + n : QUICK_DOCK;
+}
+
+/** 按右上角的對話鈕要開哪一種（存 'window'＝獨立視窗；沒存＝畫面上的面板） */
+export const QUICK_BUTTON_KEY = 'myriagent.quickChat.button.v1';
+
+/** 〔瀏覽器版〕移到獨立視窗時輸入框裡還沒送出的字：{ id, text, at }，新的視窗讀了就刪掉 */
+export const QUICK_HANDOFF_KEY = 'myriagent.quickChat.handoff.v1';
+
+/** 移過去的字放多久還算數（視窗被瀏覽器擋下時不會有人來讀） */
+export const QUICK_HANDOFF_MS = 60000;
+
+/** 讀移過去的字：是這一則、還沒過期才用；其他回空字串 */
+export function handoffText(stored, id, now) {
+  let v = null;
+  try { v = JSON.parse(stored || 'null'); } catch { v = null; }
+  if (!v || typeof v !== 'object' || v.id !== id || typeof v.text !== 'string' || typeof v.at !== 'number') return '';
+  return now - v.at >= 0 && now - v.at < QUICK_HANDOFF_MS ? v.text : '';
+}
 
 /** 面板的位置與大小存在 localStorage（每個瀏覽器、桌面各自） */
 export const QUICK_RECT_KEY = 'myriagent.quickChat.rect.v1';
@@ -57,6 +85,55 @@ export function panelRect(saved, vw, vh, top = 48) {
   x = Math.min(Math.max(x, margin), vw - w - margin);
   y = Math.min(Math.max(y, top), vh - 40);
   return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), full: false };
+}
+
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** 面板之間的空隙、放不下時錯開的距離 */
+const PANEL_GAP = 12;
+const PANEL_CASCADE = 28;
+
+/**
+ * 再開一個面板放哪裡：open 是已經開著的面板的位置（最後一個在最前面）。存下的位置沒有蓋到別的面板就照用；蓋到了就排在開著的面板左邊、
+ * 右邊（同一個高度）；都放不下才從最前面的那一個往左下錯開——標題列都露得出來，下緣（輸入框）不超出視窗
+ */
+export function nextPanelRect(saved, open, vw, vh, top = 48) {
+  const r = panelRect(saved, vw, vh, top);
+  const others = Array.isArray(open) ? open.filter((o) => o && !o.full) : [];
+  if (r.full || !others.length || !others.some((o) => overlaps(r, o))) return r;
+  for (let i = others.length - 1; i >= 0; i--) {
+    const o = others[i];
+    for (const x of [o.x - r.w - PANEL_GAP, o.x + o.w + PANEL_GAP]) {
+      if (x < PANEL_GAP || x + r.w > vw - PANEL_GAP) continue;
+      const c = panelRect({ x, y: o.y, w: r.w, h: r.h }, vw, vh, top);
+      if (!others.some((b) => overlaps(c, b))) return c;
+    }
+  }
+  const front = others[others.length - 1];
+  let x = front.x, y = front.y;
+  for (let i = 0; i <= others.length; i++) {
+    x -= PANEL_CASCADE;
+    y += PANEL_CASCADE;
+    if (x < PANEL_GAP || y + QUICK_MIN_H + PANEL_GAP > vh) { x = vw - r.w - PANEL_GAP; y = top + 4 + i * PANEL_CASCADE; }
+    if (!others.some((o) => Math.abs(o.x - x) < 20 && Math.abs(o.y - y) < 20)) break;
+  }
+  return panelRect({ x, y, w: r.w, h: Math.max(QUICK_MIN_H, Math.min(r.h, vh - PANEL_GAP - y)) }, vw, vh, top);
+}
+
+/**
+ * 要把某一則臨時對話放進哪個面板（點了它的系統通知）：panels 是開著的面板（最後一個在最前面），一個 { id, draft, text }——
+ * 面板上是哪一則、是不是還沒送出的草稿、輸入框有沒有字。回 { index, same }：
+ * same＝它本來就開在那個面板；否則是最前面那個沒動過的新對話；都沒有就 { index: -1 }＝另開一個，已經開滿了（max）才換掉最前面的
+ */
+export function panelForConversation(panels, id, max = QUICK_MAX_PANELS) {
+  const list = Array.isArray(panels) ? panels : [];
+  const same = list.findIndex((p) => p && p.id === id);
+  if (same >= 0) return { index: same, same: true };
+  for (let i = list.length - 1; i >= 0; i--) {
+    const p = list[i];
+    if (p && p.draft && !(p.text || '').trim()) return { index: i, same: false };
+  }
+  return { index: list.length < max ? -1 : list.length - 1, same: false };
 }
 
 /**
@@ -144,12 +221,13 @@ const STATUS_TEXT = { waiting: '等你回應', running: '執行中', background:
 
 /**
  * 一列下面的說明：「3 小時前 · 帳戶 · 電腦 · 執行中」——time 是呼叫端格式化好的時間、account 是帳戶的名稱（沒有就用代理種類）；空的略過。
- * current＝面板上開著的就是這一則：最前面寫「目前這一則」
+ * current＝面板上開著的就是這一則：最前面寫「目前這一則」；'other'＝開在同一個畫面的另一個面板（點了是切到那個面板）
  */
 export function historyDesc(row, time, account, current = false) {
   if (!row) return '';
   const parts = [];
-  if (current) parts.push('目前這一則');
+  if (current === 'other') parts.push('開在另一個面板');
+  else if (current) parts.push('目前這一則');
   if (time) parts.push(time);
   const who = str(account) || row.provider;
   if (who) parts.push(who);

@@ -351,6 +351,12 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             ForgetAwaitingOpens(c, viewId);
             if (!c.ViewIds.Remove(viewId))
                 continue;
+            // 臨時對話的獨立視窗（或開著面板的視窗）關掉了，同面板的 quickChatEnd：正在念的停下、超過保留數的刪掉
+            if (QuickChatRules.IsEphemeral(c.Meta) && !c.IsReplica && !disposed)
+            {
+                host.StopSpeaking(c.Meta.Id);
+                PruneQuickChatsLater();
+            }
             if (c.IsDraft && c.ViewIds.Count == 0)
                 DiscardDraft(c);
             else
@@ -717,12 +723,19 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                     break;
                 // app 自我更新（AgentHub.AppUpdate.cs）
                 // 臨時對話（AgentHub.QuickChat.cs）：開面板（帶 conversationId＝開回留著的那一則）、面板放開（留著、只留最近幾則）、
-                // 歷史清單、刪掉一則或全部、朗讀一則回覆、停止朗讀
+                // 獨立視窗（帶 conversationId＝把這一則移過去）與釘在最上層、歷史清單、刪掉一則或全部、朗讀一則回覆、停止朗讀
                 case "quickChat":
                     QuickChat(view, Str("accountId"), Str("paneId"), Str("conversationId"));
                     break;
                 case "quickChatEnd":
                     EndQuickChat(view, Conv());
+                    break;
+                case "quickChatWindow":
+                    OpenQuickChatWindow(view, Str("conversationId"), Str("text"));
+                    break;
+                case "quickChatPin":
+                    if (view is IPopoutView { IsQuick: true })
+                        windowHost?.SetQuickWindowTopMost(view.Id, command.Value<bool?>("on") == true);
                     break;
                 case "quickChatHistory":
                     PostQuickChatHistory(view);
@@ -731,10 +744,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
                     DeleteQuickChats(view, Conv(), command["all"] is JValue { Type: JTokenType.Boolean } allQuick && allQuick.Value<bool>());
                     break;
                 case "speakItem":
-                    SpeakItem(view, Conv(), Str("itemId"));
+                    SpeakItem(view, Conv(), Str("itemId"), command.Value<bool?>("auto") == true);
                     break;
                 case "speakStop":
-                    host.StopSpeaking();
+                    host.StopSpeaking(Str("conversationId"));
                     break;
                 case "composerDraft":
                     // 輸入框打到一半的字（AgentHub.ComposerDrafts.cs）：轉給這台的其他視窗、可以同步的再送上伺服器
@@ -891,6 +904,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         ForgetMonitorView(view.Id);
         layoutReloadingViews.Remove(view.Id);
         viewsReportingVisibility.Remove(view.Id);
+        // 臨時對話的獨立視窗：開視窗時（或重新載入之前）看著的那一則留著，網頁照 init 的 quickWindow 接著用
+        var quick = view is IPopoutView { IsQuick: true } quickView ? quickView : null;
+        var quickConversation = quick == null ? null : QuickConversationOf(view.Id);
         // 網頁（重新）載入：之前顯示在這個 view 的對話都不再算開著（網頁會重新 open 需要的分頁），沒人顯示的草稿丟棄
         foreach (var c in conversations.Values.ToList())
         {
@@ -898,6 +914,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             c.HeaderListsSent.Remove(view.Id);
             // 背景讀紀錄時等著的 open（AgentHub.ItemsLoad.cs）：舊的頁面的，不回覆
             ForgetAwaitingOpens(c, view.Id);
+            if (ReferenceEquals(c, quickConversation))
+                continue;
             if (!c.ViewIds.Remove(view.Id))
                 continue;
             if (c.IsDraft && c.ViewIds.Count == 0)
@@ -920,6 +938,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             // 多視窗：主視窗 primary、另外開的視窗 extra（搬走最後一個分頁時自己關掉）、彈出視窗 null
             ["windowRole"] = WindowRules.RoleOf(view),
             ["popoutConversationId"] = view is IPopoutView p ? p.ConversationId : null,
+            // 臨時對話的獨立視窗：要接著用的那一則（移過來的、重新載入之前的；null＝開新的）、是不是釘在最上層
+            ["quickWindow"] = quick == null ? null : new JObject { ["conversationId"] = quickConversation?.Meta.Id, ["topMost"] = quick.TopMost },
             ["app"] = new JObject { ["version"] = AppVersionInfo.VersionText, ["build"] = AppVersionInfo.Current.Build, ["release"] = AppVersionInfo.Current.Release, ["commitAt"] = AppVersionInfo.CommitAtMs },
             // 單機版（Core/AppEdition.cs）是 "standalone"：網頁不顯示多電腦同步、協作人與自動更新；一般的建置是 null
             ["edition"] = Edition,
@@ -3729,5 +3749,12 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
 /// <summary>只顯示一個對話的彈出視窗</summary>
 internal interface IPopoutView : IAgentView
 {
-    string ConversationId { get; }
+    /// <summary>只顯示的那個對話；臨時對話的獨立視窗是 null（視窗裡可以換成別的臨時對話，中樞看 ViewIds）</summary>
+    string? ConversationId { get; }
+
+    /// <summary>臨時對話的獨立視窗（AgentHub.QuickChat.cs；網址帶 quick=1）</summary>
+    bool IsQuick { get; }
+
+    /// <summary>臨時對話的獨立視窗現在釘在最上層</summary>
+    bool TopMost { get; }
 }

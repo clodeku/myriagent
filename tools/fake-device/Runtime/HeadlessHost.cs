@@ -132,11 +132,11 @@ internal sealed class HeadlessHost : IAgentHost, IDisposable
     {
     }
 
-    public void Speak(string text, VoiceTuning tuning, Action? started)
+    public void Speak(string text, VoiceTuning tuning, Action? started, string? owner = null)
     {
     }
 
-    public void StopSpeaking()
+    public void StopSpeaking(string? owner = null)
     {
     }
 

@@ -50,6 +50,10 @@ public sealed class AppUpdateCoordinatorTests
 
         public void OpenPopouts(IReadOnlyList<ResumePopout> popouts) => Opened.AddRange(popouts);
 
+        public List<ResumeQuickWindow> QuickWindows { get; } = new();
+
+        public IReadOnlyList<ResumeQuickWindow> CaptureQuickWindows() => QuickWindows;
+
         public void Notify(string title, string message) => Notices.Add((title, message));
 
         public int? StartHelper(string executable, IReadOnlyList<string> arguments)
@@ -386,6 +390,7 @@ public sealed class AppUpdateCoordinatorTests
         s.SucceedRestarts("p");
         f.Shell.ArmWith = f.Layout;
         f.Shell.Popouts.Add(new ResumePopout(id, new[] { 10, 20, 800, 600 }));
+        f.Shell.QuickWindows.Add(new ResumeQuickWindow(null, new[] { 30, 40, 460, 680 }, true));
         var draftId = f.H.NewConversation(f.H.Main, f.H.Codex);   // 還沒送出的新對話：結束時不能刪它的資料夾（新版要還原它的附件）
         var mark = f.H.Main.Mark();
 
@@ -405,6 +410,7 @@ public sealed class AppUpdateCoordinatorTests
         file.To.Should().Be(Staged);
         file.Conversations.Should().ContainSingle().Which.Id.Should().Be(id);
         file.Ui.Popouts.Should().ContainSingle().Which.Bounds.Should().Equal(10, 20, 800, 600);
+        file.Ui.QuickWindows.Should().ContainSingle().Which.TopMost.Should().BeTrue("臨時對話的獨立視窗也記下，新版開回來");
         var draft = file.Ui.NewConversations.Should().ContainSingle().Subject;
         draft.DraftId.Should().Be(draftId);
         draft.Text.Should().Be("還沒送出的第一則");
@@ -995,7 +1001,10 @@ public sealed class AppUpdateCoordinatorTests
         var token = StartupOptions.NewToken();
         var file = new AppResumeFile { Token = token, From = "0.2.0-0000000", To = Current, CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
         file.Ui.Popouts.Add(new ResumePopout("c-pop", null));
+        file.Ui.QuickWindows.Add(new ResumeQuickWindow(null, new[] { 30, 40, 460, 680 }, true));
         ResumeFileStore.Save(f.H.Temp.Root, file);
+        var windows = new FakeWindowHost();
+        f.H.Ui.Invoke(() => f.H.Hub.AttachWindows(windows));
 
         f.H.Ui.Invoke(() => f.Coordinator.ScheduleStartupResume(new StartupOptions { AfterUpdateToken = token }, AppUpdateCoordinator.LoadStartupResume(f.H.Temp.Root)));
         f.H.Command(f.H.Main, "ready");
@@ -1005,6 +1014,10 @@ public sealed class AppUpdateCoordinatorTests
         File.Exists(ResumeFileStore.PathFor(f.H.Temp.Root)).Should().BeFalse();
         f.Shell.Notices.Single().Message.Should().Be($"已更新到 {AppVersionInfo.VersionText}", "沒有對話要接續就不加「N 個對話已自動接續」");
         f.Shell.Opened.Should().ContainSingle().Which.ConversationId.Should().Be("c-pop");
+        var quick = windows.QuickOpened.Should().ContainSingle("臨時對話的獨立視窗也開回來").Subject;
+        quick.Placement!.X.Should().Be(30);
+        quick.TopMost.Should().BeTrue();
+        quick.Activate.Should().BeFalse("使用者可能正在用別的程式");
     }
 
     [Fact]

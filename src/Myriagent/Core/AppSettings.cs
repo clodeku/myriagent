@@ -334,6 +334,12 @@ internal sealed class AppSettings
     /// </summary>
     public List<AppWindowState> Windows { get; set; } = new();
 
+    /// <summary>臨時對話獨立視窗上次的位置與大小（2026-12-30；最後關掉的那一個）；沒開過是 null</summary>
+    public WindowPlacementInfo? QuickWindow { get; set; }
+
+    /// <summary>臨時對話獨立視窗上次有沒有釘在最上層（下次開的照它）</summary>
+    public bool QuickWindowTopMost { get; set; }
+
     /// <summary>套用其他電腦的對話框排版（或回復）之前這台的排版；沒有套用過是 null（LayoutBackup）</summary>
     public LayoutBackup? LayoutBackup { get; set; }
 

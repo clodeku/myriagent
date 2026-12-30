@@ -96,6 +96,8 @@ void ms_window_title(int64_t id, const char *title);
 void ms_window_theme(int64_t id, int32_t dark);
 /// 視窗外框的狀態顏色（0xRRGGBB）；-1＝沒有
 void ms_window_border(int64_t id, int32_t rgb);
+/// 浮在其他視窗上面（臨時對話獨立視窗的「釘在最上層」）
+void ms_window_top(int64_t id, int32_t on);
 void ms_window_set_frame(int64_t id, double x, double y, double w, double h);
 /// 目前的外框與狀態旗標；沒有這個視窗回 -1。最小化、最大化時外框是還原後的
 int32_t ms_window_get(int64_t id, double *x, double *y, double *w, double *h);

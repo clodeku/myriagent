@@ -160,8 +160,9 @@ public sealed class ResumeIntentRulesTests
         file.Ui.Drafts.Should().BeEmpty();
         file.Ui.NewConversations.Should().BeEmpty();
 
-        var ui = ResumeIntentRules.Normalize(new AppResumeFile { Ui = new ResumeUi { Popouts = null!, Drafts = null!, NewConversations = null! } }).Ui;
+        var ui = ResumeIntentRules.Normalize(new AppResumeFile { Ui = new ResumeUi { Popouts = null!, Drafts = null!, NewConversations = null!, QuickWindows = null! } }).Ui;
         ui.Popouts.Should().BeEmpty();
+        ui.QuickWindows.Should().BeEmpty();
         ui.Drafts.Should().BeEmpty();
         ui.NewConversations.Should().BeEmpty();
     }
@@ -188,6 +189,7 @@ public sealed class ResumeIntentRulesTests
         file.Ui = new ResumeUi
         {
             Popouts = new List<ResumePopout> { null!, new(null!, null), new("c1", new[] { 10, 20, 800, 600 }) },
+            QuickWindows = new List<ResumeQuickWindow> { null!, new(null, null, false), new("q1", new[] { 10, 20, 460, 680 }, true) },
             Drafts = new List<ResumeDraft> { null!, new(null!, "沒有對話"), new("c1", null!), new("c2", "還沒送的字") },
             NewConversations = new List<ResumeNewConversation>
             {
@@ -215,6 +217,7 @@ public sealed class ResumeIntentRulesTests
         result.DeferredSends.Should().Equal("c2");
         result.RemoteControl.Should().Equal("c3");
         result.Ui.Popouts.Should().ContainSingle().Which.ConversationId.Should().Be("c1");
+        result.Ui.QuickWindows.Select(w => w.ConversationId).Should().Equal(null, "q1");
         result.Ui.Drafts.Should().Equal(new ResumeDraft("c1", string.Empty), new ResumeDraft("c2", "還沒送的字"));
         result.Ui.NewConversations.Select(n => n.DraftId).Should().Equal("d1", "d2");
         var d1 = result.Ui.NewConversations[0];

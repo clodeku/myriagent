@@ -55,6 +55,7 @@ internal static unsafe partial class MacNative
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial void ms_window_title(long id, string title);
     [LibraryImport(Lib)] public static partial void ms_window_theme(long id, int dark);
     [LibraryImport(Lib)] public static partial void ms_window_border(long id, int rgb);
+    [LibraryImport(Lib)] public static partial void ms_window_top(long id, int on);
     [LibraryImport(Lib)] public static partial void ms_window_set_frame(long id, double x, double y, double w, double h);
     [LibraryImport(Lib)] public static partial int ms_window_get(long id, out double x, out double y, out double w, out double h);
     [LibraryImport(Lib)] public static partial long ms_window_at(double x, double y);

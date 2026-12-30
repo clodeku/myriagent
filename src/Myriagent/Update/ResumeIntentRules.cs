@@ -150,6 +150,7 @@ internal static class ResumeIntentRules
 
         var ui = raw.Ui ?? new ResumeUi();
         ui.Popouts = Present(ui.Popouts).Where(p => !string.IsNullOrWhiteSpace(p.ConversationId)).ToList();
+        ui.QuickWindows = Present(ui.QuickWindows).ToList();
         ui.Drafts = Present(ui.Drafts).Where(d => !string.IsNullOrWhiteSpace(d.ConversationId))
             .Select(d => d with { Text = d.Text ?? string.Empty })
             .ToList();

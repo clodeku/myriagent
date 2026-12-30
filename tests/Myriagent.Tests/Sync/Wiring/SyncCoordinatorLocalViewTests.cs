@@ -77,9 +77,9 @@ public sealed class SyncCoordinatorLocalViewTests
 
         public void RequestAttention(IReadOnlyCollection<string> viewIds) => inner.RequestAttention(viewIds);
 
-        public void Speak(string text, VoiceTuning tuning, Action? started) => inner.Speak(text, tuning, started);
+        public void Speak(string text, VoiceTuning tuning, Action? started, string? owner = null) => inner.Speak(text, tuning, started, owner);
 
-        public void StopSpeaking() => inner.StopSpeaking();
+        public void StopSpeaking(string? owner = null) => inner.StopSpeaking(owner);
 
         public void ApplyTheme(string theme) => inner.ApplyTheme(theme);
 

@@ -2262,7 +2262,7 @@ export class ConvView {
       this.empty.append(h('div', { class: 'draft-lines', dataset: { field: 'quickChatEmpty' } },
         h('div', { class: 'draft-title', text: (acc ? '用「' + acc.label + '」' : '') + '問點什麼' }),
         h('div', { class: 'draft-sub', text: '臨時對話：不用選工作資料夾，不會出現在對話清單；留最近 10 則，可以從標題列的「歷史」回顧、接著問。回覆可以按「朗讀」念出來。' })));
-      if (hd.isDraft) this.empty.append(quickHistoryBlock());
+      if (hd.isDraft) this.empty.append(quickHistoryBlock(this.id));
       return;
     }
     const remoteDraft = !isHub && !!hd.isDraft && !!hd.deviceId;

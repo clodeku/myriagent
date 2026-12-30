@@ -2341,6 +2341,9 @@ test('視窗標題：app 名稱在最前面、後面才接目前對話的標題�
   assert.equal(TT.pageTitle('chat', { title: '  修正登入流程 ' }), 'Clode Myriagent － 修正登入流程');
   assert.equal(TT.pageTitle('dashboard', { title: '修正登入流程' }), 'Clode Myriagent － 儀表板', '儀表板不看對話');
   assert.equal(TT.pageTitle('chat', { isDraft: true, title: '' }), 'Clode Myriagent － 新對話');
+  assert.equal(TT.pageTitle('quick', null), 'Clode Myriagent － 臨時對話', '臨時對話的獨立視窗：還沒載入');
+  assert.equal(TT.pageTitle('quick', { isDraft: true, title: '臨時對話' }), 'Clode Myriagent － 臨時對話');
+  assert.equal(TT.pageTitle('quick', { title: '台北到高雄多久？' }), 'Clode Myriagent － 台北到高雄多久？', '送出後看得出是哪一個');
   assert.equal(TT.pageTitle('chat', { title: '   ' }), 'Clode Myriagent');
   assert.equal(TT.pageTitle('chat', { title: null }), 'Clode Myriagent');
   assert.equal(TT.pageTitle('chat', null), 'Clode Myriagent', '沒有開著的對話');

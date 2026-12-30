@@ -1303,6 +1303,14 @@ async function runHubLocalActions() {
   const afterPopout = (await opened()).slice(afterExternal.length);
   check('hubPopoutLocal', afterPopout.length === 1 && JSON.stringify(afterPopout[0]) === JSON.stringify(['/app/?mode=popout&conversation=c%201', '_blank', 'noopener'])
     && warnsOf(app).length - w1 === 1 && hub.cmds('popout').length === 0, { opened: afterPopout, warns: warnsOf(app).length - w1, frames: hub.cmds('popout').length });
+  // 臨時對話的獨立視窗：帶大小的彈出視窗；有對話就接著用那一則
+  await tpost(page, { cmd: 'quickChatWindow', conversationId: null });
+  await tpost(page, { cmd: 'quickChatWindow', conversationId: 'c 1', text: '不帶過去' });
+  await sleep(200);
+  const quickWins = (await opened()).slice(afterExternal.length + afterPopout.length);
+  const quickFeatures = 'popup=yes,width=460,height=680,noopener';
+  check('hubQuickChatWindowLocal', JSON.stringify(quickWins) === JSON.stringify([['/app/?mode=popout&quick=1', '_blank', quickFeatures], ['/app/?mode=popout&quick=1&conversation=c%201', '_blank', quickFeatures]])
+    && hub.cmds('quickChatWindow').length === 0, { quickWins, frames: hub.cmds('quickChatWindow').length });
   // 同站：點「帳號與安全」經 openLink 導覽到 /（不開新分頁）
   const n0 = app.navigations.length;
   await page.click('.hub-account');
@@ -2632,7 +2640,7 @@ const SCENARIOS = [
   { checks: ['hubClientStateOnVisibility', 'hubClientStateRateLimited'], run: runHubClientState },
   { checks: ['hubLayoutLocal'], run: runHubLayout },
   { checks: ['hubLocalStorageThrows'], run: runHubStorageThrows },
-  { checks: ['hubOpenLinkLocal', 'hubCopyTextFallback', 'hubPopoutLocal'], run: runHubLocalActions },
+  { checks: ['hubOpenLinkLocal', 'hubCopyTextFallback', 'hubPopoutLocal', 'hubQuickChatWindowLocal'], run: runHubLocalActions },
   { checks: ['matrixColumnsSkipRevoked', 'matrixCellStates', 'matrixPollerMark', 'matrixOfflineDim', 'matrixCrosshair', 'devicesCliTable', 'hubHidesDesktopFeatures', 'hubReorderSends', 'hubNoDesktopOnlyFrames', 'xssLiteral'], run: runHubDashboard },
   { checks: ['phone390NoHScroll'], run: runHubPhone },
   { checks: ['devicesPageFields', 'signedNameShown', 'revokedNoRename', 'deviceRenameSends', 'revokeStepUpFlow', 'revokeWrongPassword', 'revokeStepUpRateLimited',

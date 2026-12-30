@@ -248,6 +248,20 @@ internal abstract class Form
 
     public Rectangle RestoreBounds => bounds;
 
+    private bool topMost;
+
+    /// <summary>浮在其他視窗上面（別的 app 在前面時也看得到）</summary>
+    public bool TopMost
+    {
+        get => topMost;
+        set
+        {
+            topMost = value;
+            if (IsHandleCreated && !IsDisposed)
+                MacNative.ms_window_top(Id, value ? 1 : 0);
+        }
+    }
+
     public string Text
     {
         set => MacNative.ms_window_title(Id, value);

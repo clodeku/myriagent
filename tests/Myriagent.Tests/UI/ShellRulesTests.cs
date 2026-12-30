@@ -195,6 +195,43 @@ public class ShellRulesTests
     private static readonly Rectangle Primary = new(0, 0, 1920, 1040);
     private static readonly Rectangle External = new(1920, 0, 2560, 1400);
 
+    private static Rectangle Quick(Rectangle? saved, params Rectangle[] open)
+        => ShellRules.QuickWindowBounds(saved, open, new Rectangle(300, 100, 1200, 800), ShellRules.QuickWindowDefault, ShellRules.QuickWindowMinimum, ShellRules.QuickWindowGap,
+            new[] { Primary, External });
+
+    [Fact]
+    public void 臨時對話視窗_第一次開在來源螢幕的右下角_之後照上次的位置()
+    {
+        Quick(null).Should().Be(new Rectangle(1920 - 460 - 12, 1040 - 680 - 12, 460, 680));
+        Quick(new Rectangle(2000, 60, 520, 760)).Should().Be(new Rectangle(2000, 60, 520, 760), "另一個螢幕上的照舊");
+        Quick(new Rectangle(100, 60, 100, 100)).Size.Should().Be(ShellRules.QuickWindowMinimum, "存檔壞掉的大小撐到最小");
+        Primary.Contains(Quick(new Rectangle(-3000, 5000, 460, 680))).Should().BeTrue("螢幕拔掉了：移回螢幕內");
+        ShellRules.QuickWindowBounds(null, [], new Rectangle(0, 0, 900, 700), new Size(920, 1360), new Size(680, 800), new Size(24, 24), new[] { new Rectangle(0, 0, 1600, 860) })
+            .Should().Be(new Rectangle(656, 0, 920, 860), "螢幕太矮：高度縮到放得下");
+    }
+
+    [Fact]
+    public void 臨時對話視窗_已經開著的排在旁邊不蓋住_滿了才錯開()
+    {
+        var first = new Rectangle(1448, 348, 460, 680);
+        var second = Quick(null, first);
+        second.Should().Be(new Rectangle(1448 - 12 - 460, 348, 460, 680), "先排左邊");
+        var third = Quick(null, second, first);
+        third.Should().Be(new Rectangle(second.X - 12 - 460, 348, 460, 680));
+        var atLeft = new Rectangle(0, 100, 460, 680);
+        Quick(null, atLeft).Should().Be(new Rectangle(472, 100, 460, 680), "左邊放不下排右邊");
+
+        var open = new List<Rectangle>();
+        for (var i = 0; i < 9; i++)
+        {
+            var next = ShellRules.QuickWindowBounds(null, open, Primary, ShellRules.QuickWindowDefault, ShellRules.QuickWindowMinimum, ShellRules.QuickWindowGap, new[] { Primary });
+            Primary.Contains(next).Should().BeTrue($"第 {i + 1} 個也在螢幕內");
+            open.Insert(0, next);
+        }
+        open.Take(9).Skip(6).Distinct().Should().HaveCount(3);
+        open[5].Should().NotBe(open[6], "放不下的往旁邊錯開，不會完全疊在一起");
+    }
+
     [Fact]
     public void 新視窗_從來源錯開一樣大_掉出工作區就繞回左上角()
     {

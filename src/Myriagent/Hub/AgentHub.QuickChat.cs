@@ -2,6 +2,7 @@ using Myriagent.Accounts;
 using Myriagent.Agents;
 using Myriagent.Core;
 using Myriagent.Sync;
+using Myriagent.Update;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Hub;
@@ -13,6 +14,9 @@ namespace Myriagent.Hub;
 //   網頁關掉面板送 quickChatEnd——還沒送出的草稿丟掉，已建立的留著；超過的在建立新的一則、關掉面板與 app 啟動時刪掉
 //   （不進回收區，連 CLI 自己留的逐字稿〔Claude 的 projects\…、Codex 的 rollout〕一起刪）；
 // - quickChatHistory 列出留著的（面板的歷史清單）、quickChat 帶 conversationId 把其中一則開回面板接著問、quickChatDelete 刪掉一則或全部。
+// 同時開好幾個、獨立於主視窗之外（2026-12-30 使用者要求）：網頁的一個面板是一則（可以同時開幾個，各自的 paneId），quickChatWindow 開獨立的小視窗
+// （宿主的 IWindowHost.OpenQuickWindow，網頁以 ?quick=1 載入、整個視窗是一個面板）；把面板上的那一則移過去時先讓新視窗看著它，
+// 面板之後送的 quickChatEnd 才不會把還沒送出的草稿丟掉。關掉獨立視窗等於關掉面板（DetachView）；app 換版後照樣開回來（ResumeUi.QuickWindows）。
 // 朗讀（speakItem）只在桌面：以語音通知同一個 SAPI 念這則回覆的純文字（QuickChatRules.SpeechText）；瀏覽器版由網頁自己念
 internal sealed partial class AgentHub
 {
@@ -25,7 +29,9 @@ internal sealed partial class AgentHub
     {
         if (conversationId != null)
         {
-            if (conversations.TryGetValue(conversationId, out var kept) && IsKeptQuickChat(kept))
+            // 留著的，或這個視窗已經看著的草稿（獨立視窗：面板移過來、還沒送出過的那一則，重新載入的也是）
+            if (conversations.TryGetValue(conversationId, out var kept)
+                && (IsKeptQuickChat(kept) || (kept.IsDraft && QuickChatRules.IsEphemeral(kept.Meta) && kept.ViewIds.Contains(view.Id))))
                 Open(view, kept, paneId);
             else
                 Post(view, new JObject { ["type"] = "conversationClosed", ["conversationId"] = conversationId });
@@ -41,13 +47,75 @@ internal sealed partial class AgentHub
         var lastAccount = settings.LastAccountId;
         var c = CreateDraft(view, account);
         settings.LastAccountId = lastAccount;
+        MarkQuickDraft(c);
+        PostConversation(view, c, paneId);
+        MarkAccountsDirty();
+    }
+
+    /// <summary>剛建的草稿是臨時對話：不列在清單、不上伺服器、用對話自己的工作區</summary>
+    private static void MarkQuickDraft(ConversationState c)
+    {
         c.Meta.Ephemeral = true;
         c.Meta.Title = QuickChatRules.Title;
         c.Meta.WorkingDirectory = null;
         c.Meta.SyncPolicy = ConversationSyncPolicies.LocalOnly;
-        PostConversation(view, c, paneId);
-        MarkAccountsDirty();
     }
+
+    /// <summary>這個檢視（臨時對話的獨立視窗、開著面板的主視窗）看著的臨時對話；有好幾個（主視窗開了幾個面板）時是最近有動靜的那一個，沒有回 null</summary>
+    private ConversationState? QuickConversationOf(string viewId)
+        => conversations.Values.Where(c => c.ViewIds.Contains(viewId) && QuickChatRules.IsEphemeral(c.Meta) && !c.IsReplica).MaxBy(c => c.LastActivity);
+
+    /// <summary>臨時對話的獨立視窗現在開著哪一則（宿主換版前記下來用）；還沒載入、沒有就是 null</summary>
+    public string? QuickConversationIdOf(string viewId) => QuickConversationOf(viewId)?.Meta.Id;
+
+    /// <summary>
+    /// quickChatWindow：開一個臨時對話的獨立視窗。帶 <paramref name="conversationId"/> 是把那一則移過去——先記成新視窗也看著它
+    /// （草稿沒有人看就會被丟掉），輸入框裡還沒送出的字（<paramref name="text"/>）等它開啟時一起送；沒帶就開新的
+    /// </summary>
+    private void OpenQuickChatWindow(IAgentView view, string? conversationId, string? text)
+    {
+        // 只有這台的視窗能開（遠端、同步的檢視不處理）
+        if (windowHost == null || !(WindowRules.IsWindow(view) || view is IPopoutView))
+            return;
+        ConversationState? c = null;
+        if (conversationId != null && (!conversations.TryGetValue(conversationId, out c) || !QuickChatRules.IsEphemeral(c.Meta) || c.IsReplica))
+            return;
+        if (windowHost.OpenQuickWindow(view.Id, placement: null, topMost: null, activate: true) is not { } target || c == null)
+            return;
+        c.ViewIds.Add(target);
+        c.LastActivity = DateTime.Now;
+        if (WindowRules.CarriedText(text) is { } carried)
+            composerDrafts[c.Meta.Id] = carried;
+    }
+
+    /// <summary>
+    /// app 換版（或交棒）之後把臨時對話的獨立視窗開回來：位置、釘選照舊，接著用同一則；還沒送出的草稿由 RestoreResumeUi 先建好
+    /// （<see cref="restoredQuickDrafts"/>）。那一則不在了就是空的新對話。不搶焦點
+    /// </summary>
+    internal void RestoreQuickWindows(IReadOnlyList<ResumeQuickWindow> windows)
+    {
+        foreach (var w in windows)
+        {
+            var c = w.ConversationId != null && conversations.TryGetValue(w.ConversationId, out var found) && QuickChatRules.IsEphemeral(found.Meta) && !found.IsReplica
+                ? found : null;
+            var placement = w.Bounds is { Length: 4 } b ? new WindowPlacementInfo { X = b[0], Y = b[1], Width = b[2], Height = b[3] } : null;
+            if (windowHost?.OpenQuickWindow(sourceViewId: null, placement, w.TopMost, activate: false) is { } target && c != null)
+                c.ViewIds.Add(target);
+        }
+        // 草稿暫時記在主視窗名下（沒有人看的草稿會被丟掉）：現在換成獨立視窗看著
+        foreach (var (id, holder) in restoredQuickDrafts)
+        {
+            if (!conversations.TryGetValue(id, out var draft))
+                continue;
+            draft.ViewIds.Remove(holder);
+            if (draft.IsDraft && draft.ViewIds.Count == 0)
+                DiscardDraft(draft);
+        }
+        restoredQuickDrafts.Clear();
+    }
+
+    /// <summary>換版後還原的、要放進獨立視窗的草稿：對話 id → 暫時看著它的檢視（主視窗）</summary>
+    private readonly Dictionary<string, string> restoredQuickDrafts = new(StringComparer.Ordinal);
 
     /// <summary>指定的（這台的 id 或帳戶目錄的邏輯 id）可用就用它，否則同一般新對話的預設：上次用的、第一個 Claude、第一個</summary>
     private AgentAccount? PickQuickChatAccount(string? requested)
@@ -74,18 +142,13 @@ internal sealed partial class AgentHub
     private static bool IsKeptQuickChat(ConversationState c) => QuickChatRules.IsEphemeral(c.Meta) && !c.IsDraft && !c.IsReplica;
 
     /// <summary>
-    /// quickChatEnd：面板放開這個臨時對話（關掉面板、開新的、換成歷史裡的另一則）。只收臨時對話：還沒送出過的草稿直接丟掉；
-    /// 已建立的留著（這個視窗不再看它，執行中的照常做完），再把超過保留數的刪掉
+    /// quickChatEnd：面板放開這個臨時對話（關掉面板、開新的、換成歷史裡的另一則、移到獨立視窗）。只收臨時對話：還沒送出過的草稿
+    /// 沒有別的視窗看著就丟掉；已建立的留著（這個視窗不再看它，執行中的照常做完），再把超過保留數的刪掉
     /// </summary>
     private void EndQuickChat(IAgentView view, ConversationState? c)
     {
         if (c == null || !QuickChatRules.IsEphemeral(c.Meta) || c.IsReplica)
             return;
-        if (c.IsDraft)
-        {
-            DiscardDraft(c);
-            return;
-        }
         Close(view, c);
         PruneQuickChats();
     }
@@ -210,20 +273,33 @@ internal sealed partial class AgentHub
         quickChatTraceBacklog.Clear();
     }
 
-    /// <summary>朗讀一則回覆（臨時對話的「朗讀」鈕）：念出這則的純文字；沒有語音就提示</summary>
-    private void SpeakItem(IAgentView view, ConversationState? c, string? itemId)
+    /// <summary>
+    /// 朗讀一則回覆：念出這則的純文字；沒有語音就提示。按「朗讀」鈕的馬上念（正在念的、排著的都停下）；
+    /// <paramref name="auto"/>（面板的自動朗讀）排在別的臨時對話後面念，只換掉同一個對話之前的——同時開好幾個時不互相打斷，
+    /// 同一則開在兩個視窗也只念一次
+    /// </summary>
+    private void SpeakItem(IAgentView view, ConversationState? c, string? itemId, bool auto)
     {
-        if (c == null || itemId == null)
+        if (c == null || itemId == null || (auto && c.AutoSpokenItem == itemId))
             return;
         var item = c.Index.Find(EnsureItems(c), itemId);
         var text = QuickChatRules.SpeechText(item?.Text);
         if (text.Length == 0)
         {
-            Toast("這則沒有可以朗讀的文字", isError: false, view);
+            if (!auto)
+                Toast("這則沒有可以朗讀的文字", isError: false, view);
             return;
         }
-        host.StopSpeaking();
-        host.Speak(text, VoiceTuningSetting, null);
+        if (auto)
+            c.AutoSpokenItem = itemId;
+        host.StopSpeaking(auto ? c.Meta.Id : null);
+        host.Speak(text, VoiceTuningSetting, null, c.Meta.Id);
+    }
+
+    private sealed partial class ConversationState
+    {
+        /// <summary>臨時對話最近一次自動朗讀的那一則（同一則開在兩個視窗時只念一次）</summary>
+        public string? AutoSpokenItem;
     }
 
     /// <summary>CLI 自己留的紀錄在哪裡（刪掉臨時對話、或啟動清理時刪）：Claude 是專案資料夾、Codex 是 rollout 檔的搜尋條件；其他代理沒有可以安全找到的位置</summary>

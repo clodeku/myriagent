@@ -520,8 +520,64 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         return form;
     }
 
-    /// <summary>除了這個視窗以外，還有看得到（沒有藏起來）的完整視窗</summary>
-    public bool OtherWindowsVisible(MainForm except) => AllWindows().Any(f => f != except && f.Visible);
+    /// <summary>除了這個視窗以外，還有看得到（沒有藏起來）的完整視窗或臨時對話的獨立視窗</summary>
+    public bool OtherWindowsVisible(Form except)
+        => AllWindows().Any(f => f != except && f.Visible) || popouts.Any(p => p.IsQuick && p != except && !p.IsDisposed && p.Visible);
+
+    // ───────────────────────────── 臨時對話的獨立視窗 ─────────────────────────────
+
+    /// <summary>系統匣選單的「新的臨時對話視窗」：不必先叫出主視窗</summary>
+    private void OpenQuickWindow() => ((IWindowHost)this).OpenQuickWindow(sourceViewId: null, placement: null, topMost: null, activate: true);
+
+    /// <summary>記下臨時對話獨立視窗的位置與大小（關掉、結束 app 藏起來之前），下次開在同一個地方</summary>
+    public void RememberQuickWindow(PopoutForm form)
+    {
+        if (!form.IsQuick || form.IsDisposed || !form.Visible)
+            return;
+        Settings.QuickWindow = form.CapturePlacement();
+        Settings.Save();
+    }
+
+    string? IWindowHost.OpenQuickWindow(string? sourceViewId, WindowPlacementInfo? placement, bool? topMost, bool activate)
+    {
+        if (Exiting || mainForm.IsDisposed)
+            return null;
+        var areas = Screen.AllScreens.Select(s => s.WorkingArea).ToList();
+        var source = (sourceViewId == null ? null : FormOfView(sourceViewId)) ?? mainForm;
+        Rectangle bounds;
+        if (placement is { } p)
+        {
+            var saved = new Rectangle(p.X, p.Y, p.Width, p.Height);
+            bounds = ShellRules.FitToScreens(saved, areas) ?? saved;
+        }
+        else
+        {
+            // 開著的排在最前面的是最近開的；從某個獨立視窗「再開一個」就排在那一個旁邊
+            var open = popouts.Where(f => f.IsQuick && !f.IsDisposed && f.Visible && f.WindowState == FormWindowState.Normal)
+                .Reverse().OrderByDescending(f => f == source).Select(f => f.Bounds).ToList();
+            var last = Settings.QuickWindow is { } q ? new Rectangle(q.X, q.Y, q.Width, q.Height) : (Rectangle?)null;
+            var dpi = source.DeviceDpi;
+            bounds = ShellRules.QuickWindowBounds(last, open, source.WindowState == FormWindowState.Normal ? source.Bounds : source.RestoreBounds,
+                ShellRules.ScaleForDpi(ShellRules.QuickWindowDefault, dpi), ShellRules.ScaleForDpi(ShellRules.QuickWindowMinimum, dpi),
+                ShellRules.ScaleForDpi(ShellRules.QuickWindowGap, dpi), areas);
+        }
+        var form = new PopoutForm(this, conversationId: null, new QuickWindowOptions(bounds, topMost ?? Settings.QuickWindowTopMost, activate));
+        popouts.Add(form);
+        form.Show();
+        if (activate)
+            form.Activate();
+        Log.Info($"開臨時對話的獨立視窗（共 {popouts.Count(f => f.IsQuick)} 個）");
+        return form.View.Id;
+    }
+
+    void IWindowHost.SetQuickWindowTopMost(string viewId, bool topMost)
+    {
+        if (popouts.FirstOrDefault(p => p.IsQuick && !p.IsDisposed && p.View.Id == viewId) is not { } form)
+            return;
+        form.TopMost = topMost;
+        Settings.QuickWindowTopMost = topMost;
+        Settings.Save();
+    }
 
     /// <summary>使用者關掉了另外開的視窗：從設定移除（下次不再開回來）</summary>
     public void ForgetWindow(MainForm form)
@@ -669,6 +725,12 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         if (conversationId != null && !Exiting)
         {
             var showing = Hub.ViewIdsOf(conversationId);
+            // 臨時對話開在獨立視窗：帶那個視窗到前面，不必叫出主視窗
+            if (popouts.FirstOrDefault(p => p.IsQuick && !p.IsDisposed && showing.Contains(p.View.Id)) is { } quick)
+            {
+                RestoreAndActivate(quick);
+                return;
+            }
             var window = AllWindows().FirstOrDefault(f => f.Visible && showing.Contains(f.View.Id));
             if (window != null)
             {
@@ -781,9 +843,16 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         }
     }
 
-    public void Speak(string text, VoiceTuning tuning, Action? started) => voice.Speak(text, started == null ? null : () => BeginInvoke(started), tuning);
+    public void Speak(string text, VoiceTuning tuning, Action? started, string? owner = null)
+        => voice.Speak(text, started == null ? null : () => BeginInvoke(started), tuning, owner);
 
-    public void StopSpeaking() => voice.Stop();
+    public void StopSpeaking(string? owner = null)
+    {
+        if (owner == null)
+            voice.Stop();
+        else
+            voice.Stop(owner);
+    }
 
     public void ApplyTheme(string theme)
     {
@@ -817,10 +886,17 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
     bool IAppUpdateShell.CliUpdating => AgentHub.AppUpdateProviders.Any(p => AppUpdateRestartRules.IsCliUpdating(Cli.Get(p)));
 
     IReadOnlyList<ResumePopout> IAppUpdateShell.CapturePopouts()
-        => popouts.Where(p => !p.IsDisposed).Select(p =>
+        => popouts.Where(p => !p.IsDisposed && p.ConversationId != null).Select(p =>
         {
             var b = p.WindowState == FormWindowState.Normal ? p.Bounds : p.RestoreBounds;
-            return new ResumePopout(p.ConversationId, new[] { b.X, b.Y, b.Width, b.Height });
+            return new ResumePopout(p.ConversationId!, new[] { b.X, b.Y, b.Width, b.Height });
+        }).ToList();
+
+    IReadOnlyList<ResumeQuickWindow> IAppUpdateShell.CaptureQuickWindows()
+        => popouts.Where(p => !p.IsDisposed && p.IsQuick).Select(p =>
+        {
+            var b = p.CapturePlacement();
+            return new ResumeQuickWindow(Hub.QuickConversationIdOf(p.View.Id), new[] { b.X, b.Y, b.Width, b.Height }, p.TopMost);
         }).ToList();
 
     void IAppUpdateShell.OpenPopouts(IReadOnlyList<ResumePopout> list)
@@ -983,7 +1059,10 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
             window.Hide();
         }
         foreach (var popout in popouts.ToList())
+        {
+            RememberQuickWindow(popout);
             popout.Hide();
+        }
         StopSyncStartTimers();
         try
         {

@@ -63,6 +63,64 @@ test('朗讀的分段：照句子切、每段不超過上限、空白的丟掉',
   assert.deepEqual(Q.speechChunks(null), []);
 });
 
+// ───── 同時開好幾個（2026-12-30） ─────
+
+test('面板的記號：第一個不變，之後加編號', () => {
+  assert.deepEqual([1, 2, 6].map(Q.dockToken), ['quick:dock', 'quick:dock:2', 'quick:dock:6']);
+});
+
+const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+test('再開一個：排在開著的旁邊、不蓋住；沒有開著的照存下的位置', () => {
+  const first = Q.nextPanelRect(null, [], 1920, 1000, 48);
+  assert.deepEqual(first, Q.panelRect(null, 1920, 1000, 48));
+  const open = [first];
+  for (let i = 0; i < 3; i++) open.push(Q.nextPanelRect(null, open, 1920, 1000, 48));
+  assert.equal(open.length, 4);
+  for (let i = 0; i < open.length; i++) for (let j = i + 1; j < open.length; j++) assert.equal(hit(open[i], open[j]), false, i + '、' + j + ' 重疊');
+  assert.ok(open.every((r) => r.x >= 12 && r.x + r.w <= 1920 - 12 && r.y === first.y && r.h === first.h), '同一排、同樣大小');
+  // 存下的位置在中間：左右都放得下，先左邊
+  const mid = Q.panelRect({ x: 700, y: 100, w: 420, h: 600 }, 1920, 1000, 48);
+  assert.equal(Q.nextPanelRect({ x: 700, y: 100, w: 420, h: 600 }, [mid], 1920, 1000, 48).x, 700 - 420 - 12);
+  assert.equal(Q.nextPanelRect({ x: 700, y: 100, w: 420, h: 600 }, [mid, { ...mid, x: 268 }], 1920, 1000, 48).x, 700 + 420 + 12);
+});
+
+test('旁邊放不下：往左下錯開，標題列不疊在一起、下緣不超出視窗', () => {
+  const vw = 900, vh = 800;
+  const open = [];
+  for (let i = 0; i < Q.QUICK_MAX_PANELS; i++) open.push(Q.nextPanelRect(null, open, vw, vh, 48));
+  for (let i = 0; i < open.length; i++) {
+    assert.ok(open[i].y + open[i].h <= vh - 12 + 1 && open[i].h >= Q.QUICK_MIN_H && open[i].x >= 12, JSON.stringify(open[i]));
+    for (let j = i + 1; j < open.length; j++) assert.ok(Math.abs(open[i].x - open[j].x) >= 20 || Math.abs(open[i].y - open[j].y) >= 20, i + '、' + j + ' 疊在同一個位置');
+  }
+});
+
+test('手機：一律鋪滿', () => {
+  assert.equal(Q.nextPanelRect(null, [{ x: 0, y: 48, w: 390, h: 700, full: true }], 390, 748, 48).full, true);
+});
+
+test('點通知要放進哪個面板：本來就開著的 > 最前面沒動過的新對話 > 另開 > 開滿了換掉最前面的', () => {
+  const D = { id: 'd', draft: true, text: '' };
+  const T = { id: 't', draft: true, text: '打到一半' };
+  const K = { id: 'k', draft: false, text: '' };
+  assert.deepEqual(Q.panelForConversation([D, K, T], 'k'), { index: 1, same: true });
+  assert.deepEqual(Q.panelForConversation([D, K, T], 'x'), { index: 0, same: false });
+  assert.deepEqual(Q.panelForConversation([K, T], 'x'), { index: -1, same: false });
+  assert.deepEqual(Q.panelForConversation([K, T], 'x', 2), { index: 1, same: false });
+  assert.deepEqual(Q.panelForConversation([], 'x'), { index: -1, same: false });
+  assert.deepEqual(Q.panelForConversation(null, 'x'), { index: -1, same: false });
+});
+
+test('瀏覽器版移到獨立視窗帶過去的字：是那一則、一分鐘內才用', () => {
+  const v = JSON.stringify({ id: 'a', text: '打到一半', at: 1000 });
+  assert.equal(Q.handoffText(v, 'a', 2000), '打到一半');
+  assert.equal(Q.handoffText(v, 'b', 2000), '');
+  assert.equal(Q.handoffText(v, 'a', 1000 + Q.QUICK_HANDOFF_MS), '');
+  assert.equal(Q.handoffText(v, 'a', 500), '');
+  assert.equal(Q.handoffText('壞掉的', 'a', 2000), '');
+  assert.equal(Q.handoffText(null, 'a', 2000), '');
+});
+
 // ───── 歷史（2026-12-20：保留最近 10 則，開面板時可以回顧與接續） ─────
 
 test('歷史清單：新到舊、最多 keep 則、形狀不對與重複的丟掉', () => {

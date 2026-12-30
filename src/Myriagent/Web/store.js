@@ -47,6 +47,8 @@ const initialTheme = document.documentElement.dataset.theme === 'light' ? 'light
 export const state = {
   mode: params.get('mode') === 'popout' ? 'popout' : 'main',
   popoutId: params.get('conversation') || null,
+  /** 臨時對話的獨立視窗（quickchat.js 的 openQuickWindow）：彈出視窗的一種，整個視窗就是一個臨時對話 */
+  quickWindow: params.get('mode') === 'popout' && params.get('quick') === '1',
   /** 〔多視窗〕桌面的完整視窗是主視窗（'primary'）還是另外開的視窗（'extra'，搬走最後一個分頁時自己關掉）；init 的 windowRole，其他是 null */
   windowRole: null,
   ready: false,

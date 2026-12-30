@@ -473,6 +473,7 @@ void ms_window_border(int64_t id_, int32_t rgb) {
     w.border.layer.borderColor = [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1].CGColor;
   }
 }
+void ms_window_top(int64_t id_, int32_t on) { Win(id_).level = on ? NSFloatingWindowLevel : NSNormalWindowLevel; }
 void ms_window_set_frame(int64_t id_, double x, double y, double w, double h) { [Win(id_) setFrame:FlipToCocoa(x, y, w, h) display:YES]; }
 int32_t ms_window_get(int64_t id_, double *x, double *y, double *w, double *h) {
   MsWindow *win = Win(id_);
@@ -664,6 +665,9 @@ static BOOL SessionEnding(void) {
   NSMenuItem *item = [menu addItemWithTitle:@"開新視窗" action:@selector(menuPick:) keyEquivalent:@""];
   item.target = self;
   item.representedObject = @"newWindow";
+  item = [menu addItemWithTitle:@"新的臨時對話視窗" action:@selector(menuPick:) keyEquivalent:@""];
+  item.target = self;
+  item.representedObject = @"quickWindow";
   return menu;
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)c willPresentNotification:(UNNotification *)n withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
@@ -697,6 +701,7 @@ static void BuildMainMenu(void) {
 
   NSMenu *file = [[NSMenu alloc] initWithTitle:@"檔案"];
   Item(file, @"開新視窗", nil, @"N", @"newWindow");
+  Item(file, @"新的臨時對話視窗", nil, @"", @"quickWindow");
   Item(file, @"關閉視窗", @selector(performClose:), @"W", nil);
 
   NSMenu *edit = [[NSMenu alloc] initWithTitle:@"編輯"];

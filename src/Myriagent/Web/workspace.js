@@ -1120,6 +1120,11 @@ export function handleClosed(id, replacedBy) {
   // 〔遠端〕伺服器關掉這個對話：網頁記的附件晶片（含 sessionStorage）一起清掉（D32）
   const closing = convs.get(id);
   if (closing) closing.composer.uploadsClosed();
+  // 臨時對話的獨立視窗：對話嵌在面板裡，照面板的規則（草稿換成正式對話、不在了就開新的）
+  if (state.quickWindow) {
+    if (!swapDock(id, replacedBy) && !failDock(id)) closeTab(id, { notify: false });
+    return;
+  }
   if (state.mode === 'popout') {
     const cv = convs.get(id);
     if (cv) { cv.root.classList.add('closed'); cv.root.replaceChildren(h('div', { class: 'conv-closed' }, icon('info'), h('span', { text: '這個對話已經關閉或刪除。' }))); }

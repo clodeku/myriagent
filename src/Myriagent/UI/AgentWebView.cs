@@ -534,7 +534,6 @@ internal partial class AgentWebView : IAgentView
     }
 }
 
-/// <summary>彈出視窗的 WebView2（只顯示一個對話）</summary>
 /// <summary>完整視窗（主視窗或另外開的視窗，多視窗）的 WebView2：版面以 WindowKey 存，分頁可以在視窗之間拖曳搬移</summary>
 internal sealed class MainWebView : AgentWebView, IWindowView
 {
@@ -550,13 +549,22 @@ internal sealed class MainWebView : AgentWebView, IWindowView
     public bool IsPrimaryWindow { get; }
 }
 
+/// <summary>彈出視窗的 WebView2（只顯示一個對話；臨時對話的獨立視窗也是）</summary>
 internal sealed class PopoutWebView : AgentWebView, IPopoutView
 {
-    public PopoutWebView(Form owner, WebView2 webView, AgentHub hub, ThumbnailService thumbnails, string conversationId)
+    private readonly Form owner;
+
+    public PopoutWebView(Form owner, WebView2 webView, AgentHub hub, ThumbnailService thumbnails, string? conversationId, bool isQuick)
         : base(owner, webView, hub, thumbnails, isPopout: true)
     {
+        this.owner = owner;
         ConversationId = conversationId;
+        IsQuick = isQuick;
     }
 
-    public string ConversationId { get; }
+    public string? ConversationId { get; }
+
+    public bool IsQuick { get; }
+
+    public bool TopMost => owner.TopMost;
 }

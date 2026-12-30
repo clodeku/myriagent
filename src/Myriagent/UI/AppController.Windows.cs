@@ -114,6 +114,7 @@ internal sealed partial class AppController : ApplicationContext
             menu.Items.Clear();
             menu.Items.Add("開啟 Clode Myriagent", null, (_, _) => ShowMain());
             menu.Items.Add("開新視窗", null, (_, _) => OpenNewWindow());
+            menu.Items.Add("新的臨時對話視窗", null, (_, _) => OpenQuickWindow());
             menu.Items.Add("帳戶儀表板", null, (_, _) => ShowDashboard());
             menu.Items.Add(new ToolStripSeparator());
             foreach (var account in Accounts.Accounts)

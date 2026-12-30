@@ -9,12 +9,13 @@ export const TITLE_SEPARATOR = ' － ';
 
 /**
  * 視窗標題：儀表板是「Clode Myriagent － 儀表板」、排程頁是「Clode Myriagent － 排程」；對話是「Clode Myriagent － 對話標題」（草稿是「新對話」）；
- * 沒有開著的對話、或標題是空白時只有 app 名稱
+ * 臨時對話的獨立視窗（'quick'）是「Clode Myriagent － 臨時對話」，送出之後接那一則的標題；沒有開著的對話、或標題是空白時只有 app 名稱
  */
 export function pageTitle(view, header) {
   let detail = '';
   if (view === 'dashboard') detail = '儀表板';
   else if (view === 'schedules') detail = '排程';
+  else if (view === 'quick') detail = header && !header.isDraft ? String(header.title ?? '').trim() || '臨時對話' : '臨時對話';
   else if (header) detail = header.isDraft ? '新對話' : String(header.title ?? '').trim();
   return detail ? APP_TITLE + TITLE_SEPARATOR + detail : APP_TITLE;
 }

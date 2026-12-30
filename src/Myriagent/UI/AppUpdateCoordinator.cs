@@ -25,6 +25,9 @@ internal interface IAppUpdateShell
 
     void OpenPopouts(IReadOnlyList<ResumePopout> popouts);
 
+    /// <summary>開著的臨時對話獨立視窗（新版由中樞開回來：AgentHub.RestoreQuickWindows）</summary>
+    IReadOnlyList<ResumeQuickWindow> CaptureQuickWindows();
+
     void Notify(string title, string message);
 
     int? StartHelper(string executable, IReadOnlyList<string> arguments);
@@ -476,6 +479,7 @@ internal sealed class AppUpdateCoordinator : IAppUpdateCommands, IDisposable
             return;
         var resumeUi = hub.BuildResumeUi(drafts);
         resumeUi.Popouts.AddRange(shell.CapturePopouts());
+        resumeUi.QuickWindows.AddRange(shell.CaptureQuickWindows());
         // 藏在系統匣或最小化時新版照樣藏著：使用者不在，換版不能把視窗叫出來（交棒是使用者剛開了新版，一律顯示）
         resumeUi.MainHidden = handover == null && shell.MainWindowHidden;
         var file = hub.BuildAppResume(handoffToken, ResumeFrom()!, ResumeTo(staged));
@@ -674,6 +678,8 @@ internal sealed class AppUpdateCoordinator : IAppUpdateCommands, IDisposable
             LaunchGuard.MarkHealthy(layout, managedRelease, afterUpdateToken);
         if (startupResume is { } file && file.Ui.Popouts.Count > 0)
             shell.OpenPopouts(file.Ui.Popouts);
+        if (startupResume is { } quick && quick.Ui.QuickWindows.Count > 0)
+            hub.RestoreQuickWindows(quick.Ui.QuickWindows);
         manager.RefreshFromState();
         // init.appUpdate 在這之前送出，可能是舊的：送一次最新狀態（以 --after-update-failed 啟動時的冷卻已在 ScheduleStartupResume 依啟動當下的狀態決定，
         // 這裡不再依目前的 StagedRelease 判斷：它可能是第一次檢查重新備妥的，不是幫手沒消耗的那份）

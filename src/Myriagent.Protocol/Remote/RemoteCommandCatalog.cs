@@ -191,7 +191,7 @@ internal static class RemoteCommandCatalog
         // 前景的指令與子代理移到背景：以這台活著的 Claude 程序（標頭的 canBackground 只有這台的對話有）
         "backgroundTasks",
         // 臨時對話（2026-11-11）：桌面面板的放開、刪除與朗讀（瀏覽器版放開用 close、刪除用 delete、朗讀由瀏覽器自己念）
-        "quickChatEnd", "quickChatDelete", "speakItem", "speakStop",
+        "quickChatEnd", "quickChatWindow", "quickChatPin", "quickChatDelete", "speakItem", "speakStop",
         // 「最近的指令」的歷史指令：讀這台的對話紀錄（瀏覽器版從已載入的項目找）
         "promptHistory",
         // 取消插進這一輪的訊息：只有這台本機送出的那則可以（以這台活著的 Claude 程序取消）

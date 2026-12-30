@@ -229,9 +229,22 @@ internal sealed class MainWebView(Form owner, AgentHub hub, ThumbnailService thu
     public bool IsPrimaryWindow { get; } = isPrimaryWindow;
 }
 
-/// <summary>彈出視窗的網頁（只顯示一個對話）</summary>
-internal sealed class PopoutWebView(Form owner, AgentHub hub, ThumbnailService thumbnails, string conversationId)
-    : AgentWebView(owner, hub, thumbnails, isPopout: true), IPopoutView
+/// <summary>彈出視窗的網頁（只顯示一個對話；臨時對話的獨立視窗也是）</summary>
+internal sealed class PopoutWebView : AgentWebView, IPopoutView
 {
-    public string ConversationId { get; } = conversationId;
+    private readonly Form window;
+
+    public PopoutWebView(Form owner, AgentHub hub, ThumbnailService thumbnails, string? conversationId, bool isQuick)
+        : base(owner, hub, thumbnails, isPopout: true)
+    {
+        window = owner;
+        ConversationId = conversationId;
+        IsQuick = isQuick;
+    }
+
+    public string? ConversationId { get; }
+
+    public bool IsQuick { get; }
+
+    public bool TopMost => window.TopMost;
 }

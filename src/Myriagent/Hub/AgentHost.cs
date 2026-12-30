@@ -67,6 +67,16 @@ internal interface IWindowHost
     /// </summary>
     void UpdateWindowBorders(IReadOnlyDictionary<string, WindowBorder> borders);
 
+    /// <summary>
+    /// 開一個臨時對話的獨立視窗（AgentHub.QuickChat.cs；不屬於主視窗，主視窗縮小、藏到系統匣都不影響它），回新視窗的 view id——
+    /// 網頁還沒載入，中樞先把要接著用的對話記在它身上。<paramref name="placement"/> 是 null 時照上次的大小、排在開著的旁邊；
+    /// <paramref name="topMost"/> 是 null 時照上次選的；<paramref name="activate"/>＝帶到前面。開不了（正在結束）回 null
+    /// </summary>
+    string? OpenQuickWindow(string? sourceViewId, WindowPlacementInfo? placement, bool? topMost, bool activate);
+
+    /// <summary>臨時對話的獨立視窗釘在最上層或取消（記成下次開的預設）</summary>
+    void SetQuickWindowTopMost(string viewId, bool topMost);
+
     /// <summary>重新載入這個 view 的網頁（套用排版：網頁重新載入時照設定裡的新版面還原，AgentHub.LayoutSync.cs）</summary>
     void ReloadWindow(string viewId);
 
@@ -121,12 +131,13 @@ internal interface IAgentHost
 
     /// <summary>
     /// 語音通知：以 Windows 內建語音、照 <paramref name="tuning"/> 的語速與音調念出這句（依序念，佇列滿了或同一句剛念過就略過；設定由呼叫端檢查）。
-    /// <paramref name="started"/>＝聲音開始出來時在 UI 執行緒呼叫一次（中樞讓那個對話的標頭閃爍）；略過或念不出來就不呼叫
+    /// <paramref name="started"/>＝聲音開始出來時在 UI 執行緒呼叫一次（中樞讓那個對話的標頭閃爍）；略過或念不出來就不呼叫。
+    /// <paramref name="owner"/>＝誰的（朗讀臨時對話的回覆時是對話 id）：<see cref="StopSpeaking"/> 可以只停下它的
     /// </summary>
-    void Speak(string text, VoiceTuning tuning, Action? started);
+    void Speak(string text, VoiceTuning tuning, Action? started, string? owner = null);
 
-    /// <summary>停下正在念的語音通知、清掉還沒念的（關掉語音通知時）</summary>
-    void StopSpeaking();
+    /// <summary>停下正在念的語音、清掉還沒念的（關掉語音通知時）；給了 <paramref name="owner"/> 只停下它的，別的照念</summary>
+    void StopSpeaking(string? owner = null);
 
     /// <summary>主題改變（標題列顏色跟著換）</summary>
     void ApplyTheme(string theme);

@@ -274,14 +274,25 @@ internal sealed class FakeHost : IAgentHost
 
     public int SpeechStops => Volatile.Read(ref speechStops);
 
-    public void Speak(string text, VoiceTuning tuning, Action? started)
+    /// <summary>每一句是誰的（和 <see cref="Spoken"/> 同順序；朗讀臨時對話是對話 id，語音通知是 null）</summary>
+    public Recorder<string?> SpokenOwner { get; } = new();
+
+    /// <summary>每一次停止要停誰的（null＝全部）</summary>
+    public Recorder<string?> SpeechStopOwners { get; } = new();
+
+    public void Speak(string text, VoiceTuning tuning, Action? started, string? owner = null)
     {
         SpokenTuning.Add(tuning);
+        SpokenOwner.Add(owner);
         Spoken.Add(text);
         SpeechStarted.Add(started);
     }
 
-    public void StopSpeaking() => Interlocked.Increment(ref speechStops);
+    public void StopSpeaking(string? owner = null)
+    {
+        SpeechStopOwners.Add(owner);
+        Interlocked.Increment(ref speechStops);
+    }
 
     public void ApplyTheme(string theme) => Themes.Add(theme);
 
@@ -358,7 +369,21 @@ internal sealed class FakePopoutView : FakeView, IPopoutView
 {
     public FakePopoutView(string id, string conversationId) : base(id, isPopout: true) => ConversationId = conversationId;
 
-    public string ConversationId { get; }
+    public string? ConversationId { get; }
+
+    public bool IsQuick => false;
+
+    public bool TopMost => false;
+}
+
+/// <summary>假的臨時對話獨立視窗（視窗裡可以換成別的臨時對話）</summary>
+internal sealed class FakeQuickView(string id) : FakeView(id, isPopout: true), IPopoutView
+{
+    public string? ConversationId => null;
+
+    public bool IsQuick => true;
+
+    public bool TopMost { get; set; }
 }
 
 /// <summary>假的代理會話：記錄中樞呼叫了什麼，事件由測試手動觸發</summary>

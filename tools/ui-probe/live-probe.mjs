@@ -1053,6 +1053,108 @@ async function runComposerDraftSent() {
   await HP.closePage(app);
 }
 
+/**
+ * 〔瀏覽器版〕同時開好幾個臨時對話、移到獨立視窗（2026-12-30 使用者要求）：每個面板各要一份草稿；兩個都在自動朗讀時一個念完才念下一個；
+ * 「移到獨立視窗」由傳輸層以 window.open 開彈出視窗（不送伺服器），還沒送出的草稿留在伺服器上（不送 close）、打到一半的字經 localStorage 交過去。
+ * 彈出視窗（/app/?mode=popout&quick=1&conversation=…）：接著用同一則、字放回輸入框、重新連線重送 open、換成正式對話後網址跟著換；沒有「釘在最上層」
+ */
+async function runQuickWindows() {
+  const A = LF.convId(45), B = LF.convId(46);
+  const serve = { header: (id) => (id === A || id === B ? { ephemeral: true } : {}), draft: () => ({ header: { ephemeral: true, title: '臨時對話' } }) };
+  const app = await openWithLayout('quick-windows', layoutOf([[[LF.CONV.idle], LF.CONV.idle]]), { serve });
+  const { page, hub } = app;
+  await waitLoaded(app, [LF.CONV.idle]);
+  let nDraft = 50;
+  const quick = (h) => {
+    h.onCmd('quickChat', (cmd) => ({ push: [LF.draftMessage(NOW, LF.draftId(nDraft++), { paneId: cmd.paneId, header: { ephemeral: true, title: '臨時對話' } })] }));
+    h.onCmd('quickChatHistory', () => ({ push: [{ type: 'quickChatHistory', keep: 10, items: [] }] }));
+  };
+  quick(hub);
+  const ids = () => page.evaluate(() => [...document.querySelectorAll('.qc')].filter((q) => !q.hidden).map((q) => { const c = q.querySelector('.conv:not(.loading)'); return c ? c.dataset.conv : null; }));
+  const waitIds = (want) => until(async () => (JSON.stringify(await ids()) === JSON.stringify(want) ? true : null), 4000);
+  const D1 = LF.draftId(50), D2 = LF.draftId(51);
+  await page.click('#btnQuickChat');
+  await waitIds([D1]);
+  await page.click('.qc [data-field="quickAnother"]');
+  const two = await waitIds([D1, D2]);
+  hub.push({ type: 'conversationClosed', conversationId: D1, replacedBy: A });
+  hub.push({ type: 'conversationClosed', conversationId: D2, replacedBy: B });
+  const swapped = await waitIds([A, B]);
+  check('hubQuickMultiPanels', !!two && !!swapped && JSON.stringify(hub.cmds('quickChat').map((c) => c.cmd.paneId)) === JSON.stringify(['quick:dock', 'quick:dock:2']),
+    { ids: await ids(), quickChats: hub.cmds('quickChat').map((c) => c.cmd) });
+
+  // 兩個差不多同時答完：先念完一個才念下一個，不互相打斷
+  await page.evaluate(() => { window.__speech.durationMs = 700; });
+  await page.locator('.qc .cinput').first().click();
+  await sleep(150);
+  const reply = (id, text) => {
+    hub.push(LF.conversationMessage(NOW, id, '臨時對話', { paneId: id === A ? 'quick:dock' : 'quick:dock:2', header: { ephemeral: true, running: true },
+      items: [{ id: 'u' + id, kind: 'User', status: 'Done', time: NOW, seq: 1, html: '<p>問題</p>', attachments: [] }] }));
+    hub.push({ type: 'item', conversationId: id, item: { id: 'a' + id, kind: 'Assistant', status: 'Done', seq: 2, time: NOW, html: '<p>' + text + '</p>' } });
+  };
+  const done = (id) => hub.push({ type: 'header', conversationId: id, header: LF.conversationMessage(NOW, id, '臨時對話', { header: { ephemeral: true, running: false } }).header });
+  const n0 = (await HP.speech(app)).spoken.length;
+  reply(A, '第一個面板的回答。');
+  reply(B, '第二個面板的回答。');
+  await until(() => page.evaluate(() => (document.querySelectorAll('.qc .conv.running').length === 2 ? true : null)), 3000);
+  const c0 = (await HP.speech(app)).cancels;
+  done(A);
+  await until(async () => ((await HP.speech(app)).spoken.length > n0 ? true : null), 3000);
+  done(B);
+  await sleep(250);
+  const during = (await HP.speech(app)).spoken.slice(n0).map((x) => x.text);
+  const said = await until(async () => { const t = (await HP.speech(app)).spoken.slice(n0); return t.length >= 2 ? t : null; }, 4000) || [];
+  const cancels = (await HP.speech(app)).cancels - c0;
+  check('hubQuickMultiSpeakQueue', during.length === 1 && during[0].includes('第一個面板') && said.length === 2 && said[1].text.includes('第二個面板') && said[1].at - said[0].at >= 650,
+    { during, said: said.map((x) => x.text), gap: said.length > 1 ? said[1].at - said[0].at : null, cancels });
+
+  // 移到獨立視窗：開彈出視窗、草稿不收掉、字放進 localStorage；另一個面板照常開著
+  await page.locator('.qc [data-field="quickRestart"]').nth(1).click();
+  const D3 = LF.draftId(52);
+  await waitIds([A, D3]);
+  await page.locator('.qc .cinput').nth(1).fill('還沒送出的字');
+  const w0 = (await HP.opened(app)).length, closes0 = hub.cmds('close').length;
+  await page.locator('.qc [data-field="quickPopout"]').nth(1).click();
+  await sleep(300);
+  const win = (await HP.opened(app)).slice(w0);
+  const closes = hub.cmds('close').slice(closes0).map((c) => c.cmd.conversationId);
+  const handoff = await page.evaluate(() => localStorage.getItem('myriagent.quickChat.handoff.v1'));
+  const left = await ids();
+  check('hubQuickPopout', win.length === 1 && win[0][0] === '/app/?mode=popout&quick=1&conversation=' + D3 && win[0][2].includes('popup=yes') && win[0][2].includes('noopener')
+    && !closes.includes(D3) && hub.cmds('quickChatWindow').length === 0 && !!handoff && JSON.parse(handoff).text === '還沒送出的字' && JSON.stringify(left) === JSON.stringify([A]), { win, closes, handoff, left });
+  await HP.closePage(app);
+
+  // 彈出視窗那一頁
+  const pop = await H.openHub('quick-window', {
+    vp: { w: 460, h: 680 }, url: HP.ORIGIN + '/app/?mode=popout&quick=1&conversation=' + D3,
+    initScript: `try { if (window === top && !sessionStorage.getItem('seed')) { sessionStorage.setItem('seed', '1'); localStorage.setItem('myriagent.quickChat.handoff.v1', JSON.stringify({ id: ${JSON.stringify(D3)}, text: '還沒送出的字', at: Date.now() })); } } catch {}`,
+    init: (ready) => LF.liveBrowserInit(NOW, { mode: ready && ready.mode }),
+    hub: (h) => { serveOpen(h, serve); quick(h); },
+  });
+  await HP.waitLive(pop);
+  const look = () => pop.page.evaluate(() => {
+    const q = document.querySelector('.qc.win'), c = q && q.querySelector('.conv:not(.loading)');
+    if (!c) return null;
+    const r = q.getBoundingClientRect();
+    return { id: c.dataset.conv, text: c.querySelector('.cinput').value, w: Math.round(r.width), bottom: Math.round(r.bottom), vw: innerWidth, vh: innerHeight, pin: !!q.querySelector('[data-field="quickPin"]'), url: location.search,
+      topbar: document.querySelector('.topbar').getBoundingClientRect().height, title: document.title, stored: localStorage.getItem('myriagent.quickChat.handoff.v1') };
+  });
+  const first = await until(async () => { const s = await look(); return s && s.id === D3 && s.text ? s : null; }, 4000);
+  const opens0 = pop.hub.cmds('open').map((c) => c.cmd.conversationId);
+  check('hubQuickWindow', !!first && first.text === '還沒送出的字' && first.w === first.vw && first.bottom === first.vh && !first.pin && first.topbar === 0 && first.stored === null
+    && first.title === 'Clode Myriagent － 臨時對話' && JSON.stringify(opens0) === JSON.stringify([D3]) && pop.hub.cmds('quickChat').length === 0, { first: first || await look(), opens0, quickChats: pop.hub.cmds('quickChat').length });
+  await shot(pop, 'quick-window-hub');
+  // 第一則送出後換成正式對話：網址跟著換（重新載入接著用同一則）；重新連線重送 open
+  pop.hub.push({ type: 'conversationClosed', conversationId: D3, replacedBy: B });
+  const now = await until(async () => { const s = await look(); return s && s.id === B && s.url.includes(B) ? s : null; }, 4000);
+  const n1 = pop.hub.cmds('open').length;
+  pop.hub.push(LF.liveBrowserInit(NOW, { mode: 'popout' }));
+  await sleep(500);
+  const again = openIds(pop.hub, n1);
+  check('hubQuickWindowKeeps', !!now && JSON.stringify(again) === JSON.stringify([B]) && (await look()).id === B, { now: now || await look(), again });
+  await HP.closePage(pop);
+}
+
 // 臨時對話（瀏覽器版，quickchat.js）：對話鈕送 quickChat、伺服器回帶面板記號的臨時草稿；第一則送出後草稿換成正式對話（replacedBy），
 // 面板送 open 嵌回同一個；朗讀由瀏覽器自己念（不送 speakItem）。留最近 10 則（2026-12-20）：關掉面板送 close（不再 delete，那一則留在那台電腦）；
 // 歷史（quickChatHistory：伺服器回各台最近的）在新草稿的空白畫面與「歷史」鈕，點一則以一般的 open 開回面板（不開成分頁），離線的電腦標出來；
@@ -7455,6 +7557,7 @@ const SCENARIOS = [
   { checks: ['hubHeaderListsRecover'], run: runHeaderListsRecover },
   { checks: ['hubStaleViewRow', 'hubStaleViewReopen'], run: runStaleView },
   { checks: ['hubOpenVisibleOnly', 'hubReconnectVisibleOnly', 'hubCloseTabOpensNext', 'hubDeferredTabDeleted'], run: runVisibleOnly },
+  { checks: ['hubQuickMultiPanels', 'hubQuickMultiSpeakQueue', 'hubQuickPopout', 'hubQuickWindow', 'hubQuickWindowKeeps'], run: runQuickWindows },
   { checks: ['hubQuickChatReconnectAsksAgain', 'hubQuickChatDraftRecreated', 'hubQuickChatReopens'], run: runQuickChatReconnect },
   { checks: ['hubHeaderSlimBatchKeepsLists'], run: runHeaderSlimBatch },
   { checks: ['hubRestoreKeepsUnlistedConversation'], run: runRestoreUnlisted },

@@ -129,6 +129,9 @@ internal sealed partial class AppController : IDisposable
             case "newWindow":
                 OpenNewWindow();
                 break;
+            case "quickWindow":
+                OpenQuickWindow();
+                break;
             default:
                 if (menuActions.TryGetValue(id, out var action))
                     action();
@@ -151,6 +154,7 @@ internal sealed partial class AppController : IDisposable
 
         Add($"開啟 {ShellRules.AppTitle}", ShowMain);
         Add("開新視窗", OpenNewWindow);
+        Add("新的臨時對話視窗", OpenQuickWindow);
         Add("帳戶儀表板", ShowDashboard);
         Separator();
         foreach (var account in Accounts.Accounts)

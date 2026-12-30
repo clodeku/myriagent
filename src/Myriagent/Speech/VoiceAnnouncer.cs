@@ -19,14 +19,18 @@ internal interface ISpeechEngine : IDisposable
 /// 語音通知（設定 voiceNotifications）：一條背景工作執行緒依序念佇列裡的句子，一句念完才念下一句（佇列上限與重複的規則見
 /// <see cref="VoiceNotifyRules.ShouldQueue"/>）。聲音引擎在第一次要念時才建立；建立失敗（這台沒有 Windows 語音）記一次警告，之後都不念。
 /// 呼叫端可在任何執行緒呼叫；每句帶自己的語速與音調（設定改了之後排進來的句子才用新的），也可以帶一個「開始念了」的回呼（在工作執行緒上呼叫，呼叫端自己排回 UI 執行緒；略過的句子不呼叫）。
-/// Stop 清掉佇列並停下正在念的那句（關掉設定時）；Dispose 之後不再念
+/// Stop 清掉佇列並停下正在念的那句（關掉設定時）；每句可以帶 owner（臨時對話的 id），Stop(owner) 只停下那一個的，別的照念。Dispose 之後不再念
 /// </summary>
 internal sealed class VoiceAnnouncer : IDisposable
 {
     private readonly Func<ISpeechEngine> createEngine;
     private readonly object gate = new();
-    private readonly Queue<(string Text, VoiceTuning Tuning, Action? Started)> pending = new();
+    private readonly LinkedList<(string Text, VoiceTuning Tuning, Action? Started, string? Owner)> pending = new();
     private (string Text, DateTime At)? last;
+
+    /// <summary>最後排進去的、正在念的那句是誰的（null＝沒有指定）</summary>
+    private string? lastOwner;
+    private string? speakingOwner;
     private Thread? worker;
     private bool speaking;
 
@@ -40,8 +44,8 @@ internal sealed class VoiceAnnouncer : IDisposable
         this.createEngine = createEngine;
     }
 
-    /// <summary>排進佇列（佇列滿了、或同一句剛念過就略過）；<paramref name="started"/>＝聲音開始出來時呼叫一次，<paramref name="tuning"/>＝語速與音調（null＝預設）</summary>
-    public void Speak(string text, Action? started = null, VoiceTuning? tuning = null)
+    /// <summary>排進佇列（佇列滿了、或同一句剛念過就略過）；<paramref name="started"/>＝聲音開始出來時呼叫一次，<paramref name="tuning"/>＝語速與音調（null＝預設），<paramref name="owner"/>＝誰的（<see cref="Stop(string)"/>）</summary>
+    public void Speak(string text, Action? started = null, VoiceTuning? tuning = null, string? owner = null)
     {
         lock (gate)
         {
@@ -51,7 +55,8 @@ internal sealed class VoiceAnnouncer : IDisposable
             if (!VoiceNotifyRules.ShouldQueue(text, pending.Count, last, now))
                 return;
             last = (text, now);
-            pending.Enqueue((text, tuning ?? VoiceTuning.Default, started));
+            lastOwner = owner;
+            pending.AddLast((text, tuning ?? VoiceTuning.Default, started, owner));
             if (worker == null)
             {
                 // 工作執行緒到 Dispose（或引擎建不起來）才結束；SAPI 的 SpVoice 兩種 apartment 都能用，MTA 不需要訊息迴圈
@@ -75,6 +80,26 @@ internal sealed class VoiceAnnouncer : IDisposable
             pending.Clear();
             last = null;
             stopGeneration++;
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    /// <summary>只停下 <paramref name="owner"/> 的：正在念的是它的就停、還沒念的拿掉；別人的照念</summary>
+    public void Stop(string owner)
+    {
+        lock (gate)
+        {
+            for (var node = pending.First; node != null;)
+            {
+                var next = node.Next;
+                if (node.Value.Owner == owner)
+                    pending.Remove(node);
+                node = next;
+            }
+            if (lastOwner == owner)
+                last = null;
+            if (speaking && speakingOwner == owner)
+                stopGeneration++;
             Monitor.PulseAll(gate);
         }
     }
@@ -130,7 +155,8 @@ internal sealed class VoiceAnnouncer : IDisposable
                         Monitor.Wait(gate);
                     if (disposed)
                         return;
-                    (text, tuning, started) = pending.Dequeue();
+                    (text, tuning, started, speakingOwner) = pending.First!.Value;
+                    pending.RemoveFirst();
                     generation = stopGeneration;
                     speaking = true;
                 }

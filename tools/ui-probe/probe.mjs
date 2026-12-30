@@ -244,7 +244,8 @@ class FakeHost {
   sendConversation(id, paneId) {
     const c = this.conv(id);
     if (!c) return;
-    this.send({ type: 'conversation', conversationId: id, paneId: paneId || null, header: c.header, items: c.items, hasMore: c.hasMore, composer: c.composer });
+    this.send({ type: 'conversation', conversationId: id, paneId: paneId || null, header: c.header, items: c.items, hasMore: c.hasMore, composer: c.composer, ...(c.draft ? { draft: c.draft } : {}) });
+    delete c.draft; // 輸入框的字宿主只送一次（TakeComposerDraft）
   }
 
   /** 留著的臨時對話（送出過的），新到舊 */
@@ -299,6 +300,8 @@ class FakeHost {
             // 〔同步〕其他電腦的對話清單還沒載入（AgentHub.ReplicasPending）：opts.replicasPending 有給才帶
             ...(this.opts.replicasPending !== undefined ? { replicasPending: this.opts.replicasPending } : {}),
             ...(this.tokens ? { tokens: this.tokens } : {}),
+            // 臨時對話的獨立視窗（opts.quickWindow＝{ conversationId, topMost }）
+            ...(this.opts.quickWindow !== undefined ? { quickWindow: this.opts.quickWindow } : {}),
             ...(this.opts.remote !== undefined ? { remote: this.opts.remote, devicesCli: this.opts.devicesCli ?? null } : {}),
             // 單機版（init.edition）：opts.edition 有給才帶
             ...(this.opts.edition !== undefined ? { edition: this.opts.edition } : {}),
@@ -2515,6 +2518,186 @@ async function runQuickChat(vp) {
   check('quickChatDeleteAll', two.length === 2 && two[0] === '第二個留著的' && two[1] === '第一個留著的' && dlg.includes('2 則') && allDel.length === 1
     && !!k3 && k3 !== k1 && k3 !== k2 && !(await page.evaluate(() => !!document.querySelector('.qc [data-field="quickRecentRow"]'))), { two, dlg, allDel, k1, k2, k3 });
   await closeApp(app);
+}
+
+// 同時開好幾個臨時對話、移到獨立視窗（2026-12-30 使用者要求）：標題列的「再開一個」在旁邊多開一個（各問各的、不互相蓋住），
+// 歷史裡已經開著的那一則切到它的面板；「移到獨立視窗」送 quickChatWindow（帶還沒送出的字）再放開；對話鈕開著好幾個時給選單
+async function runQuickMulti(vp) {
+  const app = await openApp('quick-multi', { vp, layout: { panes: [{ id: 'p1', tabs: ['c2'], active: 'c2' }], focusedPane: 'p1', sidebarCollapsed: false, view: 'chat' } });
+  const { page, host } = app;
+  await waitConv(page, 'c2');
+  await settle(page, 300);
+  const sent = (cmd) => host.received.filter((m) => m.cmd === cmd);
+  // 開著的面板：依建立的順序（DOM 的順序）
+  const look = () => page.evaluate(() => [...document.querySelectorAll('.qc')].filter((q) => !q.hidden).map((q) => {
+    const r = q.getBoundingClientRect(), c = q.querySelector('.conv');
+    return { id: c ? c.dataset.conv : null, x: r.left, y: r.top, w: r.width, h: r.height, z: Number(q.style.zIndex) || 0, inView: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight + 1,
+      users: c ? c.querySelectorAll('.it-user').length : 0, focused: q.contains(document.activeElement), text: c ? c.querySelector('.cinput').value : null };
+  }));
+  const waitPanels = (n) => page.waitForFunction((k) => { const v = [...document.querySelectorAll('.qc')].filter((q) => !q.hidden); return v.length === k && v.every((q) => q.querySelector('.conv:not(.loading)')); }, n, { timeout: 4000 }).catch(() => {});
+  const nth = (i) => page.locator('.qc:not([hidden])').nth(i);
+  const askIn = async (i, text) => {
+    await nth(i).locator('.cinput').click();
+    await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((k) => { const q = [...document.querySelectorAll('.qc')].filter((x) => !x.hidden)[k]; const r = q && q.querySelectorAll('.it-assistant'); return !!r && r.length >= 1 && ![...r].some((n) => n.classList.contains('running')); }, i, { timeout: 4000 }).catch(() => {});
+    await settle(page, 400);
+  };
+  await page.click('#btnQuickChat');
+  await waitPanels(1);
+  await askIn(0, '第一個問題');
+  await nth(0).locator('[data-field="quickAnother"]').click();
+  await waitPanels(2);
+  await settle(page, 250);
+  const two = await look();
+  const over = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  await askIn(1, '第二個問題');
+  const both = await look();
+  const reqs = sent('quickChat').map((m) => m.paneId);
+  check('quickMultiTwoPanels', two.length === 2 && !!two[0].id && !!two[1].id && two[0].id !== two[1].id && !over(two[0], two[1]) && two.every((p) => p.inView) && two[1].focused
+    && JSON.stringify(reqs) === JSON.stringify(['quick:dock', 'quick:dock:2']) && both[0].users === 1 && both[1].users === 1 && !sent('quickChatEnd').length
+    && sent('send').filter((m) => m.conversationId === two[0].id).length === 1 && sent('send').filter((m) => m.conversationId === two[1].id).length === 1, { two, both, reqs });
+  await shot(page, 'quick-multi-' + vp.w);
+
+  // 點哪一個，哪一個就在最前面
+  await nth(0).locator('.qc-title').click();
+  const front = await look();
+  check('quickMultiRaise', front[0].z > front[1].z && both[1].z > both[0].z, { before: both.map((p) => p.z), after: front.map((p) => p.z) });
+
+  // 歷史裡的那一則已經開在另一個面板：標出來、點了切過去，不重開
+  const A = both[0].id, B = both[1].id;
+  await nth(1).locator('[data-field="quickHistory"]').click();
+  await page.waitForSelector('.menu.qc-hist', { timeout: 4000 }).catch(() => {});
+  const rows = await page.evaluate(() => [...document.querySelectorAll('.menu.qc-hist .qc-hist-item')].map((n) => ({ label: n.querySelector('.mi-label')?.textContent, desc: n.querySelector('.mi-desc')?.textContent || '' })));
+  await page.evaluate(() => { const b = [...document.querySelectorAll('.menu.qc-hist .qc-hist-item')].find((x) => x.textContent.includes('第一個問題')); if (b) b.click(); });
+  await settle(page, 300);
+  const sw = await look();
+  check('quickMultiHistoryOther', rows.length === 2 && rows.some((r) => r.label === '第一個問題' && r.desc.includes('另一個面板')) && sw.length === 2 && sw[0].id === A && sw[1].id === B && sw[0].focused
+    && !sent('quickChat').some((m) => m.conversationId), { rows, sw });
+
+  // 移到獨立視窗：先請宿主開視窗（帶還沒送出的字），再放開；另一個面板不受影響
+  await nth(1).locator('.cinput').click();
+  await page.keyboard.type('還沒送出的字');
+  host.received.length = 0;
+  await nth(1).locator('[data-field="quickPopout"]').click();
+  await settle(page, 300);
+  const order = host.received.filter((m) => m.cmd === 'quickChatWindow' || m.cmd === 'quickChatEnd');
+  const left = await look();
+  check('quickPopoutMoves', order.length === 2 && order[0].cmd === 'quickChatWindow' && order[0].conversationId === B && order[0].text === '還沒送出的字' && order[1].cmd === 'quickChatEnd' && order[1].conversationId === B
+    && left.length === 1 && left[0].id === A && left[0].users === 1, { order, left });
+
+  // 對話鈕：開著一個時照舊是關掉；開著好幾個時給選單，「全部關掉」。右鍵也是同一份選單，可以直接開獨立視窗、改成按了就開獨立視窗
+  await nth(0).locator('[data-field="quickAnother"]').click();
+  await waitPanels(2);
+  await page.click('#btnQuickChat');
+  await page.waitForSelector('.menu.qc-menu', { timeout: 3000 }).catch(() => {});
+  const menu = await page.evaluate(() => [...document.querySelectorAll('.menu.qc-menu .mi-label')].map((n) => n.textContent));
+  await shot(page, 'quick-menu-' + vp.w);
+  const pick = (t) => page.evaluate((x) => { const b = [...document.querySelectorAll('.menu.qc-menu .menu-item')].find((n) => n.textContent.includes(x)); if (b) b.click(); }, t);
+  await pick('全部關掉');
+  await settle(page, 200);
+  const closed = await look();
+  await page.click('#btnQuickChat', { button: 'right' });
+  await page.waitForSelector('.menu.qc-menu', { timeout: 3000 }).catch(() => {});
+  host.received.length = 0;
+  await pick('獨立視窗）');
+  await settle(page, 150);
+  const fresh = sent('quickChatWindow').slice();
+  await page.click('#btnQuickChat', { button: 'right' });
+  await page.waitForSelector('.menu.qc-menu', { timeout: 3000 }).catch(() => {});
+  await pick('按這顆鈕就開獨立視窗');
+  await settle(page, 150);
+  await page.click('#btnQuickChat');
+  await settle(page, 150);
+  const byButton = sent('quickChatWindow').length;
+  const none = await look();
+  await page.evaluate(() => localStorage.removeItem('myriagent.quickChat.button.v1'));
+  check('quickMultiButtonMenu', menu.some((t) => t.includes('再開一個')) && menu.some((t) => t.includes('全部關掉')) && menu.some((t) => t.includes('獨立視窗')) && closed.length === 0
+    && fresh.length === 1 && fresh[0].conversationId === null && byButton === 2 && none.length === 0, { menu, closed, fresh, byButton, none });
+
+  // 最多 6 個：第 7 個不開、說明；都留在畫面裡
+  await page.reload();
+  await page.waitForFunction(() => document.getElementById('app').classList.contains('ready'), null, { timeout: 10000 });
+  await waitConv(page, 'c2');
+  await page.click('#btnQuickChat');
+  await waitPanels(1);
+  for (let i = 1; i < 6; i++) {
+    await page.locator('.qc:not([hidden]) [data-field="quickAnother"]').nth(i - 1).evaluate((b) => b.click());
+    await waitPanels(i + 1);
+  }
+  const six = await look();
+  await page.locator('.qc:not([hidden]) [data-field="quickAnother"]').nth(5).evaluate((b) => b.click());
+  await settle(page, 200);
+  const still = await look();
+  const toastText = await page.evaluate(() => document.body.textContent.includes('最多同時開 6 個'));
+  check('quickMultiLimit', six.length === 6 && new Set(six.map((p) => p.id)).size === 6 && six.every((p) => p.inView) && still.length === 6 && toastText, { six, still: still.length, toastText });
+  await shot(page, 'quick-six-' + vp.w);
+  await closeApp(app);
+}
+
+// 臨時對話的獨立視窗（?mode=popout&quick=1）：整個視窗就是一個臨時對話——沒有頂端列、側欄、關閉鈕，多一個「釘在最上層」；
+// 還沒送出的字由宿主帶過來；標題跟著對話；最小的寬度標題列與輸入列都放得下
+async function runQuickWindow() {
+  const url = `${ORIGIN}/index.html?mode=popout&quick=1`;
+  const app = await openApp('quick-window', { vp: { w: 460, h: 680 }, mode: 'popout', url, quickWindow: { conversationId: null, topMost: true } });
+  const { page, host } = app;
+  const sent = (cmd) => host.received.filter((m) => m.cmd === cmd);
+  await page.waitForSelector('.qc.win .conv:not(.loading)', { timeout: 4000 }).catch(() => {});
+  await settle(page, 250);
+  const state = () => page.evaluate(() => {
+    const q = document.querySelector('.qc.win'), r = q.getBoundingClientRect(), c = q.querySelector('.conv');
+    const vis = (s) => { const e = document.querySelector(s); if (!e) return false; const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
+    const btns = [...q.querySelectorAll('.qc-head .ibtn')].map((b) => { const x = b.getBoundingClientRect(); return { f: b.dataset.field, left: x.left, right: x.right, w: x.width }; });
+    const send = c.querySelector('.cbox').getBoundingClientRect();
+    return { fills: r.left === 0 && Math.abs(r.width - innerWidth) < 1 && Math.abs(r.bottom - innerHeight) < 1 && r.top < 1, chrome: ['.topbar', '.sidebar', '.ws'].filter(vis),
+      btns, headFits: btns.every((b) => b.left >= 0 && b.right <= innerWidth && b.w >= 20) && btns.every((b, i) => !i || b.left >= btns[i - 1].right - 0.5), boxFits: send.left >= 0 && send.right <= innerWidth && send.bottom <= innerHeight,
+      titleW: q.querySelector('.qc-title').getBoundingClientRect().width, id: c.dataset.conv, focused: document.activeElement === c.querySelector('.cinput'), pin: q.querySelector('[data-field="quickPin"]')?.getAttribute('aria-pressed'), title: document.title,
+      overflow: document.documentElement.scrollWidth > innerWidth || document.documentElement.scrollHeight > innerHeight };
+  });
+  const s1 = await state();
+  const fields = s1.btns.map((b) => b.f);
+  check('quickWindowFills', s1.fills && !s1.chrome.length && s1.focused && !s1.overflow && s1.title === 'Clode Myriagent － 臨時對話' && fields.includes('quickPin') && fields.includes('quickAnother')
+    && !fields.includes('quickClose') && !fields.includes('quickPopout') && sent('quickChat').length === 1 && !sent('layout').length, { s1, quick: sent('quickChat') });
+  await page.click('[data-field="quickPin"]');
+  await settle(page, 80);
+  const off = await state();
+  check('quickWindowPin', s1.pin === 'true' && off.pin === 'false' && sent('quickChatPin').length === 1 && sent('quickChatPin')[0].on === false, { before: s1.pin, after: off.pin, pins: sent('quickChatPin') });
+  await page.click('.cinput');
+  await page.keyboard.type('明天要帶傘嗎');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.it-assistant:not(.running)', { timeout: 4000 }).catch(() => {});
+  await settle(page, 500);
+  const s2 = await state();
+  await page.click('[data-field="quickAnother"]');
+  await page.keyboard.press('Control+n');
+  await settle(page, 100);
+  check('quickWindowSibling', s2.title === 'Clode Myriagent － 明天要帶傘嗎' && sent('quickChatWindow').length === 2 && sent('quickChatWindow').every((m) => m.conversationId === null) && (await state()).id === s1.id,
+    { title: s2.title, windows: sent('quickChatWindow') });
+  await shot(page, 'quick-window-460');
+  // 系統允許的最小寬度（ShellRules.QuickWindowMinimum 340×400，扣掉外框）
+  await page.setViewportSize({ width: 324, height: 361 });
+  await settle(page, 200);
+  const small = await state();
+  check('quickWindowSmall', small.fills && small.headFits && small.boxFits && !small.overflow && small.titleW >= 24, { small });
+  await shot(page, 'quick-window-small');
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await settle(page, 200);
+  await shot(page, 'quick-window-wide');
+  await closeApp(app);
+
+  // 從面板移過來、或重新載入：接著用宿主說的那一則，字照帶
+  const moved = await openApp('quick-window-moved', { vp: { w: 460, h: 680 }, mode: 'popout', url, quickWindow: { conversationId: 'q-moved', topMost: false },
+    hostSetup: (h) => {
+      h.data['q-moved'] = { header: F.baseHeader('q-moved', h.accounts[0].id, '臨時對話', { isDraft: true, ephemeral: true, defaultEffort: 'medium', customFolder: false, workingDirectory: 'C:\\w' }), items: [], hasMore: false,
+        composer: { attachments: [], busy: false, busyText: null, queue: [] }, draft: '還沒送出的字' };
+      h.keptQuick = () => [{ id: 'q-moved', c: h.data['q-moved'] }];
+    } });
+  await moved.page.waitForSelector('.qc.win .conv:not(.loading)', { timeout: 4000 }).catch(() => {});
+  await settle(moved.page, 250);
+  const mv = await moved.page.evaluate(() => ({ id: document.querySelector('.qc.win .conv')?.dataset.conv, text: document.querySelector('.qc.win .cinput')?.value }));
+  const mq = moved.host.received.filter((m) => m.cmd === 'quickChat');
+  check('quickWindowMovedIn', mv.id === 'q-moved' && mv.text === '還沒送出的字' && mq.length === 1 && mq[0].conversationId === 'q-moved', { mv, mq });
+  await closeApp(moved);
 }
 
 async function runDraftSync(vp) {
@@ -7450,7 +7633,7 @@ try {
     if (SIDETABS_ONLY) { if (full) await runSideTabs(vp); continue; }
     if (PANEZOOM_ONLY) { if (full) await runPaneZoom(vp); continue; }
     if (DRAFTSYNC_ONLY) { if (full) await runDraftSync(vp); continue; }
-    if (QUICKCHAT_ONLY) { if (full) await runQuickChat(vp); continue; }
+    if (QUICKCHAT_ONLY) { if (full) { await runQuickChat(vp); await runQuickMulti(vp); await runQuickWindow(); } continue; }
     if (REPLICA_RESTORE_ONLY) { if (full) await runReplicaRestore(vp); continue; }
     if (FX_ONLY) { if (full) await runFx(searchCtx, vp); continue; }
     if (SETTINGS_ONLY) { if (full) await runSettings(searchCtx, vp); continue; }
@@ -7468,7 +7651,7 @@ try {
     if (!HOT_ONLY && !SYNC_ONLY) {
       await runMain(vp, full);
       await runPopout(vp, full);
-      if (full) { await runExtras(vp); await runSideTabs(vp); await runPaneZoom(vp); await runDraftSync(vp); await runQuickChat(vp); await runNoLayout(vp); await runDraftRestore(vp); await runReplicaRestore(vp); await runLight(vp); await runVisualChecks(); }
+      if (full) { await runExtras(vp); await runSideTabs(vp); await runPaneZoom(vp); await runDraftSync(vp); await runQuickChat(vp); await runQuickMulti(vp); await runQuickWindow(); await runNoLayout(vp); await runDraftRestore(vp); await runReplicaRestore(vp); await runLight(vp); await runVisualChecks(); }
       if (full) await runDashboard(vp);
       if (full) await runDashGrid();
       if (full) await runTokens(vp);

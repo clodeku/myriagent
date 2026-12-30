@@ -115,7 +115,7 @@ internal static class BrowserCommandRules
         // app 自我更新是這台電腦自己的（伺服器的 init 沒有 appUpdate，瀏覽器版不顯示橫幅與設定區塊）
         "draftSnapshot", "appUpdateCheck", "appUpdateRestartNow", "appUpdateForce", "appUpdateCancel", "appInstallHere",
         // 臨時對話（2026-11-11）：桌面面板的放開、刪除與朗讀（瀏覽器版放開用 close、刪除用 delete、朗讀由瀏覽器自己念）
-        "quickChatEnd", "quickChatDelete", "speakItem", "speakStop",
+        "quickChatEnd", "quickChatWindow", "quickChatPin", "quickChatDelete", "speakItem", "speakStop",
         // 桌面遠端操作的附件與檔案下載（sync-protocol 14.7）：桌面的宿主以裝置的存取權杖代傳，瀏覽器版走 E4 與 /f/
         "peerUpload", "peerUploadCancel", "peerFileSave", "draftSetDevice",
         // 電腦狀態面板的檔案傳輸（2026-11-09）：桌面的宿主把其他電腦的檔下載進這台的資料夾、挑這台的資料夾、暫停與接著下載；瀏覽器版交給瀏覽器下載

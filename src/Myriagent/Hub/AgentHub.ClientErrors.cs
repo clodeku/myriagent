@@ -23,5 +23,5 @@ internal sealed partial class AgentHub
         Log.Web($"網頁回報（{ViewLabel(view)}）{ClientErrorRules.Describe(report with { Detail = null })}{LogThrottle.SuppressedNote(suppressed)}", report.Detail);
     }
 
-    private static string ViewLabel(IAgentView view) => view.IsPopout ? "彈出視窗" : WindowRules.IsPrimary(view) ? "主視窗" : "其他視窗";
+    private static string ViewLabel(IAgentView view) => view is IPopoutView { IsQuick: true } ? "臨時對話視窗" : view.IsPopout ? "彈出視窗" : WindowRules.IsPrimary(view) ? "主視窗" : "其他視窗";
 }

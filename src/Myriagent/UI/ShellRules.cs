@@ -238,6 +238,66 @@ internal static class ShellRules
         return FitToScreens(rect, workingAreas) ?? rect;
     }
 
+    /// <summary>臨時對話獨立視窗的最小大小與預設大小（邏輯像素）</summary>
+    public static readonly Size QuickWindowMinimum = new(340, 400);
+
+    public static readonly Size QuickWindowDefault = new(460, 680);
+
+    /// <summary>臨時對話的獨立視窗之間、和螢幕邊緣留的空隙（邏輯像素）</summary>
+    public static readonly Size QuickWindowGap = new(12, 12);
+
+    /// <summary>
+    /// 新的臨時對話獨立視窗開在哪裡：
+    /// - 已經開著別的（<paramref name="open"/>，最近用的在最前面）：和它一樣大，排在旁邊不蓋住——先左邊、再右邊，都放不下就往左下錯開；
+    /// - 沒有開著的：照上次的位置與大小（<paramref name="saved"/>，螢幕拔掉了照 FitToScreens 移回來）；第一次開在來源視窗那個螢幕的右下角。
+    /// 大小不小於 <paramref name="minimum"/>、不超過那個螢幕的工作區
+    /// </summary>
+    public static Rectangle QuickWindowBounds(Rectangle? saved, IReadOnlyList<Rectangle> open, Rectangle source, Size defaultSize, Size minimum, Size gap, IReadOnlyList<Rectangle> workingAreas)
+    {
+        Rectangle AreaFor(Rectangle r) => workingAreas.Count == 0 ? r
+            : workingAreas.OrderByDescending(a => AreaOf(Rectangle.Intersect(a, r))).ThenBy(a => DistanceSquared(a, r)).First();
+        Size Fit(Size s, Rectangle area) => new(Math.Min(Math.Max(s.Width, minimum.Width), area.Width), Math.Min(Math.Max(s.Height, minimum.Height), area.Height));
+
+        if (open.Count == 0)
+        {
+            if (saved is { } last)
+            {
+                var kept = new Rectangle(last.Location, new Size(Math.Max(last.Width, minimum.Width), Math.Max(last.Height, minimum.Height)));
+                if (FitToScreens(kept, workingAreas) is { } rect)
+                    return rect;
+            }
+            var home = AreaFor(source);
+            var size = Fit(defaultSize, home);
+            return new Rectangle(Math.Max(home.Left, home.Right - size.Width - gap.Width), Math.Max(home.Top, home.Bottom - size.Height - gap.Height), size.Width, size.Height);
+        }
+
+        var beside = open[0];
+        var screen = AreaFor(beside);
+        var same = Fit(beside.Size, screen);
+        foreach (var o in open.Where(o => screen.IntersectsWith(o)))
+        {
+            foreach (var x in new[] { o.Left - gap.Width - same.Width, o.Right + gap.Width })
+            {
+                var candidate = new Rectangle(x, Math.Clamp(o.Top, screen.Top, screen.Bottom - same.Height), same.Width, same.Height);
+                if (screen.Contains(candidate) && !open.Any(candidate.IntersectsWith))
+                    return candidate;
+            }
+        }
+        // 旁邊都滿了：往左下錯開，找一個和開著的都不是同一個位置的；到了邊緣就留在邊緣
+        var step = new Size(gap.Width * 3, gap.Height * 3);
+        var cascade = new Rectangle(beside.Location, same);
+        for (var i = 0; i <= open.Count; i++)
+        {
+            cascade = new Rectangle(
+                Math.Clamp(cascade.X - step.Width, screen.Left, screen.Right - same.Width),
+                Math.Clamp(cascade.Y + step.Height, screen.Top, screen.Bottom - same.Height),
+                same.Width, same.Height);
+            if (open.All(o => o.Location != cascade.Location))
+                break;
+        }
+        return cascade;
+    }
+
     private static long AreaOf(Rectangle r) => r.IsEmpty ? 0 : (long)r.Width * r.Height;
 
     private static long DistanceSquared(Rectangle a, Rectangle b)

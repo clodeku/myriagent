@@ -232,6 +232,12 @@ internal sealed class ResumeConversation
 
 internal sealed record ResumePopout(string ConversationId, int[]? Bounds);
 
+/// <summary>
+/// 臨時對話的獨立視窗：開著哪一則（null＝空的新對話；還沒送出的草稿另外列在 NewConversations，新版認出它屬於這個視窗、不放進主視窗）、
+/// 位置大小、是不是釘在最上層
+/// </summary>
+internal sealed record ResumeQuickWindow(string? ConversationId, int[]? Bounds, bool TopMost);
+
 internal sealed record ResumeDraft(string ConversationId, string Text);
 
 /// <summary>還沒送出第一則的草稿對話：附件留在原本的對話資料夾（draftId），結束時與啟動清理都不刪</summary>
@@ -244,6 +250,9 @@ internal sealed class ResumeUi
     public List<ResumeDraft> Drafts { get; set; } = new();
 
     public List<ResumeNewConversation> NewConversations { get; set; } = new();
+
+    /// <summary>臨時對話的獨立視窗。舊版不認得這個欄位：回滾後視窗不開回來，它們的草稿照一般的放進主視窗，已送出的留在歷史裡</summary>
+    public List<ResumeQuickWindow> QuickWindows { get; set; } = new();
 
     /// <summary>
     /// 交棒時主視窗藏著（關到系統匣、還沒顯示過或最小化）：換版幫手啟動的新版（或退回的舊版）照樣不顯示主視窗，

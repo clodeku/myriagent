@@ -63,6 +63,22 @@ internal sealed class FakeWindowHost : IWindowHost
         return OpenResult;
     }
 
+    /// <summary>開過的臨時對話獨立視窗（依序）；view id 依序是 quick-1、quick-2…</summary>
+    public List<(string ViewId, string? Source, WindowPlacementInfo? Placement, bool? TopMost, bool Activate)> QuickOpened { get; } = new();
+
+    public string? OpenQuickWindow(string? sourceViewId, WindowPlacementInfo? placement, bool? topMost, bool activate)
+    {
+        if (!OpenResult)
+            return null;
+        var id = $"quick-{QuickOpened.Count + 1}";
+        QuickOpened.Add((id, sourceViewId, placement, topMost, activate));
+        return id;
+    }
+
+    public List<(string ViewId, bool TopMost)> Pinned { get; } = new();
+
+    public void SetQuickWindowTopMost(string viewId, bool topMost) => Pinned.Add((viewId, topMost));
+
     public int PlacementsRemembered { get; private set; }
 
     public void RememberWindowPlacements() => PlacementsRemembered++;

@@ -553,6 +553,13 @@ internal sealed partial class AgentHub
             state.PendingAttachments.AddRange(d.Attachments.Where(a => fileExists(a.StoredPath)));
             if (!string.IsNullOrWhiteSpace(d.Text))
                 composerDrafts[d.DraftId] = d.Text;
+            if (ui.QuickWindows.Any(w => w.ConversationId == d.DraftId))
+            {
+                // 臨時對話獨立視窗裡的草稿：不放進主視窗，之後開回來的視窗接著用（RestoreQuickWindows）
+                MarkQuickDraft(state);
+                restoredQuickDrafts[d.DraftId] = main.Id;
+                continue;
+            }
             restored.Add(state);
         }
     }

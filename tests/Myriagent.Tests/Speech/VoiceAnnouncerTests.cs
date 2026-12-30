@@ -166,6 +166,28 @@ public sealed class VoiceAnnouncerTests
     }
 
     [Fact]
+    public async Task Stop帶對話_只停下它的_別的照念()
+    {
+        var engine = new FakeEngine();
+        using var announcer = new VoiceAnnouncer(() => engine);
+        announcer.Speak("甲的回覆", owner: "a");
+        NextStarted(engine);
+        announcer.Speak("乙的回覆", owner: "b");
+        announcer.Speak("甲的第二句", owner: "a");
+        announcer.Speak("語音通知");
+
+        announcer.Stop("b");
+        announcer.Stop("沒有這個");
+        engine.Finished.Should().BeEmpty("正在念的是甲的，不停");
+        announcer.Stop("a");
+        NextStarted(engine).Should().Be("語音通知", "甲、乙還沒念的都拿掉了，別人的照念");
+        engine.Release.Release();
+        await WaitIdleAsync(announcer);
+
+        engine.Finished.Should().Equal(("甲的回覆", true), ("語音通知", false));
+    }
+
+    [Fact]
     public async Task Dispose_停下正在念的並釋放引擎_之後不再念()
     {
         var engine = new FakeEngine();

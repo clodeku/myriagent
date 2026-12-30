@@ -91,6 +91,9 @@ export const ICONS = {
   play: svg('<path d="M5 3.3v9.4a.6.6 0 0 0 .9.5l7.4-4.7a.6.6 0 0 0 0-1L5.9 2.8a.6.6 0 0 0-.9.5z" ' + FILL + '/>'),
   // 執行列：暫停（兩條實心直槓）與目標晶片的視窗程式（標題列＋三個視窗按鈕的點）
   pause: svg('<rect x="4" y="3.2" width="2.7" height="9.6" rx=".8" ' + FILL + '/><rect x="9.3" y="3.2" width="2.7" height="9.6" rx=".8" ' + FILL + '/>'),
+  /** 視窗加一個加號：再開一個臨時對話 */
+  windowPlus: svg('<path d="M13.6 7.4V4.2a1.4 1.4 0 0 0-1.4-1.4H3.4A1.4 1.4 0 0 0 2 4.2v7.4A1.4 1.4 0 0 0 3.4 13h4.2"/><path d="M2 5.8h11.6M12 9.6v4.6M9.7 11.9h4.6"/>'),
+  pin: svg('<path d="M5.6 2.2h4.8M6.4 2.2v4L4.2 8.8v1.2h7.6V8.8L9.6 6.2v-4M8 10v4"/>'),
   appWindow: svg('<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6"/><path d="M1.8 5.6h12.4"/><circle cx="4" cy="4.1" r=".55" ' + FILL + '/><circle cx="5.8" cy="4.1" r=".55" ' + FILL + '/>'),
   warning: svg('<path d="M7.1 2.7a1 1 0 0 1 1.8 0l5.4 9.6a1 1 0 0 1-.9 1.5H2.6a1 1 0 0 1-.9-1.5z"/><path d="M8 6.4v3M8 11.3v.1"/>'),
   info: svg('<circle cx="8" cy="8" r="6"/><path d="M8 7.3V11M8 5v.1"/>'),

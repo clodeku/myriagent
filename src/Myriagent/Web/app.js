@@ -79,7 +79,7 @@ import { initHoverFx } from './hoverfx.js';
 import { longPressAsContextMenu } from './longpress.js';
 import { isMediaTarget } from './mediamenu.js';
 import { onComposerDrafts } from './draftsync.js';
-import { quickChatButton, refreshQuickChat, onQuickChatHistory, focusQuickChat, quickChatReconnected } from './quickchat.js';
+import { quickChatButton, refreshQuickChat, onQuickChatHistory, focusQuickChat, quickChatReconnected, openQuickWindow, quickWindowConv, openQuickSibling } from './quickchat.js';
 import { keyLabel, accel } from './platform.js';
 
 // 錯誤回報最先裝上（之後的初始化出錯也收得到）
@@ -258,7 +258,15 @@ on(REMOTE_ACCOUNTS_CHANGED, () => { for (const cv of ws.allConvs()) cv.composer.
 on('active-changed', () => { markActive(); updateTitle(); });
 // 分享給協作人的標記（第十一批）：清單或分享變了，側欄列與分頁重畫
 on('collaborators-changed', () => { renderHistory(); ws.refreshTabs(); });
-on('conv-header', (id) => { ws.refreshTab(id); if (id === ws.activeConversationId()) updateTitle(); });
+on('conv-header', (id) => { ws.refreshTab(id); if (state.quickWindow || id === ws.activeConversationId()) updateTitle(); });
+// 臨時對話的獨立視窗換了對話：視窗標題跟著換；瀏覽器版的網址記著現在這一則，重新載入時接著用
+on('quick-changed', () => {
+  if (!state.quickWindow) return;
+  updateTitle();
+  if (!isHub) return;
+  const q = quickWindowConv();
+  if (q) window.history.replaceState(null, '', '?mode=popout&quick=1&conversation=' + encodeURIComponent(q.id));
+});
 
 /** 換頁的進場（區塊最多錯開 5 × 40ms，各 300ms） */
 const VIEW_FX_MS = 560;
@@ -352,6 +360,7 @@ function toggleMonitor(force) {
 function applyChrome() {
   const popout = state.mode === 'popout';
   document.body.classList.toggle('mode-popout', popout);
+  document.body.classList.toggle('mode-quick', state.quickWindow);
   // 排程頁和儀表板一樣是整頁（不顯示側欄、側欄鈕、電腦狀態的開關）
   appEl.classList.toggle('view-dashboard', state.view === 'dashboard' || state.view === 'schedules');
   appEl.classList.toggle('view-schedules', state.view === 'schedules');
@@ -414,6 +423,7 @@ function renderScheduleSwitch() {
 
 /** 視窗標題：app 名稱在前、目前對話的標題在後（titlerules.js；桌面的視窗標題跟著它） */
 function updateTitle() {
+  if (state.quickWindow) { const q = quickWindowConv(); document.title = pageTitle('quick', q && q.header); return; }
   const cv = state.view !== 'chat' ? null : ws.getConv(ws.activeConversationId());
   document.title = pageTitle(state.view, cv && cv.header);
 }
@@ -633,6 +643,8 @@ function handle(m) {
     case 'accounts':
       setAccounts(m.accounts);
       refreshQuickChat();
+      // 臨時對話的獨立視窗沒有側欄、分頁與儀表板：不替看不到的畫面重畫
+      if (state.quickWindow) { for (const cv of ws.allConvs()) cv.refreshAccount(); break; }
       renderAccounts();
       renderHistory();
       for (const cv of ws.allConvs()) cv.refreshAccount();
@@ -648,6 +660,7 @@ function handle(m) {
         const now = Date.now();
         for (const cv of ws.allConvs()) if (!ws.isDeferred(cv.id) && rowAdvanced(prevRows.get(cv.id), state.convMap.get(cv.id))) cv.expectHostMessage(now, 'row');
       }
+      if (state.quickWindow) break; // 臨時對話的獨立視窗沒有側欄與分頁
       // 瀏覽器版的分頁圖示：執行中綠點、等你回應琥珀色加數字（桌面 app 有工作列與視窗外框）
       if (isHub) updateTabBadge(state.conversations);
       renderHistory();
@@ -825,7 +838,7 @@ function onInit(m) {
   if (!booted) {
     booted = true;
     reportUnfinishedView(); // 上次頁面結束時圖片檢視器還開著（手機上被系統結束）：回報一筆（viewer.js）
-    replayClass(appEl, 'fx-boot', 1100);
+    if (!state.quickWindow) replayClass(appEl, 'fx-boot', 1100); // 臨時對話的獨立視窗要馬上能打字，不播
     initSpotlight();
     // 第十二批：點按準星、空白頁的全像視差與程式碼框的行準星（都只在互動的那一下）、離開夠久再回來的喚醒掃描（fx.css 的 .app.fx-wake）
     initClickFx();
@@ -874,9 +887,15 @@ function onInit(m) {
     state.view = 'chat';
     state.sidebarCollapsed = true;
     applyChrome();
-    renderAccounts();
-    renderHistory();
-    ws.restorePopout(state.popoutId);
+    if (state.quickWindow) {
+      // 臨時對話的獨立視窗：桌面由宿主說接著用哪一則（重新載入時也是），瀏覽器版看網址
+      const q = m.quickWindow && typeof m.quickWindow === 'object' ? m.quickWindow : null;
+      openQuickWindow(q || { conversationId: isHub ? state.popoutId : null });
+    } else {
+      renderAccounts();
+      renderHistory();
+      ws.restorePopout(state.popoutId);
+    }
   } else {
     // 瀏覽器版的第一則 init 也走這裡（版面是傳輸層從這個瀏覽器注入的）：沒有存下的版面時是儀表板（D10）、
     // 沒有分頁時不自動開草稿、沒有 app 更新還原的草稿
@@ -995,7 +1014,8 @@ document.addEventListener('keydown', (e) => {
     if (!isHub && !popout) post({ cmd: 'newWindow' });
   } else if (k === 'n' && !e.shiftKey) {
     e.preventDefault();
-    if (!popout && !(isHub && !state.ready)) { // 瀏覽器版：第一則 init 之前沒有帳戶與電腦可選
+    if (state.quickWindow) openQuickSibling(); // 臨時對話的獨立視窗：再開一個
+    else if (!popout && !(isHub && !state.ready)) { // 瀏覽器版：第一則 init 之前沒有帳戶與電腦可選
       const cv = ws.getConv(ws.activeConversationId());
       ws.newConversation(cv && cv.header ? cv.header.accountId : null);
     }

@@ -263,7 +263,8 @@
 
   /**
    * openLink：http／https 才開（同源 sameOrigin:true，其他協定一律 reject；〔遠端〕同源的 /m/、/t/、/f/ 另帶 newTab:true）；
-   * popout：彈出視窗的網址（對話 id 編碼）；copyText；layout。其他指令回 null（照常送伺服器）
+   * popout：彈出視窗的網址（對話 id 編碼）；quickChatWindow：臨時對話的獨立視窗（帶大小的彈出視窗；有對話就接著用那一則）；
+   * copyText；layout。其他指令回 null（照常送伺服器）
    */
   function localAction(msg, origin) {
     if (!isObj(msg) || !isStr(msg.cmd)) return null;
@@ -285,6 +286,11 @@
       case 'popout':
         if (!isStr(msg.conversationId) || !msg.conversationId) return { kind: 'reject' };
         return { kind: 'popout', url: '/app/?mode=popout&conversation=' + encodeURIComponent(msg.conversationId) };
+      case 'quickChatWindow':
+        return {
+          kind: 'popout', features: 'popup=yes,width=460,height=680,noopener',
+          url: '/app/?mode=popout&quick=1' + (isStr(msg.conversationId) && msg.conversationId ? '&conversation=' + encodeURIComponent(msg.conversationId) : ''),
+        };
       case 'copyText':
         return { kind: 'copyText' };
       case 'layout':
@@ -778,7 +784,7 @@
         else window.open(action.url, '_blank', 'noopener,noreferrer');
         return;
       case 'popout':
-        window.open(action.url, '_blank', 'noopener');
+        window.open(action.url, '_blank', action.features || 'noopener');
         return;
       case 'copyText':
         if (isStr(msg.text)) deliver({ type: 'copyFallback', text: msg.text });
