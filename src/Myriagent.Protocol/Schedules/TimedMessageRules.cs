@@ -303,9 +303,15 @@ internal static class TimedMessageRules
                 if (DateTime.TryParseExact(value, formats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var at))
                 {
                     // 沒寫年份（10/27 14:00）：今年的已經過了就是明年
-                    bool hasYear = value.Count(char.IsDigit) >= 8 || value.Split('-', '/', ' ')[0].Length == 4;
-                    if (!hasYear && at <= now)
-                        at = at.AddYears(1);
+                    // （有寫年份的格式都以四碼開頭；不能數數字——「10/27 14:00」也是八個）
+                    bool hasYear = value.Split('-', '/', ' ')[0].Length == 4;
+                    if (!hasYear)
+                    {
+                        // 沒寫年份時 TryParseExact 填的是系統時鐘的年份，一律改照 now 的
+                        at = at.AddYears(now.Year - at.Year);
+                        if (at <= now)
+                            at = at.AddYears(1);
+                    }
                     at = DateTime.SpecifyKind(at, DateTimeKind.Local);
                     return at <= now ? (null, null, "時間已經過了") : (null, at, null);
                 }

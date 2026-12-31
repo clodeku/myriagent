@@ -58,6 +58,9 @@ public sealed class TimedMessageRulesTests
     [InlineData("at", "2026-10-27 14:00", null, "2026-10-27 14:00", null)]
     [InlineData("at", "10/27 14:00", null, "2026-10-27 14:00", null)]
     [InlineData("at", "10/1 14:00", null, "2027-10-01 14:00", null)]
+    [InlineData("at", "10/25 14:00", null, "2027-10-25 14:00", null)] // 八個數字，但沒寫年份：已經過了就是明年
+    [InlineData("at", "10-25 14:00", null, "2027-10-25 14:00", null)]
+    [InlineData("at", "2026/10/27 14:00", null, "2026-10-27 14:00", null)]
     [InlineData("at", "2026-10-25 14:00", null, null, "時間已經過了")]
     [InlineData("every", "7m", null, null, "每幾分鐘要能整除 60，而且至少 5 分鐘（例如 5、10、15、30）")]
     [InlineData("every", "2m", null, null, "每幾分鐘要能整除 60，而且至少 5 分鐘（例如 5、10、15、30）")]
