@@ -1,4 +1,5 @@
 import { h } from './util.js';
+import { icon } from './icons.js';
 import { post, onHostMessage, isHub, accountOf } from './store.js';
 import { openDialog, spinner } from './ui.js';
 
@@ -14,7 +15,9 @@ onHostMessage(m => {
 });
 
 export function createDoctorStrip(card) {
-  const button = h('button', { type: 'button', class: 'acard-mcp codex-doctor', text: 'Codex 診斷', hidden: true });
+  // 和健康度、MCP 那兩列同一個樣子：圖示、名稱、說明、箭頭
+  const button = h('button', { type: 'button', class: 'acard-mcp codex-doctor', hidden: true }, icon('checklist', 'ah-ic'),
+    h('span', { class: 'ah-label', text: 'Codex 診斷' }), h('span', { class: 'ah-text', text: '檢查設定、登入與連線' }), icon('chevRight', 'ah-chev'));
   button.addEventListener('click', () => {
     const account = accountOf(card.dataset.key);
     if (account && account.provider === 'Codex' && !account.remoteOnly && !isHub) openDoctor(account);

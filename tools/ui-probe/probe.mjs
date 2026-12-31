@@ -17,7 +17,7 @@
 //   只跑輸入區上方的執行列（按鈕、快捷鍵、輸出面板、目標選單、窄窗格、淺色對比）的檢查：node probe.mjs --launch
 //   只跑送出中（宿主回傳使用者訊息之前先畫在對話欄、換掉、被拒絕、插入、排隊）的檢查（sending-probe.mjs）：node probe.mjs --sending
 //   不必下載瀏覽器（channel: 'chrome'）；PATH 上有 ffmpeg 時會產生 3 秒測試影片，否則略過影片檢查。
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1430,6 +1430,9 @@ async function runMain(vp, full) {
   // Antigravity 一台電腦只能有一個帳戶：已經有 a5，選項停用並說明
   const agyChoice = await page.evaluate(() => { const b = document.querySelector('.dlg-add .prov[data-p="Antigravity"]'); return b && { disabled: b.disabled, text: b.textContent }; });
   if (full) check('addAccountAntigravitySingle', !!agyChoice && agyChoice.disabled && agyChoice.text.includes('已加入'), agyChoice);
+  // 四種代理排成 2×2，不會多出單獨一個的一排
+  const provGrid = await page.evaluate(() => { const b = [...document.querySelectorAll('.dlg-add .prov')].map((x) => x.getBoundingClientRect()); return { n: b.length, rows: new Set(b.map((q) => Math.round(q.top))).size, cols: new Set(b.map((q) => Math.round(q.left))).size }; });
+  if (full) check('addAccountProvidersGrid', provGrid.n === 4 && provGrid.rows === 2 && provGrid.cols === 2, provGrid);
   await page.click('.dlg-add .prov[data-p="Codex"]');
   await page.fill('.dlg-add input.input', '測試 Codex');
   const swatchColor = await page.getAttribute('.dlg-add .swatch >> nth=6', 'data-c');
@@ -5649,6 +5652,26 @@ async function runShell(vp) {
   const afterDialog = await focusDesc(page);
   check('menuArrowUpAndFocusRestore', upItem === '刪除…' && afterEsc === 'app:更多' && afterDialog === 'app:更多', { upItem, afterEsc, afterDialog });
 
+  // 側欄對話列（2027-01-01）：「更多」平常不佔位置——沒有狀態圖示的列標題用到右緣的內距為止、有的話圖示靠右緣；滑過時「更多」排在標題後面，狀態圖示留在原地
+  const rowGeo = (withState) => page.evaluate((st) => {
+    const r = [...document.querySelectorAll('.sb-list .crow')].find((x) => (x.querySelector('.crow-state').childElementCount > 0) === st && !x.classList.contains('crow-far') && !x.querySelector('.crow-dev:not([hidden])'));
+    if (!r) return null;
+    const box = (s) => { const q = r.querySelector(s).getBoundingClientRect(); return { l: q.left, r: q.right, w: q.width }; };
+    const q = r.getBoundingClientRect();
+    return { key: r.dataset.key, right: q.right, title: box('.crow-title'), state: box('.crow-state'), more: box('.crow-more'), shown: getComputedStyle(r.querySelector('.crow-more')).opacity === '1' };
+  }, withState);
+  await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+  await page.mouse.move(vp.w - 4, vp.h - 4);
+  await sleep(150);
+  const plainRow = await rowGeo(false);
+  const stRow = await rowGeo(true);
+  let stHover = null;
+  if (stRow) { await page.hover(`.crow[data-key="${stRow.key}"] .crow-title`); await sleep(150); stHover = await rowGeo(true); await page.mouse.move(vp.w - 4, vp.h - 4); }
+  check('sidebarRowMoreNoSpace', !!plainRow && !!stRow && !!stHover && plainRow.more.w === 0 && Math.abs(plainRow.right - plainRow.title.r - 9) <= 1
+    && stRow.more.w === 0 && Math.abs(stRow.right - stRow.state.r - 9) <= 1
+    && stHover.key === stRow.key && stHover.shown && stHover.more.w === 22 && stHover.more.l >= stHover.title.r && stHover.more.r <= stHover.state.l + 4.5 && Math.abs(stHover.state.r - stRow.state.r) < 0.5,
+  { plainRow, stRow, stHover });
+
   // 側欄點一下就切過去、雙擊不改名（2026-10-26 使用者要求；改名用右鍵選單或 F2）：連點兩下只是開啟，沒有改名框、焦點在輸入框
   const sbRow = () => page.evaluate(() => ({
     active: (document.querySelector('.sb-list .crow.active') || { dataset: {} }).dataset.key || null,
@@ -7604,7 +7627,8 @@ async function runAgyAll8(vp) {
 const VIEWPORTS =[{ w: 1440, h: 900 }, { w: 1100, h: 700 }].filter((v) => !ONLY || String(v.w) === ONLY);
 let exitCode = 1;
 try {
-  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  // MYRIAGENT_PROBE_ENGINE=webkit：以 WebKit（Mac app 的引擎）跑；只給不用 CDP 的情境（--scenario gallery.mjs）
+  browser = await (process.env.MYRIAGENT_PROBE_ENGINE === 'webkit' ? webkit.launch({ headless: true }) : chromium.launch({ channel: 'chrome', headless: true }));
   report.chrome = browser.version();
   for (const vp of VIEWPORTS) {
     const full = vp.w === VIEWPORTS[0].w;

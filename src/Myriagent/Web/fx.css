@@ -1593,9 +1593,9 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 .sch-hours > i { position: absolute; bottom: 0; width: 1px; height: 4px; background: var(--hud-line); }
 .sch-hours > i.major { height: 8px; background: color-mix(in srgb, var(--text-3) 70%, transparent); }
 .sch-tl-body .now { box-shadow: 0 0 8px color-mix(in srgb, var(--acc) var(--fx-glow), transparent); }
-.sch-tl-now { font: 11px var(--mono); color: var(--acc); }
+.sch-tl-now { font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--acc), var(--acc-text-mix)); }
 .sch-track .dot.soon { box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 55%, transparent), 0 0 8px color-mix(in srgb, var(--amber) var(--fx-glow), transparent); }
-.sch-soon-tag { position: absolute; top: -2px; transform: translateX(8px); font: 10px var(--mono); color: var(--amber); white-space: nowrap; pointer-events: none; }
+.sch-soon-tag { position: absolute; top: -8px; transform: translateX(7px); font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; color: var(--amber); white-space: nowrap; pointer-events: none; }
 .sch-next.soon { color: var(--amber); font-weight: 600; }
 .sch-row { position: relative; }
 
@@ -1761,9 +1761,9 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
    標頭的來源晶片（conversation.js 的 renderOrigin）；每一輪分隔線的間隔（fxrules.turnRules 的 gap） */
 .crow.crow-child { padding-left: 25px; }
 .crow.crow-child, .crow.crow-child:hover, .crow.crow-child.active {
-  background-image: linear-gradient(var(--hud-line) 0 0), linear-gradient(var(--hud-line) 0 0), linear-gradient(var(--hud-line) 0 0);
-  background-position: 13px 0, 13px 50%, 13px 100%; background-size: 1px 50%, 8px 1px, 1px 50%; background-repeat: no-repeat; }
-.crow.crow-child.crow-last, .crow.crow-child.crow-last:hover, .crow.crow-child.crow-last.active { background-size: 1px 50%, 8px 1px, 0 0; }
+  background-image: linear-gradient(var(--hud-line) 0 0), linear-gradient(var(--hud-line) 0 0), linear-gradient(var(--hud-line) 0 0), var(--row-tint, none);
+  background-position: 13px 0, 13px 50%, 13px 100%, 0 0; background-size: 1px 50%, 8px 1px, 1px 50%, 100% 100%; background-repeat: no-repeat; }
+.crow.crow-child.crow-last, .crow.crow-child.crow-last:hover, .crow.crow-child.crow-last.active { background-size: 1px 50%, 8px 1px, 0 0, 100% 100%; }
 .ch-origin { color: var(--text-2); }
 .ch-origin .chip-ic { color: var(--focus); }
 .ch-origin[data-kind="delegated"] .chip-ic { color: var(--acc); }
@@ -1834,10 +1834,11 @@ textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
 /* 第十一批：Codex 的免費重置（dashboard.js 的 .credit-note；fxrules.creditPips、creditExpiryCells、creditUsed）——剩幾次是一排小方塊燈（最多 8 顆，再多寫 +N）、
    最早到期的那次一格一天（剩 1 天內琥珀色；靜態）；用掉一次時圓環上臨時插入的 .credit-sweep 掃一圈（一次性，只動 transform／opacity） */
 .credit-note { flex-wrap: wrap; row-gap: 3px; }
-.credit-pips { display: inline-flex; align-items: center; gap: 2px; margin: 0 4px; }
+.credit-pips { display: inline-flex; align-items: center; gap: 2px; }
+.credit-when { margin-left: 6px; }
 .credit-pips > i { width: 5px; height: 5px; border-radius: 1px; background: var(--tone-auto); box-shadow: 0 0 4px color-mix(in srgb, var(--tone-auto) 55%, transparent); }
 .credit-more { margin-left: 2px; font: 600 10.5px/1 var(--mono); color: var(--text-2); }
-.credit-exp { display: inline-flex; align-items: center; gap: 1px; margin-left: 6px; }
+.credit-exp { display: inline-flex; align-items: center; gap: 1px; }
 .credit-exp > i { width: 4px; height: 8px; border-radius: 1px; background: var(--hud-line); }
 .credit-exp > i.on { background: color-mix(in srgb, var(--tone-auto) 75%, transparent); }
 .credit-exp.soon > i.on { background: var(--amber); }

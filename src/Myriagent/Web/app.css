@@ -65,6 +65,8 @@
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, .3), 0 12px 32px rgba(0, 0, 0, .46), 0 0 0 1px rgba(255, 255, 255, .07), inset 0 1px 0 rgba(255, 255, 255, .05);
   --shadow-dlg: 0 4px 12px rgba(0, 0, 0, .32), 0 28px 72px rgba(0, 0, 0, .56), 0 0 0 1px rgba(255, 255, 255, .08), inset 0 1px 0 rgba(255, 255, 255, .06);
 
+  --sel-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%239d9d9d' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.2 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E"); /* 原生下拉選單的箭頭（.input 的 select；和選單鈕的 chevDown 同形，顏色＝--text-2） */
+
   --acc: #D97757;
   --acc-ink: #141414; /* 與 util.js inkOn(--acc) 相同：珊瑚色上深色字的對比較高 */
   /* 帳戶色直接當文字（疊在帳戶色淡底上）時混入的顏色：深色主題提亮、淺色主題加深，各帳戶色都至少 4.5:1 */
@@ -87,6 +89,7 @@
 }
 
 :root[data-theme="light"] {
+  --sel-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23696969' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.2 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
   --bg-app: #f7f7f7;
   --bg-pane: #ffffff;
   --bg-raised: #f9f9f9;
@@ -181,6 +184,9 @@ body {
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: inherit; }
 button:disabled { cursor: default; opacity: .45; }
 input, textarea, select { font: inherit; color: inherit; margin: 0; }
+/* 沒有自己顏色的核取方塊、滑桿與連結用 app 的顏色，不用瀏覽器預設的淡藍、淡紫（零特異度：有寫顏色的照舊） */
+:root { accent-color: var(--focus); }
+:where(a[href]) { color: var(--link); }
 h1, h2, h3, h4 { font-weight: 600; }
 :focus { outline: none; }
 :focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
@@ -257,6 +263,9 @@ kbd { font-family: var(--mono); }
   transition: border-color 100ms, box-shadow 100ms;
 }
 textarea.input { height: auto; padding: 8px 10px; line-height: 1.5; }
+/* 原生下拉選單：箭頭和 app 其他的下拉一樣（原生的箭頭貼著右緣，Windows 與 Mac 長得也不一樣）；展開的清單照舊是系統的 */
+select.input { -webkit-appearance: none; appearance: none; padding-right: 26px; background-image: var(--sel-arrow); background-position: right 7px center; background-size: 14px; background-repeat: no-repeat; text-overflow: ellipsis; }
+select.input:disabled { opacity: .55; }
 .input::placeholder { color: var(--text-3); }
 .input:focus { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
 input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); opacity: .6; cursor: pointer; }
@@ -593,7 +602,9 @@ input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); opaci
 .sb-pick-chev { width: 12px; height: 12px; flex: none; opacity: .65; }
 .sb-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 8px; }
 .sb-list { display: flex; flex-direction: column; gap: 1px; }
-.sb-group { font-size: 11px; font-weight: 600; color: var(--text-3); padding: 12px 8px 4px; }
+/* 日期分組：名稱後面一條往右淡掉的細線（同排程頁的群組標題） */
+.sb-group { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 600; color: var(--text-3); padding: 12px 8px 4px; }
+.sb-group::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--hud-line), transparent); }
 .sb-group:first-child { padding-top: 2px; }
 .crow {
   display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 3px 0 9px; border-radius: 6px;
@@ -610,7 +621,8 @@ input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); opaci
 :root[data-find="none"] .crow.crow-far:not(.has-snip):not(:focus-within) { content-visibility: hidden; }
 .crow:hover { background: var(--bg-hover); }
 .crow.open .crow-title { color: var(--text-hi); }
-.crow.active { background: var(--bg-active); color: var(--text-hi); }
+/* 目前的對話：底色上由左往右淡掉的帳戶色（--row-tint：子對話那一列的導線也畫在背景，fx.css 把它接在後面） */
+.crow.active { --row-tint: linear-gradient(90deg, color-mix(in srgb, var(--acc) 20%, transparent), transparent 68%); background: var(--row-tint), var(--bg-active); color: var(--text-hi); }
 .crow-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--acc); flex: none; }
 .crow-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crow-state { display: flex; align-items: center; gap: 4px; flex: none; }
@@ -620,6 +632,17 @@ input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); opaci
 .crow-titling { width: 13px; height: 13px; color: var(--text-2); animation: breathe 1.4s ease-in-out infinite; }
 .crow-more { opacity: 0; }
 .crow:hover .crow-more, .crow:focus-within .crow-more, .crow-more.is-open { opacity: 1; }
+/* 用滑鼠的裝置：「更多」平常不佔位置（以前每一列右邊都空著 24px，標題提早被截、狀態圖示也不在右緣），滑過、聚焦、選單開著時才排進來。
+   放在標題後面、其他東西的左邊：狀態圖示與電腦名稱留在原地不跳，只有標題縮短一點。
+   平常是寬度 0（左邊距抵掉列的間距），不用 display: none：選單、對話框關掉後焦點要放得回這顆按鈕（沒有版面的元素不能聚焦）。
+   觸控裝置沒有滑過，照舊 */
+@media (hover: hover) {
+  .crow { padding-right: 9px; }
+  .crow > :is(.crow-share, .crow-dev, .crow-state) { order: 1; }
+  .crow-state:empty { display: none; }
+  .crow > .crow-more { width: 0; margin-left: -8px; }
+  .crow:hover > .crow-more, .crow:focus-within > .crow-more, .crow > .crow-more.is-open { width: 22px; margin: 0 -4px 0 0; }
+}
 .crow-input { flex: 1; height: 22px; padding: 0 6px; font-size: 12.5px; }
 .sb-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px 10px; color: var(--text-2); font-size: 12.5px; }
 /* 側欄搜尋：內容符合處的片段換到標題下一行（與標題對齊）；內容的結果還沒來時清單下面的「搜尋內容中…」 */

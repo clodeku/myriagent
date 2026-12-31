@@ -53,7 +53,7 @@
 /* 接下來 24 小時 */
 .sch-tl { background: var(--bg-app); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px 8px; margin-bottom: 16px; }
 .sch-tl-cap { display: flex; justify-content: space-between; color: var(--text-3); font-size: 12px; }
-.sch-tl-body { position: relative; height: 26px; margin: 6px 0 2px; border-bottom: 1px dashed var(--border-2); }
+.sch-tl-body { position: relative; height: 26px; margin: 12px 0 2px; border-bottom: 1px dashed var(--border-2); }
 .sch-tl-body .now { position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--acc); border-radius: 1px; }
 .sch-track { position: absolute; inset: 0; }
 .sch-track .dot { position: absolute; top: 8px; width: 9px; height: 9px; margin-left: -4px; border-radius: 50%; cursor: pointer; }
@@ -66,11 +66,16 @@
 .sch-track .led-run { background: var(--tone-auto); }
 .sch-tl-axis { position: relative; height: 16px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .sch-tl-axis .tick { position: absolute; transform: translateX(-50%); }
+/* 靠近兩端的時刻不置中：字會壓到卡片的角框 */
+.sch-tl-axis .tick.at-start { transform: none; }
+.sch-tl-axis .tick.at-end { transform: translateX(-100%); }
 
 /* 清單。欄寬由整張表決定、每一列以 subgrid 沿用（2026-12-22）：以前每一列各自是一個 grid，最後一欄的按鈕有幾顆、「1fr」就各算各的，
    表頭（最後一欄是空的）因此和下面的欄位對不上。第一欄與最後一欄含列的左右內距（subgrid 的內距算在邊上的欄裡）；
    最後一欄至少留兩顆按鈕加「交給代理」的寬度，同一頁的幾張表（各電腦、定時訊息）也對得齊 */
-.sch-group { margin-bottom: 16px; }
+.sch-group { margin-bottom: 20px; }
+/* 其他電腦的定時訊息接在那台的排程下面 */
+.sch-group > .sch-group { margin: 14px 0 0; }
 .sch-gh { display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; color: var(--text-hi); }
 .sch-gh .gdot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
 .sch-table {
@@ -89,6 +94,7 @@
 .sch-th { cursor: default; color: var(--text-3); font-size: 11.5px; padding-top: 6px; padding-bottom: 6px; }
 .sch-name { display: flex; flex-direction: column; min-width: 0; }
 .sch-name b { color: var(--text-hi); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sch-at { font-variant-numeric: tabular-nums; }
 .sch-path, .sch-at { color: var(--text-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sch-when, .sch-next { color: var(--text); }
 .sch-last { display: flex; flex-direction: column; min-width: 0; }
@@ -113,8 +119,26 @@
   .sch-table { grid-template-columns: 34px minmax(140px, 1.4fr) minmax(100px, 1fr) minmax(100px, .9fr) 80px minmax(100px, 1fr) minmax(150px, auto); }
   .sch-row > :nth-child(5) { display: none; }
 }
+/* 更窄：「交給代理」只留圖示（按鈕有提示），再窄就不列誰建立的——以前最後一欄超出表格，按鈕被切掉一截 */
+@media (max-width: 1180px) {
+  .sch-table { grid-template-columns: 30px minmax(110px, 1.4fr) minmax(90px, 1fr) minmax(84px, .9fr) 64px minmax(84px, 1fr) minmax(88px, auto); column-gap: 8px; }
+  .sch-acts .sch-agent > span:not(.ic) { display: none; }
+}
+@media (max-width: 980px) {
+  .sch-table { grid-template-columns: 30px minmax(110px, 1.4fr) minmax(90px, 1fr) minmax(84px, .9fr) 64px minmax(88px, auto); }
+  .sch-row > :nth-child(7) { display: none; }
+}
+/* 手機：只列名稱、上次、下次；何時與操作點進去看明細 */
+@media (max-width: 560px) {
+  .sch-main { padding: 16px 14px 32px; }
+  .sch-head { flex-wrap: wrap; }
+  .sch-head h1 { white-space: nowrap; }
+  .sch-table { grid-template-columns: 20px minmax(0, 1.6fr) minmax(76px, 1fr) minmax(52px, auto); }
+  .sch-row > :is(:nth-child(3), :nth-child(8)) { display: none; }
+}
 
-/* 明細 */
+/* 明細：四角的角框畫在內容外面（右欄的內距裡），不壓到標題的燈與最後一行字 */
+.sch-detail { --fx-inset: -9px; }
 .sch-d-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sch-d-head h2 { margin: 0; font-size: 16px; color: var(--text-hi); overflow-wrap: anywhere; }
 .sch-d-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-3); font-size: 12px; margin: 4px 0 12px; }
@@ -156,6 +180,7 @@
 .sch-form { display: flex; flex-direction: column; gap: 12px; }
 .sch-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .sch-field > .k { color: var(--text-2); }
+.sch-field > div:not(.sch-when-row) > select { width: 100%; } /* 「對話」那一欄外面多包一層，沒寫寬度就照最長的標題、和上下欄對不齊 */
 .sch-when-row { display: flex; gap: 8px; }
 .sch-when-row select { flex: none; width: 200px; }
 .sch-when-row input { flex: 1; min-width: 0; }

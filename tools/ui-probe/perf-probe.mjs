@@ -363,7 +363,7 @@ const BG_HIDDEN = ['c2', 'c8', 'c9', 'c10', 'c11', 'c12', 'c14'];
  * 頁面內模擬宿主：看得見的 c1、c3 每 50 ms 一則串流中的回覆；背景分頁的 7 個對話照宿主的節流每 500 ms 一則，
  * 標頭每 headerMs 一次（狀態文字與上下文用量在變）；帳戶卡每 500 ms、token 每 200 ms（數字在長）。各對話錯開
  */
-async function startBgStream(page, host, headerMs, opts = {}) {
+export async function startBgStream(page, host, headerMs, opts = {}) {
   const shownIds = opts.shown || BG_SHOWN, hiddenIds = opts.hidden || BG_HIDDEN;
   const ids = [...shownIds, ...hiddenIds];
   const headers = Object.fromEntries(ids.map((id) => [id, host.conv(id).header]));
@@ -402,7 +402,7 @@ async function startBgStream(page, host, headerMs, opts = {}) {
 // ───── 窗格與分頁很多的版面（2026-11-08）：9 個窗格、分頁全部放左側、101 個分頁、7 個執行中（3 個看得見在串流、4 個在背景分頁），電腦狀態面板開著 ─────
 const MANY_COUNTS = [4, 34, 10, 7, 7, 13, 7, 9, 10];
 const MANY_IDS = Array.from({ length: MANY_COUNTS.reduce((a, b) => a + b, 0) }, (_, i) => 'c' + (i + 1));
-const MANY_PANES = (() => {
+export const MANY_PANES = (() => {
   const panes = [];
   let at = 0;
   MANY_COUNTS.forEach((n, k) => {
@@ -413,12 +413,12 @@ const MANY_PANES = (() => {
   });
   return { panes, focusedPane: 'p1', sidebarCollapsed: false, view: 'chat', monitor: 'open' };
 })();
-const MANY_SHOWN = MANY_PANES.panes.slice(0, 3).map((p) => p.active);
-const MANY_HIDDEN = MANY_PANES.panes.slice(3, 7).map((p) => p.tabs.find((t) => t !== p.active));
+export const MANY_SHOWN = MANY_PANES.panes.slice(0, 3).map((p) => p.active);
+export const MANY_HIDDEN = MANY_PANES.panes.slice(3, 7).map((p) => p.tabs.find((t) => t !== p.active));
 if (MANY_SHOWN[0] !== 'c1') throw new Error('MANY_PANES：第一格的作用中分頁要是 c1');
 
 /** 補齊 101 個對話的摘要（c15 起；帳戶輪流用 a1～a3），再照 multiStreamSetup 把執行中的標好 */
-function manySetup(ids) {
+export function manySetup(ids) {
   const base = multiStreamSetup(ids);
   return (host) => {
     const proto = Object.fromEntries(host.conversations.map((s) => [s.accountId, s]));

@@ -476,7 +476,7 @@ function updateCard(card, a, first) {
   // 從沒取得過用量（fetchedAt 為 null）就沒有過時的資料可標示：失敗原因由下面的錯誤說明
   if (u && u.stale && u.fetchedAt) {
     e.notes.append(h('div', { class: 'note warn' }, icon('clock'),
-      h('span', { text: '資料可能過時，' }), h('span', { dataset: { relAt: String(u.fetchedAt), relPrefix: '取得於 ' }, text: '取得於 ' + fmtRelative(u.fetchedAt) })));
+      h('span', null, '資料可能過時，', h('span', { dataset: { relAt: String(u.fetchedAt), relPrefix: '取得於 ' }, text: '取得於 ' + fmtRelative(u.fetchedAt) }))));
   } else if (u && u.fetchedAt) {
     e.notes.append(h('div', { class: 'note dim' }, h('span', { dataset: { relAt: String(u.fetchedAt), relPrefix: '更新於 ' }, text: '更新於 ' + fmtRelative(u.fetchedAt) }),
       u.source ? h('span', { class: 'note-src', text: { api: '官方用量端點', session: '對話回報', cache: '快取', shared: '其他電腦回報' }[u.source] || u.source }) : null));
@@ -493,7 +493,7 @@ function updateCard(card, a, first) {
       h('span', { text: '免費重置 ' }), h('b', { text: rc.count + ' 次' }),
       pips.shown ? h('span', { class: 'credit-pips', 'aria-hidden': 'true' }, ...Array.from({ length: pips.shown }, () => h('i')),
         pips.more ? h('span', { class: 'credit-more', text: '+' + pips.more }) : null) : null,
-      rc.expiresAt ? h('span', { text: '・最早 ' + fmtDateTime(rc.expiresAt) + ' 到期' }) : null,
+      rc.expiresAt ? h('span', { class: 'credit-when', text: '最早 ' + fmtDateTime(rc.expiresAt) + ' 到期' }) : null,
       exp ? h('span', { class: 'credit-exp' + (exp.soon ? ' soon' : ''), title: '最早到期的那次還剩 ' + exp.days + ' 天', 'aria-hidden': 'true' },
         ...Array.from({ length: CREDIT_EXPIRY_CELLS }, (_, i) => h('i', { class: i < exp.lit ? 'on' : null }))) : null);
     // 用掉了一次（次數變少）：這張卡的圓環外面一道光掃一圈（fx.css 的 .credit-sweep，一次性；圓環自己的偽元素是執行中的動畫在用）

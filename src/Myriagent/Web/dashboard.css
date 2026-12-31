@@ -67,7 +67,7 @@
 .pill-spin { width: 10px; height: 10px; border-width: 1.4px; }
 
 /* 最小欄寬 124px：卡片內寬約 396px 時三個時間窗仍排在同一列（470px 以下的窄卡片改用下方 @container 的 110px） */
-.rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 14px 8px; padding: 2px 0; }
+.rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 14px 8px; padding: 6px 0 2px; }
 .ring-col { display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
 .ring-col[data-sev="warn"] { --sev-color: var(--sev-warn); }
 .ring-col[data-sev="high"] { --sev-color: var(--sev-high); }
@@ -84,7 +84,8 @@
 .ring-num { font-family: var(--font-display); font-size: 30px; font-weight: 600; line-height: 1; letter-spacing: -.01em; color: var(--text-hi); font-variant-numeric: tabular-nums; }
 .ring-pct { margin-left: 1px; font-size: 13px; color: var(--text-2); }
 .ring-col[data-sev="high"] .ring-num, .ring-col[data-sev="max"] .ring-num { color: var(--sev-color); }
-.ring-label { margin-top: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-hi); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 上面留 14px：圓環最外面的光束與刻度畫到框外約 9px，8px 時貼著字 */
+.ring-label { margin-top: 14px; font-size: 12.5px; font-weight: 600; color: var(--text-hi); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ring-reset { margin-top: 1px; font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ring-meta { display: flex; flex-direction: column; align-items: center; width: 100%; min-width: 0; }
 /* 並排的時間窗：走勢線對齊同一條底線（2026-12-22）。有的時間窗多一行「約幾小時後用完」或倒數條，以前走勢線跟著往下掉、一排高低不齊；
@@ -93,8 +94,8 @@
 .rings:not([data-count="1"]) .ring-meta::after { content: ""; order: 1; flex: 1 0 10px; }
 .rings:not([data-count="1"]) .spark { order: 2; flex: none; margin-top: 0; }
 /* 只有一個時間窗（例如 Codex 每週）：圓環在左、說明與較寬的走勢線在右 */
-.rings[data-count="1"] .ring-col { flex-direction: row; justify-content: flex-start; gap: 26px; padding: 2px 0 0 6px; text-align: left; }
-.rings[data-count="1"] .ring-meta { align-items: flex-start; flex: 1; max-width: 320px; }
+.rings[data-count="1"] .ring-col { flex-direction: row; justify-content: flex-start; gap: 28px; padding: 4px 4px 8px 10px; text-align: left; }
+.rings[data-count="1"] .ring-meta { align-items: flex-start; flex: 1; }
 .rings[data-count="1"] .ring-label { margin-top: 0; font-size: 13.5px; }
 .rings[data-count="1"] .spark { max-width: 100%; height: 42px; margin-top: 14px; }
 /* 四個時間窗（例如 Antigravity 的兩個模型群組）：四欄並排在同一列 */
@@ -102,6 +103,7 @@
 .rings[data-count="4"] .ring-wrap { width: 98px; height: 98px; }
 .rings[data-count="4"] .ring-num { font-size: 25px; }
 .rings[data-count="4"] .ring-label { font-size: 11.5px; }
+.rings[data-count="4"] .spark { max-width: calc(100% - 12px); } /* 四條走勢線之間留空，不連成一條 */
 .rings[data-count="4"] .ring-reset { font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .spark { position: relative; width: 100%; max-width: 150px; height: 34px; margin-top: 10px; cursor: crosshair; }
 .spark-svg { display: block; width: 100%; height: 100%; overflow: visible; }
@@ -162,7 +164,7 @@
 }
 
 .acard-add {
-  min-height: 232px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px;
+  min-height: 148px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px;
   border-radius: 10px; border: 1px dashed var(--border-2); color: var(--text-2); text-align: center;
   transition: background-color 100ms, border-color 100ms;
 }
@@ -260,16 +262,16 @@ button.cc-conv:hover { background: color-mix(in srgb, var(--tone-auto) 12%, tran
 .add-preview { display: inline-flex; align-items: center; gap: 6px; color: var(--text-hi); }
 .add-preview::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--acc); }
 .form-note { margin: 0; font-size: 12px; line-height: 1.65; color: var(--text-2); }
-.provs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
-/* 三種 CLI 並排：標誌在上、文字在下，窄欄也不會擠成好幾行 */
+/* 四種代理排成 2×2（以前是三個一排、第四個自己一排）：標誌在左、文字在右 */
+.provs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .prov {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border-2); background: var(--bg-pane); text-align: left;
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border-2); background: var(--bg-pane); text-align: left;
   transition: border-color 100ms, background-color 100ms, box-shadow 100ms;
 }
 .prov:hover:not(:disabled) { border-color: var(--border-3); }
 .prov:disabled { opacity: .55; cursor: not-allowed; }
 .prov.on { border-color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc); background: color-mix(in srgb, var(--acc) 8%, var(--bg-pane)); }
-.prov .pmark { width: 34px; height: 34px; }
+.prov .pmark { width: 32px; height: 32px; }
 .prov-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .prov-text b { font-size: 14px; color: var(--text-hi); }
 .prov-text span { font-size: 11.5px; color: var(--text-2); }

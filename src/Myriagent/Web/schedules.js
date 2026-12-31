@@ -246,7 +246,7 @@ function timelineOf2(visible, now) {
     hourTicks(now, DAY).map((t) => h('i', { class: t.major ? 'major' : '', style: { left: (t.x * 100).toFixed(2) + '%' } })));
   const d = new Date(now);
   const nowText = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-  const ticks = timelineTicks(now, DAY).map((t) => h('span', { class: 'tick', text: t.label, style: { left: (t.x * 100).toFixed(2) + '%' } }));
+  const ticks = timelineTicks(now, DAY).map((t) => h('span', { class: 'tick' + (t.x < .02 ? ' at-start' : t.x > .98 ? ' at-end' : ''), text: t.label, style: { left: (t.x * 100).toFixed(2) + '%' } }));
   return h('section', { class: 'sch-tl', 'aria-label': '接下來 24 小時' },
     h('div', { class: 'sch-tl-cap' }, h('span', null, h('span', { text: '接下來 24 小時' }), h('span', { class: 'sch-tl-now', text: '・現在 ' + nowText })),
       h('span', { class: 'sch-tl-legend', text: points.length ? '點一下看那個排程' : '列出的排程接下來 24 小時沒有預定的執行' })),
@@ -329,7 +329,7 @@ function rowOf(e, now, dev) {
     h('span', { class: 'led led-' + led, title: ledTitle(led) }),
     h('span', { class: 'sch-name' }, h('b', { text: e.name, title: e.path }), e.workFolder ? h('span', { class: 'mono sch-path', text: e.workFolder }) : null),
     h('span', { class: 'sch-when', text: (e.trigger || '') + (e.enabled === false ? '・已停用' : '') }),
-    h('span', { class: 'sch-last' }, h('span', { class: 'res lvl-' + (e.last ? e.last.level : 'info'), text: lastText(e) }), e.lastRun ? h('span', { class: 'mono sch-at', text: fmtRelative(e.lastRun, now) }) : null),
+    h('span', { class: 'sch-last' }, h('span', { class: 'res lvl-' + (e.last ? e.last.level : 'info'), text: lastText(e) }), e.lastRun ? h('span', { class: 'sch-at', text: fmtRelative(e.lastRun, now) }) : null),
     h('span', { class: 'sch-hist', title: bars.length ? '' : '還沒有觀察到的執行' }, bars.map((b) => h('i', { class: 'lvl-' + b.level + (b.gap ? ' gap' : ''), title: fmtDateTime(b.at) + '　' + b.text + (b.gap ? '（之前有沒觀察到的執行）' : '') }))),
     h('span', { class: 'sch-next', text: e.nextRun ? fmtWhen(e.nextRun, now) : '—' }),
     h('span', { class: 'sch-prov' + (prov ? '' : ' guess') }, pk ? providerMark(pk, 'sch-pm') : h('i', { class: 'sch-pm none' }), h('span', { text: provenanceText(e) })),
@@ -499,7 +499,7 @@ function timedGroupOf(timed, now, dev) {
     const e = timedAsEntry(t);
     const led = ledOf(e);
     const bars = historyBars(e);
-    const run = iconButton('play', '立即送一次', (ev) => { ev.stopPropagation(); timedAct(t, dev, 'run'); }, 'sch-q');
+    const run = iconButton('send', '立即送一次', (ev) => { ev.stopPropagation(); timedAct(t, dev, 'run'); }, 'sch-q');
     const pause = iconButton(e.enabled ? 'pause' : 'play', e.enabled ? '暫停' : '繼續', (ev) => { ev.stopPropagation(); timedAct(t, dev, e.enabled ? 'pause' : 'resume'); }, 'sch-q');
     const pk = providerKeyOf(t.provider);
     const target = t.newConversation ? '每次開新對話' : (t.conversationTitle || '對話已刪除');
@@ -509,7 +509,7 @@ function timedGroupOf(timed, now, dev) {
       h('span', { class: 'led led-' + led }),
       h('span', { class: 'sch-name' }, h('b', { text: t.label, title: t.text }), h('span', { class: 'sch-path', text: '→ ' + target })),
       h('span', { class: 'sch-when', text: t.when + (timedStateText(t) ? '・' + timedStateText(t) : '') }),
-      h('span', { class: 'sch-last' }, h('span', { class: 'res lvl-' + (t.last ? t.last.level : 'info'), text: t.last ? t.last.text : '還沒送過' }), t.last ? h('span', { class: 'mono sch-at', text: fmtRelative(t.last.at, now) }) : null),
+      h('span', { class: 'sch-last' }, h('span', { class: 'res lvl-' + (t.last ? t.last.level : 'info'), text: t.last ? t.last.text : '還沒送過' }), t.last ? h('span', { class: 'sch-at', text: fmtRelative(t.last.at, now) }) : null),
       h('span', { class: 'sch-hist' }, bars.map((b) => h('i', { class: 'lvl-' + b.level, title: fmtDateTime(b.at) + '　' + b.text }))),
       h('span', { class: 'sch-next', text: t.nextAt ? fmtWhen(t.nextAt, now) : '—' }),
       h('span', { class: 'sch-prov' + (t.createdBy ? '' : ' guess') }, pk ? providerMark(pk, 'sch-pm') : h('i', { class: 'sch-pm none' }), h('span', { text: by })),
@@ -533,7 +533,7 @@ function timedDetailOf(t, now, dev) {
   const meta = h('div', { class: 'sch-d-meta' }, h('span', { text: t.when }), t.nextAt ? h('span', { text: '下一次 ' + fmtWhen(t.nextAt, now) }) : null);
   const btn = (ic, label, fn, cls) => { const b = h('button', { type: 'button', class: 'btn sm' + (cls ? ' ' + cls : '') }, icon(ic), h('span', { text: label })); b.addEventListener('click', fn); return b; };
   const quick = h('div', { class: 'sch-quick' },
-    btn('play', '立即送一次', () => timedAct(t, dev, 'run'), 'acc'),
+    btn('send', '立即送一次', () => timedAct(t, dev, 'run'), 'acc'),
     e.enabled ? btn('pause', '暫停', () => timedAct(t, dev, 'pause')) : btn('play', '繼續', () => timedAct(t, dev, 'resume')),
     btn('edit', '編輯', () => openTimedDialog(t, dev, null)),
     btn('trash', '刪除', () => { if (window.confirm(`刪除定時訊息「${t.label}」？`)) timedAct(t, dev, 'delete'); }));

@@ -319,6 +319,12 @@ export async function runMonitor(ctx, vp) {
     && JSON.stringify(hw(render)) === JSON.stringify(['temp:溫度']) && render.hw[0].sev === 'max' && render.hw[0].val === '93°C' && /ACPI 熱區/.test(render.hw[0].label)
     && hw(hubCard).length === 0 && hw(nodata).length === 0, { mine: mine.hw, lab: lab.hw, render: render.hw, hub: hubCard.hw, nodata: nodata.hw });
   check('monitorNoOverflow', (await overflowOf(page)).length === 0, await overflowOf(page));
+  // 分格長條（2027-01-01）：同一張卡片裡各磁碟、各硬體的條右端對齊（右邊的容量長短不一）；條和字在同一條中線上
+  const bars = await page.evaluate(() => [...document.querySelectorAll('#monitor :is(.mon-disks, .mon-hw)')].filter((g) => g.childElementCount > 1).map((g) => {
+    const rows = [...g.children].map((r) => { const s = r.querySelector('.mon-seg').getBoundingClientRect(); const p = r.querySelector('.mon-disk-pct').getBoundingClientRect(); return { l: s.left, r: s.right, off: (s.top + s.bottom) / 2 - (p.top + p.bottom) / 2 }; });
+    return { cls: g.className, l: Math.max(...rows.map((x) => x.l)) - Math.min(...rows.map((x) => x.l)), r: Math.max(...rows.map((x) => x.r)) - Math.min(...rows.map((x) => x.r)), off: Math.max(...rows.map((x) => Math.abs(x.off))) };
+  }));
+  check('monitorBarsAligned', bars.some((b) => b.cls === 'mon-disks') && bars.some((b) => b.cls === 'mon-hw') && bars.every((b) => b.l < 0.5 && b.r < 0.5 && b.off <= 1.5), bars);
   // 每秒的更新只改內容、不重建節點（滑鼠停在走勢圖上的說明不閃）
   await page.evaluate(() => { window.__monRef = document.querySelector('#monitor .mon-dev[data-self="true"] .mon-g-arc'); window.__monNum = document.querySelector('#monitor .mon-dev[data-self="true"] .mon-g-num').textContent; });
   await sleep(2200);

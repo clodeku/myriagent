@@ -236,7 +236,9 @@
 .mon-lat[data-tier="none"] .mon-radar-sweep { display: none; }
 .mon-radar-ping { position: absolute; inset: 0; border-radius: 50%; border: 1px solid var(--lat); opacity: 0; transform: scale(.15); pointer-events: none; }
 .mon-lat[data-tier="none"] .mon-radar-ping { display: none; }
-.mon-lat .mon-g-num { text-shadow: 0 0 6px var(--bg-pane), 0 0 2px var(--bg-pane); }
+/* 雷達的格線與扇面在數字後面：數字與單位都描一圈底色，單位（ms、台）用亮一階的字 */
+.mon-lat :is(.mon-g-num, .mon-g-unit) { text-shadow: 0 0 6px var(--bg-pane), 0 0 2px var(--bg-pane); }
+.mon-lat .mon-g-unit { color: var(--text); }
 .mon-bars { display: inline-flex; align-items: flex-end; gap: 1px; height: 7px; flex: none; }
 .mon-bars i { width: 2px; border-radius: .5px; background: var(--hud-line); }
 .mon-bars i:nth-child(1) { height: 2px; }
@@ -274,8 +276,9 @@
 .mon-line { fill: none; stroke: var(--series); stroke-width: 1.2; stroke-linejoin: round; stroke-linecap: round; filter: drop-shadow(0 0 2px color-mix(in srgb, var(--series) var(--fx-glow), transparent)); }
 .mon-stop-a { stop-color: var(--series); stop-opacity: .3; }
 .mon-stop-b { stop-color: var(--series); stop-opacity: 0; }
+/* 刻度的字蓋在線上面（線經過時以前會劃過字）。z-index 1 和分格的縫（.mon-seg::after）同一批、排在所有會動的圖層之後畫，不會各佔一個合成圖層 */
 .mon-axis {
-  position: absolute; left: 1px; top: 1px; padding: 0 2px; border-radius: 2px; pointer-events: none;
+  position: absolute; z-index: 1; left: 1px; top: 1px; padding: 0 2px; border-radius: 2px; pointer-events: none;
   font-size: 7px; line-height: 9px; color: var(--text-2); font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--bg-pane) 78%, transparent);
 }
@@ -294,15 +297,15 @@
 .mon-tip-row b { margin-left: auto; padding-left: 10px; font-weight: 600; }
 
 /* ───── 磁碟：分段 LED 條（6px 一格），偏高琥珀、快滿紅；CPU 溫度與顯示卡（量表下面）用同一種條 ───── */
-.mon-disks { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+/* 各列共用欄寬（subgrid）：右邊的容量長短不一，條的右端照樣對齊。字級不同的字（8px 的百分比、7.5px 的容量）對齊基線，條置中 */
+.mon-disks { display: grid; grid-template-columns: 15px minmax(0, 1fr) 21px auto; row-gap: 3px; column-gap: 5px; min-width: 0; }
 .mon-disk, .mon-hwrow {
   --sev: var(--mon-ok);
-  display: grid; grid-template-columns: 15px minmax(0, 1fr) 21px auto; align-items: center; gap: 5px; min-width: 0;
-  font-size: 8px; color: var(--text-2); font-variant-numeric: tabular-nums;
+  grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; column-gap: 5px; min-width: 0;
+  font-size: 8px; line-height: 11px; color: var(--text-2); font-variant-numeric: tabular-nums;
 }
-/* 標籤是「溫度」與廠牌（NVIDIA、Intel…），欄位寬一點；數字欄放得下「100%」「100°C」。各列共用欄寬（subgrid）：列尾的來源與顯存長短不一，條的右端照樣對齊 */
+/* 標籤是「溫度」與廠牌（NVIDIA、Intel…），欄位寬一點；數字欄放得下「100%」「100°C」 */
 .mon-hw { display: grid; grid-template-columns: 29px minmax(0, 1fr) 25px auto; row-gap: 3px; column-gap: 5px; min-width: 0; }
-.mon-hwrow { grid-column: 1 / -1; grid-template-columns: subgrid; }
 .mon-disk[data-sev="warn"], .mon-hwrow[data-sev="warn"] { --sev: var(--sev-warn); }
 .mon-disk[data-sev="max"], .mon-hwrow[data-sev="max"] { --sev: var(--sev-max); }
 .mon-disk-name, .mon-hw-name { font-family: var(--mono); font-size: 8px; font-weight: 600; color: var(--text-hi); }
@@ -314,7 +317,7 @@
  * 加上這兩列之後主執行緒 136 → 247 ms／秒，關掉動態效果也停不了）
  */
 .mon-seg {
-  position: relative; height: 6px; overflow: hidden;
+  position: relative; align-self: center; height: 6px; overflow: hidden;
   background: color-mix(in srgb, var(--sev) 17%, transparent);
 }
 /* 分格的縫：以卡片的底色（--mon-card）畫在最上面。以前是軌道的遮罩：裡面的填色與掃光各是會動的合成圖層，遮罩要求合成器每一張畫面都先把
