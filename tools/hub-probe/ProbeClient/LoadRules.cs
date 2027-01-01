@@ -114,7 +114,7 @@ internal static class LoadRules
     /// <summary>S7：即時延遲 p95 的上限（設計:186）</summary>
     public const double MaxLiveP95Ms = 500.0;
 
-    /// <summary>記憶體保險絲的告警線（MyriagentHub 的 Hub:MemoryFuse:WarnMb 預設 400 MB）：轉送階段的私有記憶體要「小於」它</summary>
+    /// <summary>轉送階段的私有記憶體要「小於」它（400 MB：S9 的預算。原本就是 Hub:MemoryFuse:WarnMb 的預設，之後那邊改成 550，這裡的預算不放寬）</summary>
     public const double FuseWarnMb = 400.0;
 
     /// <summary>

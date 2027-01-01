@@ -149,7 +149,7 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
         pairedServer = new Uri(args.Device.ServerUrl);
         server = args.ServerOverride ?? pairedServer;
         devMode = args.ServerOverride is not null;
-        thread = new SyncEngineThread("MyriagentSync");
+        thread = new SyncEngineThread("MyriagentSync") { OnError = NoteStoreCorruption };
     }
 
     /// <summary>送出的一批（以 batchId 對應 BatchAck；記下送出世代）</summary>
@@ -403,6 +403,7 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
     private void Startup()
     {
         var d = args.Device;
+        var started = time.GetTimestamp();
         try
         {
             store = args.OpenStore(args.Paths.DatabaseFile, d.DeviceId);
@@ -429,6 +430,7 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
             return;
         }
 
+        var openedIn = time.GetElapsedTime(started);
         try
         {
             device = new DeviceState(args.Paths, d);
@@ -444,6 +446,7 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
         catch (Exception ex)
         {
             Log.Error("讀取同步資料庫失敗", ex);
+            NoteStoreCorruption(ex);
             opened = true;
             CloseResources();
             StopForStoreError(ex);
@@ -453,6 +456,10 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
         // 任何寫入之前：中間跑過舊版、權杖 DLP 換版、保留中的被拒列（WP4.3 計畫 D36、D38；SyncEngine.ConversationReconcile.cs）
         OnStoreOpenedForConversations();
         opened = true;
+        // 這段期間這台顯示離線、其他電腦的對話一直「載入中」：慢的時候記下是哪一段（StoreIntegrityRules 的由來）
+        if (time.GetElapsedTime(started) is { TotalSeconds: >= 3 } took)
+            Log.Info($"同步資料庫花了 {took.TotalSeconds:0.#} 秒才讀好（打開{(store.CheckedOnOpen ? "並整個檢查" : "")} {openedIn.TotalSeconds:0.#} 秒）");
+        ScheduleIntegrityCheck();
         // 離線啟動也有裝置與目錄資料：先以快取組一次檢視交給 UI
         ApplyViewToUi();
 
@@ -665,6 +672,7 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
     private void CloseResources()
     {
         CloseMedia();
+        WaitStoreReadsStopped();
         try
         {
             store?.Dispose();
@@ -846,6 +854,7 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
         CancelCommandTimers();
         // WP4.9 步 6b 的閒置釋放與再壓縮（同上，最長 1 小時才觸發）
         CancelDlpTrimTimer();
+        CancelStoreReads();
     }
 
     // ── 背景工作（引擎執行緒上的 async；進行中的數量給 WhenIdleAsync） ──
@@ -869,6 +878,7 @@ internal sealed partial class SyncEngine : ISyncEngine, IConversationEngine
         catch (Exception ex)
         {
             Log.Error("同步引擎的工作失敗", ex);
+            NoteStoreCorruption(ex);
             if (conn is not null)
                 Fail(conn, LocalFailure);
         }

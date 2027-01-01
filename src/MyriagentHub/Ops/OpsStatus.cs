@@ -39,7 +39,7 @@ internal static class HealthRules
 
     /// <summary>
     /// 告警代碼（網頁橫幅；第 3 階段起也推給所有在線桌面的系統匣）：憑證 &lt;14 天、備份 &gt;36 小時沒成功、磁碟 &lt;20 GB、
-    /// 私有記憶體 &gt;400 MB、隔離自檢失敗、稽核鏈不一致、1 小時內登入失敗 ≥20 次、blob 用量到告警或拒收門檻（WP4.7）。
+    /// 私有記憶體超過 WarnMb（預設 550 MB）、隔離自檢失敗、稽核鏈不一致、1 小時內登入失敗 ≥20 次、blob 用量到告警或拒收門檻（WP4.7）。
     /// </summary>
     public static IReadOnlyList<string> Alerts(AlertInputs a)
     {

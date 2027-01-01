@@ -84,6 +84,26 @@ internal static class ResumeIntentRules
     }
 
     /// <summary>
+    /// 換版前還在用的對話（臨時對話啟動時的修剪不刪它們）：開著獨立視窗、停下待接續、放開程序的、要延後送出的、開著 Remote Control 的。
+    /// resume.json 在但讀不到時不知道是哪些，一律當成還在用（下次修剪再刪）
+    /// </summary>
+    public static Func<string, bool> InUse(StartupResume startup)
+    {
+        if (startup.Unreadable)
+            return _ => true;
+        if (startup.File is not { } file)
+            return _ => false;
+        var ids = file.Ui.QuickWindows.Select(w => w.ConversationId)
+            .Concat(file.Conversations.Select(c => c.Id))
+            .Concat(file.Attached.Select(a => a.Id))
+            .Concat(file.Carried.Select(k => k.Id))
+            .Concat(file.DeferredSends)
+            .Concat(file.RemoteControl)
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        return ids.Contains;
+    }
+
+    /// <summary>
     /// 沒有自動接續的原因（決定標頭給不給「繼續」）。順序同 CliRestartRules.WhyNotContinue：使用者按了停止、本來就閒置的照原因，
     /// 再來是太舊；其他照停下時記的原因（token 不符時也保留，高風險操作的警告不能丟），沒記原因（本來可以接續）的是 Unknown
     /// </summary>

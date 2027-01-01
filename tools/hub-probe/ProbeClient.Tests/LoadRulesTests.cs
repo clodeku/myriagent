@@ -341,7 +341,7 @@ public sealed class LoadRulesTests
     [Fact]
     public void 轉送_私有記憶體要小於保險絲告警線400MB()
     {
-        LoadRules.FuseWarnMb.Should().Be(LoadRules.AbortPrivateMb, "保險絲告警線＝Hub:MemoryFuse:WarnMb 預設 400，也是 load 自己中止的門檻");
+        LoadRules.FuseWarnMb.Should().Be(LoadRules.AbortPrivateMb, "轉送階段的預算，也是 load 自己中止的門檻");
         LoadRules.RelayVerdict(Fleet(), 3, Live(100), 399.9).Result.Should().Be(LoadRules.Pass);
         var fail = LoadRules.RelayVerdict(Fleet(), 3, Live(100), 400.0);
         fail.Result.Should().Be(LoadRules.Fail);

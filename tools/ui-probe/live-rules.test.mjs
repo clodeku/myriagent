@@ -2592,6 +2592,15 @@ test('newWaitView_平常不閃_斷線馬上說_慢了說明_失敗才有再試�
   for (const code of ['not_available', 'rate_limited', 'invalid', null]) assert.ok(L.newWaitRejected(code).length > 5);
 });
 
+test('newWaitShown_同一個窗格只顯示一塊說明_失敗的優先_收起來與取消的不算', () => {
+  const w = (o) => Object.assign({ paneId: 'p1', cover: true, away: false, unwanted: false, failed: null }, o);
+  const plus = w(), rebuilt = w(), other = w({ paneId: 'p2' }), failed = w({ failed: '伺服器忙碌中' });
+  assert.deepEqual([...L.newWaitShown([plus, rebuilt, other])], [rebuilt, other]);
+  assert.deepEqual([...L.newWaitShown([failed, plus])], [failed], '要使用者按再試一次的不能被蓋住');
+  assert.equal(L.newWaitShown([w({ away: true }), w({ unwanted: true }), w({ cover: false })]).size, 0);
+  assert.equal(L.newWaitShown(null).size, 0);
+});
+
 test('newWaitIndex_同一個窗格的草稿回來了是哪一筆_要的優先_多回來的對到不要的', () => {
   const w = (o) => Object.assign({ paneId: 'p1', deviceId: 'd_A', accountId: 'la_1', unwanted: false }, o);
   const msg = { paneId: 'p1', deviceId: 'd_A', accountId: 'la_1' };
@@ -2602,6 +2611,8 @@ test('newWaitIndex_同一個窗格的草稿回來了是哪一筆_要的優先_�
   assert.equal(L.newWaitIndex([w({ deviceId: 'd_B', accountId: 'la_2' }), w({ accountId: 'la_2' })], msg), 1, '伺服器換了帳戶：窗格與電腦對得上就是');
   assert.equal(L.newWaitIndex([w({ accountId: 'la_2', unwanted: true })], msg), -1, '不要的要全部對得上才關掉');
   assert.equal(L.newWaitIndex([w({ deviceId: null })], msg), 0, '沒帶電腦的不比電腦');
+  assert.equal(L.newWaitIndex([w({ rejected: true }), w()], msg), 1, '被拒的不會有回覆：不能把重建草稿的回覆（帶著要還原的字）對給它');
+  assert.equal(L.newWaitIndex([w({ rejected: true })], msg), -1);
   assert.equal(L.newWaitIndex([], msg), -1);
   assert.equal(L.newWaitIndex(null, msg), -1);
   assert.equal(L.newWaitIndex([w()]), -1);

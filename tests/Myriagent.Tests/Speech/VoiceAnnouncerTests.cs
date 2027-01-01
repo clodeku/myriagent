@@ -188,6 +188,30 @@ public sealed class VoiceAnnouncerTests
     }
 
     [Fact]
+    public async Task 好幾個臨時對話一起做完_每一個的回答都念_通知照舊有上限()
+    {
+        var engine = new FakeEngine();
+        using var announcer = new VoiceAnnouncer(() => engine);
+        announcer.Speak("第0個的回答", owner: "0");
+        NextStarted(engine);
+        for (var i = 1; i <= 5; i++)
+            announcer.Speak($"第{i}個的回答", owner: i.ToString());
+        for (var i = 1; i <= 5; i++)
+            announcer.Speak($"通知{i}");
+
+        for (var i = 0; i < 9; i++)
+        {
+            engine.Release.Release();
+            if (i < 8)
+                NextStarted(engine);
+        }
+
+        await WaitIdleAsync(announcer);
+        engine.Finished.Select(f => f.Item1).Should().Equal(
+            "第0個的回答", "第1個的回答", "第2個的回答", "第3個的回答", "第4個的回答", "第5個的回答", "通知1", "通知2", "通知3");
+    }
+
+    [Fact]
     public async Task Dispose_停下正在念的並釋放引擎_之後不再念()
     {
         var engine = new FakeEngine();

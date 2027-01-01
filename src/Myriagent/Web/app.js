@@ -148,7 +148,7 @@ const verEl = isHub
   : h('button', { type: 'button', id: 'appVer', class: 'app-ver', hidden: true });
 // 日期時間分成日期與時刻兩段（中間的空白是文字節點）：手機寬度時疊成兩行（app.css）
 verEl.append(h('span', { class: 'app-ver-pre' }),
-  h('span', { class: 'app-ver-time' }, h('span', { class: 'app-ver-date' }), ' ', h('span', { class: 'app-ver-clock' })),
+  h('span', { class: 'app-ver-time' }, h('span', { class: 'app-ver-date' }, h('span', { class: 'app-ver-year' }), h('span', { class: 'app-ver-md' })), ' ', h('span', { class: 'app-ver-clock' })),
   h('span', { class: 'app-ver-num' }));
 document.querySelector('.brand').append(verEl);
 // 下載新版時版號旁的讀數（appupdate.js 的 renderDownloadChip）：「⇣ 12.4 MB・3.4 MB/s」，每收到一次進度燈閃一下
@@ -469,7 +469,11 @@ function updateVersion() {
   if (time.textContent !== v.time) {
     // versionTime 的 short 一律是「日期 時刻」：以最後一個空白分開
     const cut = v.time.lastIndexOf(' ');
-    time.querySelector('.app-ver-date').textContent = cut > 0 ? v.time.slice(0, cut) : v.time;
+    const date = cut > 0 ? v.time.slice(0, cut) : v.time;
+    // 不是今年的版本日期帶年份（「2026/12/30」）：年份自成一段，手機寬度時不顯示（app.css）
+    const md = date.replace(/^\d{4}\//, '');
+    time.querySelector('.app-ver-year').textContent = date.slice(0, date.length - md.length);
+    time.querySelector('.app-ver-md').textContent = md;
     time.querySelector('.app-ver-clock').textContent = cut > 0 ? v.time.slice(cut + 1) : '';
   }
   time.hidden = !v.time;

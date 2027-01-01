@@ -348,6 +348,27 @@ public sealed class ResumeIntentRulesTests
     }
 
     [Fact]
+    public void InUse_換版前還在用的對話_讀不到時一律算()
+    {
+        var file = new AppResumeFile
+        {
+            Conversations = [new ResumeConversation { Id = "停下的" }],
+            Attached = [new ResumeAttached { Id = "放開的" }],
+            Carried = [new ResumeCarried { Id = "留守的" }],
+            DeferredSends = ["延後送出的"],
+            RemoteControl = ["遠端開著的"],
+            Ui = new ResumeUi { QuickWindows = [new ResumeQuickWindow("獨立視窗", null, false), new ResumeQuickWindow(null, null, false)] },
+        };
+
+        var inUse = ResumeIntentRules.InUse(new StartupResume(file, false));
+
+        new[] { "停下的", "放開的", "留守的", "延後送出的", "遠端開著的", "獨立視窗" }.Should().OnlyContain(id => inUse(id));
+        inUse("別的").Should().BeFalse();
+        ResumeIntentRules.InUse(StartupResume.None)("停下的").Should().BeFalse();
+        ResumeIntentRules.InUse(new StartupResume(null, true))("別的").Should().BeTrue("不知道哪些還在用：這次都不刪");
+    }
+
+    [Fact]
     public void 啟動時resume一直被鎖住_回讀不到_不是沒有()
     {
         using var temp = new TempDirectory("resume");

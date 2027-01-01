@@ -4,6 +4,7 @@ using Myriagent.Remote;
 using Myriagent.Sync;
 using Myriagent.Tests.Protocol.Remote;
 using Myriagent.Tests.TestSupport;
+using Myriagent.Update;
 using Newtonsoft.Json.Linq;
 
 namespace Myriagent.Tests.Hub;
@@ -310,6 +311,57 @@ public sealed class AgentHubQuickChatTests
 
         h.Main.Messages("conversationClosed", mark).Select(m => m.Value<string>("conversationId")).Should().Equal(gone);
         h.Main.Messages("conversation", mark).Should().BeEmpty("面板收到之後自己開新的");
+    }
+
+    [Fact]
+    public async Task 瀏覽器版正看著的_超過也不刪()
+    {
+        var kept = KeptList(10);
+        foreach (var meta in kept)
+            meta.SyncPolicy = ConversationSyncPolicies.Full;
+        using var h = Seeded(kept);
+        // 瀏覽器版（彈出視窗）看著最舊的那一則：這台沒有視窗開著它
+        h.Ui.Invoke(() => ((IConversationPublishSource)h.Hub).SetWatched(new HashSet<string> { kept[0].Id }));
+
+        var id = Open(h).Value<string>("conversationId")!;
+        var s = await SendFirstAsync(h, id, "第十一個問題");
+        await h.Ui.DrainAsync();
+        h.Conversation(kept[0].Id).Should().NotBeNull("正看著：刪了那個視窗會跳成空的新對話");
+
+        h.Ui.Invoke(() => ((IConversationPublishSource)h.Hub).SetWatched(new HashSet<string>()));
+        h.CompleteTurn(s);
+        h.Command(h.Main, "quickChatEnd", new { conversationId = id });
+        h.Conversation(kept[0].Id).Should().BeNull("沒有人看了，下一次修剪輪到它");
+    }
+
+    [Fact]
+    public async Task 啟動時_換版前還在用的不刪()
+    {
+        var kept = KeptList(14);
+        kept[2].AwaitsAnswer = true;
+        using var h = new HubHarness();
+        var store = new ConversationStore(h.Temp.Combine("conversations-2"));
+        foreach (var meta in kept)
+            store.SaveConversation(meta);
+        RunningTurnStore.Save(store.GetConversationDirectory(kept[1].Id), new RunningTurnRecord());
+        var resume = new AppResumeFile { Ui = new ResumeUi { QuickWindows = [new ResumeQuickWindow(kept[0].Id, null, true)] } };
+
+        var hub = h.OnUi(() => new AgentHub(store, h.Host, h.Accounts, h.Cli, h.Settings, _ => throw new InvalidOperationException("不該開會話"), File.Exists,
+            ResumeIntentRules.InUse(new StartupResume(resume, false))));
+
+        try
+        {
+            h.OnUi(() => hub.GetConversation(kept[0].Id)).Should().NotBeNull("換版前開著獨立視窗");
+            h.OnUi(() => hub.GetConversation(kept[1].Id)).Should().NotBeNull("上次結束時還在執行");
+            h.OnUi(() => hub.GetConversation(kept[2].Id)).Should().NotBeNull("等你回答");
+            h.OnUi(() => hub.GetConversation(kept[3].Id)).Should().BeNull("沒有在用的照舊刪掉");
+            await h.WaitUntilAsync(() => !Directory.Exists(store.GetConversationDirectory(kept[3].Id)), "超過的刪掉");
+            Directory.Exists(store.GetConversationDirectory(kept[0].Id)).Should().BeTrue();
+        }
+        finally
+        {
+            h.Ui.Invoke(hub.Dispose);
+        }
     }
 
     [Fact]

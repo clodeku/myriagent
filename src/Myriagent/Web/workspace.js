@@ -8,7 +8,7 @@ import { ConvView } from './conversation.js';
 import { moveInputHistory } from './composer.js';
 import { keepOnRestore, awaitsList, isDraftId, draftCarryOver, layoutDeviceFields, backgroundWaiting, openPlan } from './liverules.js';
 import * as live from './liveview.js';
-import { initNewWaits, requestDraft, takeDraft, resendNewWaits, leaveNewWait, dropSwapsOf, takeKeptNewWait } from './newwait.js';
+import { initNewWaits, requestDraft, takeDraft, resendNewWaits, leaveNewWait, newWaitCovers, dropSwapsOf, takeKeptNewWait } from './newwait.js';
 import { isFlashing, stopFlash } from './attnflash.js';
 import { markRead } from './readmark.js';
 import { tabDragHold, dropIndexAt, insertMarkX, EXTERNAL_DRAG_MS, sideTabsOn, clampSideWidth, SIDE_TABS_MIN, SIDE_TABS_MAX } from './tabdragrules.js';
@@ -639,11 +639,15 @@ function showActive(p, openNext = true) {
   if (next && state.view === 'chat') next.show();
 }
 
-export function activateTab(paneId, id, focusInput) {
+/**
+ * 切到這個分頁。auto＝不是使用者切的（回覆到了開出來的、草稿換成正式對話）：〔遠端〕等著的「＋新對話」照樣等，不當成改看別的而取消
+ * （2027-01-01 以前：送出第一則時斷線、再按「＋」，連回來之後新對話不見了）
+ */
+export function activateTab(paneId, id, focusInput, auto = false) {
   const p = paneById(paneId);
   if (!p || !p.tabs.includes(id)) return;
   p.active = id;
-  if (isHub) leaveNewWait(p.id); // 〔遠端〕等新對話的時候改看別的
+  if (isHub && !auto) leaveNewWait(p.id); // 〔遠端〕等新對話的時候改看別的
   touchMru(p, id);
   openDeferred(id);
   for (const cid of p.tabs) {
@@ -656,7 +660,7 @@ export function activateTab(paneId, id, focusInput) {
   for (const x of panes) renderTabs(x);
   emit('active-changed');
   scheduleLayout();
-  if (focusInput) { const cv = convs.get(id); if (cv) requestAnimationFrame(() => cv.focusInput()); }
+  if (focusInput && !(auto && isHub && newWaitCovers(p.id))) { const cv = convs.get(id); if (cv) requestAnimationFrame(() => cv.focusInput()); }
 }
 
 /** 側欄點對話：已開著就切過去，否則在聚焦窗格開新分頁並送 open */
@@ -1068,7 +1072,7 @@ export function handleConversation(msg) {
     if (at === undefined) at = p.active ? p.tabs.indexOf(p.active) + 1 : p.tabs.length;
     cv = addTab(p, id, at);
     cv.load(msg);
-    activateTab(p.id, id, true);
+    activateTab(p.id, id, true, true);
     pendingSwitch = null;
     if (swap && swap.oldId) finishDraftSwitch(swap, id, msg.header);
     else if (swap && swap.text) cv.restoreText(swap.text);
@@ -1152,7 +1156,7 @@ function replaceDraft(id, newId) {
   if (other) {
     closeTab(id, { notify: false });
     const q = paneOf(newId);
-    if (q) activateTab(q.id, newId, true);
+    if (q) activateTab(q.id, newId, true, true);
     return true;
   }
   const old = convs.get(id);
@@ -1161,7 +1165,7 @@ function replaceDraft(id, newId) {
   const cv = addTab(p, newId, p.tabs.indexOf(id));
   closeTab(id, { notify: false, keepPane: true, openNext: false });
   postOpen(newId);
-  if (wasActive) activateTab(p.id, newId, true);
+  if (wasActive) activateTab(p.id, newId, true, true);
   else renderTabs(p);
   if (text.trim()) cv.restoreText(text);
   return true;
@@ -1478,18 +1482,46 @@ function mountDock(token, msg) {
   if (!msg.reload) bump(awaitingReply, id, -1);
   reportVisible(false);
   if (d.onChange) d.onChange(id, 'mounted');
-  if (d.shown) requestAnimationFrame(() => cv.focusInput());
+  const focus = dockTakesFocus(d.autoFocus, document.activeElement, d.el);
+  d.autoFocus = null;
+  if (d.shown && focus) requestAnimationFrame(() => cv.focusInput());
+}
+
+/**
+ * 嵌進來之後要不要把游標放進輸入框。autoFocus：null＝使用者自己開的，照放；不是使用者開的（草稿送出後換成正式對話、宿主關掉之後重開的草稿）是
+ * 「原本那一個有沒有焦點」——沒有就不搶，有也要看這段期間使用者有沒有到別處打字（2027-01-01 以前一律放：在第一個面板問完、到第二個面板打字，
+ * 第一個的對話一建立就跳到最前面，後半句打進第一個面板、按 Enter 就送出去）
+ */
+function dockTakesFocus(autoFocus, active, el) {
+  if (autoFocus === null || autoFocus === undefined) return true;
+  const typing = active && active !== document.body && !el.contains(active) && active.matches('textarea, input, [contenteditable="true"]');
+  return autoFocus && !typing;
+}
+
+/** 面板接著要嵌進來的不是使用者開的（宿主關掉之後自己重開的）：focused＝原本那一個有沒有焦點 */
+export function dockAutoFocus(token, focused) {
+  const d = docks.get(token);
+  if (d) d.autoFocus = !!focused;
 }
 
 /**
  * 〔遠端〕面板裡的伺服器草稿第一則送出後換成正式對話（conversationClosed 的 replacedBy；臨時對話的面板）：銷毀草稿的畫面、送 open 新的 id，
- * 回覆到了照等著的 id 嵌回同一個面板（handleConversation）。不通知面板（不是被關掉）。回 true＝已處理
+ * 回覆到了照等著的 id 嵌回同一個面板（handleConversation）。不通知面板（不是被關掉）。面板還在等這個草稿、還沒嵌進來的
+ * （剛送出就移到獨立視窗：新的視窗載入時草稿已經換成正式對話）改等新的 id。回 true＝已處理
  */
 function swapDock(id, newId) {
+  if (typeof newId !== 'string' || !newId || newId === id) return false;
   const tk = dockOf(id);
-  if (!tk || typeof newId !== 'string' || !newId || newId === id) return false;
+  if (!tk) {
+    const waiting = [...docks.values()].find((x) => x.expect === id);
+    if (!waiting) return false;
+    waiting.expect = newId;
+    post({ cmd: 'open', conversationId: newId });
+    return true;
+  }
   const d = docks.get(tk);
   const cv = convs.get(id);
+  d.autoFocus = d.el.contains(document.activeElement);
   // 送出第一則之後又打的字：草稿的畫面要銷毀了，嵌回正式對話時放回輸入框（mountDock；同分頁的 replaceDraft）
   d.carryText = cv ? cv.composer.ta.value : '';
   if (cv) { cv.destroy(); convs.delete(id); }
@@ -1521,6 +1553,7 @@ export function expectDock(token, id) {
     d.id = null;
   }
   d.carryText = '';
+  d.autoFocus = null;
   d.expect = id;
   d.wanted = true;
   d.el.replaceChildren(h('div', { class: 'qc-swap' }, icon('clock'), h('span', { text: '載入對話中…' })));
@@ -1545,21 +1578,23 @@ function failDock(id) {
 
 /**
  * 放開面板嵌著的對話：銷毀 ConvView；notify＝告訴宿主不看了（close：沒送出過的草稿就此丟掉）。
- * onChange 的第三個參數是放開的那一個（{ id, text }：輸入框還沒送出的字）；reason 'replaced'＝馬上要嵌另一個進來
+ * onChange 的第三個參數是放開的那一個（{ id, text, focused }：輸入框還沒送出的字、游標在不在裡面）；reason 'replaced'＝馬上要嵌另一個進來
  */
 export function releaseDock(token, notify = true, reason = 'released') {
   const d = docks.get(token);
+  if (d) d.autoFocus = null;
   if (d && !d.id && d.expect) { d.expect = null; d.wanted = false; d.carryText = ''; d.el.replaceChildren(); return; }
   if (!d || !d.id) return;
   const id = d.id;
   d.id = null;
   const cv = convs.get(id);
   const text = cv ? cv.composer.ta.value : '';
+  const focused = d.el.contains(document.activeElement);
   if (cv) { cv.destroy(); convs.delete(id); }
   d.el.replaceChildren();
   if (notify) post({ cmd: 'close', conversationId: id });
   reportVisible(false);
-  if (d.onChange) d.onChange(null, reason, { id, text });
+  if (d.onChange) d.onChange(null, reason, { id, text, focused });
 }
 
 /** 嵌著的對話要搬進窗格（addTab）：面板只是放開它，ConvView 留著給窗格用 */
@@ -1588,7 +1623,7 @@ function detachTab(p, id) {
 }
 
 export const api = {
-  registerDock, setDock, dockedConv, releaseDock, dockExpecting, expectDock,
+  registerDock, setDock, dockedConv, releaseDock, dockExpecting, expectDock, dockAutoFocus,
   openConversation, flashConversation, newConversation, openHealthFix, openScheduleAgent, closeTab, activateTab, focusPane, splitPane, closePane, moveTab, cycleTab, closeActiveTab,
   notePendingSwitch, activeConversationId, openConversationIds, refreshTab, getConv, paneCount: () => panes.length,
   switchDraftDevice, scheduleLayout, forkConversation, retryOpen, awaitsList: awaitsListNow,

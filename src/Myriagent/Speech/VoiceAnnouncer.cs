@@ -52,7 +52,8 @@ internal sealed class VoiceAnnouncer : IDisposable
             if (disposed || unavailable)
                 return;
             var now = DateTime.UtcNow;
-            if (!VoiceNotifyRules.ShouldQueue(text, pending.Count, last, now))
+            // 上限只算通知：朗讀（帶 owner，每個對話最多一則）是使用者要聽的回答，好幾個臨時對話一起做完時不能丟掉後面的
+            if (!VoiceNotifyRules.ShouldQueue(text, owner != null ? 0 : pending.Count(p => p.Owner == null), last, now))
                 return;
             last = (text, now);
             lastOwner = owner;

@@ -228,7 +228,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         CliManager cli,
         AppSettings settings,
         Func<AgentProvider, IAgentSession>? sessionFactory = null,
-        Func<string, bool>? fileExists = null)
+        Func<string, bool>? fileExists = null,
+        Func<string, bool>? quickChatInUse = null)
     {
         this.store = store ?? throw new ArgumentNullException(nameof(store));
         this.host = host ?? throw new ArgumentNullException(nameof(host));
@@ -242,7 +243,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         CompletePendingTrashMoves();
         var loaded = store.LoadConversations().Where(m => !IsTrashPending(m.Id)).ToList();
         // 臨時對話只留最近幾則（AgentHub.QuickChat.cs）：超過的不載入、刪掉
-        var prunedQuickChats = PruneQuickChatsAtLoad(loaded);
+        var prunedQuickChats = PruneQuickChatsAtLoad(loaded, quickChatInUse);
         foreach (var meta in loaded)
         {
             if (prunedQuickChats.Contains(meta.Id))

@@ -134,7 +134,8 @@ public sealed class OpsRulesTests
         var settings = new MemoryFuseSettings();
         var (s1, a1) = MemoryFuseRules.Evaluate(FuseState.Initial, 300, 0, settings);
         a1.Should().Be(FuseAction.None);
-        var (s2, a2) = MemoryFuseRules.Evaluate(s1, 450, 1_000, settings);
+        MemoryFuseRules.Evaluate(s1, 450, 500, settings).Action.Should().Be(FuseAction.None, "一直有電腦在用時平常就在這個範圍");
+        var (s2, a2) = MemoryFuseRules.Evaluate(s1, 600, 1_000, settings);
         a2.Should().Be(FuseAction.Warn);
         var (s3, a3) = MemoryFuseRules.Evaluate(s2, 800, 2_000, settings);
         a3.Should().Be(FuseAction.None);
@@ -143,7 +144,7 @@ public sealed class OpsRulesTests
         a4.Should().Be(FuseAction.None, "還不到 5 分鐘");
         var (_, a5) = MemoryFuseRules.Evaluate(s4, 800, 2_000 + 5 * 60_000, settings);
         a5.Should().Be(FuseAction.Kill);
-        var (s6, _) = MemoryFuseRules.Evaluate(s4, 500, 2_000 + 5 * 60_000, settings);
+        var (s6, _) = MemoryFuseRules.Evaluate(s4, 600, 2_000 + 5 * 60_000, settings);
         s6.OverKillSince.Should().BeNull("降回上限以下就重新計時");
         var (_, a7) = MemoryFuseRules.Evaluate(s6, 200, 3_000_000, settings);
         a7.Should().Be(FuseAction.Recovered);

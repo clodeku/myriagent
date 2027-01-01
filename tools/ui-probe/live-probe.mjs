@@ -33,6 +33,8 @@ const NOW = Date.now();
 /** 版號前面的日期時間（init.app.commitAt）：今年的 10/23 14:05（版號旁省略年份），探針哪一年跑都一樣 */
 const COMMIT_AT = new Date(new Date().getFullYear(), 9, 23, 14, 5).getTime();
 const COMMIT_FULL = `${new Date().getFullYear()}/10/23 14:05`;
+/** 去年的版本（跨年之後、還沒換新版）：版號旁的日期帶年份，最長的樣子（手機寬度的頂部列要放得下，2027-01-01） */
+const LAST_YEAR_AT = new Date(new Date().getFullYear() - 1, 11, 30, 15, 53).getTime();
 const { sleep, until } = HP;
 
 fs.rmSync(OUT, { recursive: true, force: true });
@@ -862,6 +864,19 @@ async function runOpenFromSidebar() {
     const b = r.querySelector('.crow-dev');
     return { title: r.querySelector('.crow-title').textContent, shown: !!b && !b.hidden, name: b ? b.querySelector('.crow-dev-name').textContent : null, online: b ? b.dataset.online : null };
   }));
+  // 帶電腦名稱的列：滑鼠移到一列的正中間，滑過才出現的「更多」不能在游標底下冒出來（2027-01-01：點下去開的是選單，不是對話）；按鈕靠右緣
+  const offBox = await rowOf('筆電上的對話').boundingBox();
+  const sweep = [];
+  for (const at of [0.35, 0.5, 0.65]) {
+    await page.mouse.move(offBox.x + offBox.width * at, offBox.y + offBox.height / 2);
+    await sleep(120);
+    sweep.push(await page.evaluate(([x, y, k]) => {
+      const el = document.elementFromPoint(x, y); const r = el.closest('.crow'); const m = r.querySelector('.crow-more').getBoundingClientRect();
+      const d = r.querySelector('.crow-dev').getBoundingClientRect(); const q = r.getBoundingClientRect();
+      return { at: k, onMore: !!el.closest('.crow-more'), moreW: m.width, afterDev: m.left >= d.right - 0.5, fromRight: Math.round(q.right - m.right) };
+    }, [offBox.x + offBox.width * at, offBox.y + offBox.height / 2, at]));
+  }
+  check('hubSidebarRowMiddleOpens', sweep.length === 3 && sweep.every((s) => !s.onMore && s.moreW === 22 && s.afterDev && s.fromRight < 60), { sweep, row: offBox });
   await rowOf('筆電上的對話').click();
   const off = await waitLoaded(app, [LF.CONV.offline]);
   const xss = await HP.xssState(app);
@@ -1077,9 +1092,22 @@ async function runQuickWindows() {
   await waitIds([D1]);
   await page.click('.qc [data-field="quickAnother"]');
   const two = await waitIds([D1, D2]);
+  // 第一個面板的對話建立時（草稿換成正式對話），游標在第二個面板打字：不能被拿走、第一個也不跳到最前面
+  const top = () => page.evaluate(() => { const q = [...document.querySelectorAll('.qc')].filter((x) => !x.hidden); const n = q.findIndex((x) => x.contains(document.activeElement)); const z = q.map((x) => Number(x.style.zIndex)); return { focus: n, front: z.indexOf(Math.max(...z)), texts: q.map((x) => { const t = x.querySelector('.cinput'); return t ? t.value : null; }) }; });
+  await page.locator('.qc .cinput').nth(1).click();
+  await page.keyboard.type('在第二個');
   hub.push({ type: 'conversationClosed', conversationId: D1, replacedBy: A });
+  await waitIds([A, D2]);
+  await sleep(200);
+  await page.keyboard.type('面板打字');
+  const kept = await top();
+  // 游標本來就在裡面的那一個換掉時照樣放回去
   hub.push({ type: 'conversationClosed', conversationId: D2, replacedBy: B });
   const swapped = await waitIds([A, B]);
+  await sleep(200);
+  const back = await top();
+  check('hubQuickMultiKeepsFocus', kept.focus === 1 && kept.front === 1 && kept.texts[0] === '' && kept.texts[1] === '在第二個面板打字' && back.focus === 1 && back.texts[1] === '在第二個面板打字', { kept, back });
+  await page.locator('.qc .cinput').nth(1).fill('');
   check('hubQuickMultiPanels', !!two && !!swapped && JSON.stringify(hub.cmds('quickChat').map((c) => c.cmd.paneId)) === JSON.stringify(['quick:dock', 'quick:dock:2']),
     { ids: await ids(), quickChats: hub.cmds('quickChat').map((c) => c.cmd) });
 
@@ -1153,6 +1181,18 @@ async function runQuickWindows() {
   const again = openIds(pop.hub, n1);
   check('hubQuickWindowKeeps', !!now && JSON.stringify(again) === JSON.stringify([B]) && (await look()).id === B, { now: now || await look(), again });
   await HP.closePage(pop);
+
+  // 剛送出就移到獨立視窗：新的視窗載入時草稿已經換成正式對話，要接到那一則（以前說「已經不在了」、開一個空的，對話只能從歷史找回來）
+  const late = await H.openHub('quick-window-late', {
+    vp: { w: 460, h: 680 }, url: HP.ORIGIN + '/app/?mode=popout&quick=1&conversation=' + D3,
+    initScript: `try { if (window === top && !sessionStorage.getItem('seed')) { sessionStorage.setItem('seed', '1'); localStorage.setItem('myriagent.quickChat.handoff.v1', JSON.stringify({ id: ${JSON.stringify(D3)}, text: '接著要問的', at: Date.now() })); } } catch {}`,
+    init: (ready) => LF.liveBrowserInit(NOW, { mode: ready && ready.mode }),
+    hub: (h) => { serveOpen(h, serve); quick(h); h.onCmd('open', (cmd) => (cmd.conversationId === D3 ? { push: [{ type: 'conversationClosed', conversationId: D3, replacedBy: B }] } : { push: [LF.conversationMessage(NOW, cmd.conversationId, '臨時對話', { header: { ephemeral: true } })] })); },
+  });
+  await HP.waitLive(late);
+  const caught = await until(() => late.page.evaluate((id) => { const c = document.querySelector('.qc.win .conv:not(.loading)'); return c && c.dataset.conv === id && c.querySelector('.cinput').value ? { text: c.querySelector('.cinput').value, url: location.search } : null; }, B), 5000);
+  check('hubQuickWindowLateSwap', !!caught && caught.text === '接著要問的' && caught.url.includes(B) && late.hub.cmds('quickChat').length === 0, { caught, opens: openIds(late.hub, 0), quickChats: late.hub.cmds('quickChat').length });
+  await HP.closePage(late);
 }
 
 // 臨時對話（瀏覽器版，quickchat.js）：對話鈕送 quickChat、伺服器回帶面板記號的臨時草稿；第一則送出後草稿換成正式對話（replacedBy），
@@ -1329,7 +1369,7 @@ async function runChat390() {
   // 頂部列帶齊瀏覽器版現在有的檢視鈕（排程 sched1）：2026-10-27 iPhone 上頂部列超出畫面，Safari 把整頁縮小、右邊與下面空一塊
   const layout = layoutOf([[[LF.CONV.offline], LF.CONV.offline]]);
   const app = await openWithLayout('chat-390', layout, { open: { vp: { w: 390, h: 844 },
-    init: (ready) => Object.assign(LF.liveBrowserInit(NOW, { mode: ready && ready.mode, layout }), PHONE_VIEWS) } });
+    init: (ready) => Object.assign(LF.liveBrowserInit(NOW, { mode: ready && ready.mode, layout, build: 'aaaa111', commitAt: LAST_YEAR_AT }), PHONE_VIEWS) } });
   await waitLoaded(app, [LF.CONV.offline]);
   // 側欄開著（窄螢幕是蓋在工作區上的抽屜）與收起來各一張
   await shot(app, 'hub-chat-390-sidebar');
@@ -1345,6 +1385,7 @@ async function runChat390() {
   await sleep(200);
   // 360px：整頁不變寬、頂部列的東西都在畫面內（對話裡「最近的指令」的跑馬燈文字本來就超出它自己的框，不算）
   const hs360 = await hScroll(app);
+  await shot(app, 'hub-chat-360');
   const top360 = await app.page.evaluate(() => [...document.querySelectorAll('.topbar *')]
     .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > window.innerWidth + 1; }).length);
   const ok = (x) => x.docScroll <= x.innerWidth && x.bodyScroll <= x.innerWidth && x.wide.length === 0;
@@ -7557,13 +7598,13 @@ const SCENARIOS = [
   { checks: ['hubHeaderListsRecover'], run: runHeaderListsRecover },
   { checks: ['hubStaleViewRow', 'hubStaleViewReopen'], run: runStaleView },
   { checks: ['hubOpenVisibleOnly', 'hubReconnectVisibleOnly', 'hubCloseTabOpensNext', 'hubDeferredTabDeleted'], run: runVisibleOnly },
-  { checks: ['hubQuickMultiPanels', 'hubQuickMultiSpeakQueue', 'hubQuickPopout', 'hubQuickWindow', 'hubQuickWindowKeeps'], run: runQuickWindows },
+  { checks: ['hubQuickMultiPanels', 'hubQuickMultiSpeakQueue', 'hubQuickPopout', 'hubQuickWindow', 'hubQuickWindowKeeps', 'hubQuickMultiKeepsFocus', 'hubQuickWindowLateSwap'], run: runQuickWindows },
   { checks: ['hubQuickChatReconnectAsksAgain', 'hubQuickChatDraftRecreated', 'hubQuickChatReopens'], run: runQuickChatReconnect },
   { checks: ['hubHeaderSlimBatchKeepsLists'], run: runHeaderSlimBatch },
   { checks: ['hubRestoreKeepsUnlistedConversation'], run: runRestoreUnlisted },
   { checks: ['hubProviderAccountCards', 'hubProviderConversations', 'hubProviderMatrixRows', 'hubProvidersNoHScroll'], run: runProviderCards },
   { checks: ['hubNoAutoDraft'], run: runNoAutoDraft },
-  { checks: ['hubOpenFromSidebar', 'hubDeviceBadgeXss', 'hubStatusOfflineNoSpinner', 'hubSearchContent'], run: runOpenFromSidebar },
+  { checks: ['hubOpenFromSidebar', 'hubSidebarRowMiddleOpens', 'hubDeviceBadgeXss', 'hubStatusOfflineNoSpinner', 'hubSearchContent'], run: runOpenFromSidebar },
   { checks: ['hubLoadingText'], run: runLoadingText },
   { checks: ['hubReinitReopens', 'hubVisibleResentAfterInit', 'hubDraftKeptAfterInit'], run: runReinit },
   { checks: ['hubDraftRecreatedAfterServerRestart'], run: runDraftRecreate },

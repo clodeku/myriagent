@@ -250,10 +250,26 @@ internal sealed partial class SyncStore
     public IReadOnlyList<(string ConversationId, string ItemId)> LoadTruncatedItems()
     {
         ThrowIfDisposed();
-        using var cmd = Command(null, """
-            SELECT conversation_id, item_id FROM published_items
-            WHERE truncated = 1 AND removed = 0 ORDER BY conversation_id, ord, item_id
-            """);
+        using var cmd = Command(null, TruncatedItemsSql);
+        return ReadKeys(cmd);
+    }
+
+    /// <summary>同 <see cref="LoadTruncatedItems"/>，以另一條連線讀（引擎的背景執行緒；取消時馬上停下）</summary>
+    internal static IReadOnlyList<(string ConversationId, string ItemId)> ReadTruncatedItems(string path, CancellationToken cancel)
+        => ReadApart(path, cancel, connection =>
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = TruncatedItemsSql;
+            return ReadKeys(cmd);
+        });
+
+    private const string TruncatedItemsSql = """
+        SELECT conversation_id, item_id FROM published_items
+        WHERE truncated = 1 AND removed = 0 ORDER BY conversation_id, ord, item_id
+        """;
+
+    private static List<(string, string)> ReadKeys(SqliteCommand cmd)
+    {
         using var reader = cmd.ExecuteReader();
         var items = new List<(string, string)>();
         while (reader.Read())

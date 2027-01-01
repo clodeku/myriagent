@@ -452,6 +452,42 @@ public sealed class ItemBlobTests
     }
 
     [Fact]
+    public async Task RequeueTruncatedForMedia_大的資料庫在背景找_照樣各重送一次_再連線不重排()
+    {
+        await using var rig = new Rig(media: false);
+        rig.H.OpenStore = (path, device) =>
+        {
+            var store = SyncStore.Open(path, device);
+            store.CheckedOnOpen = false; // 大的檔：開啟時沒有整個檢查
+            return store;
+        };
+        await rig.StartAsync();
+        var c = await rig.NewAsync();
+        var a = rig.Item(c, Tool(Words(40_000, "first")));
+        var b = rig.Item(c, Tool(Words(50_000, "second")));
+        await rig.SettleAsync();
+        var before = new[] { a, b }.ToDictionary(i => i.Id, i => rig.Sent(c, i).Count);
+
+        rig.H.Server.Features = WithMedia;
+        await rig.ReconnectAsync();
+        for (var i = 0; i < 200 && rig.Blobs.Puts.Count < 2; i++)
+        {
+            await Task.Delay(10);
+            await rig.SettleAsync();
+        }
+
+        await rig.SettleAsync(8);
+        foreach (var item in new[] { a, b })
+            BlobRef(rig.Sent(c, item).Skip(before[item.Id]).Should().ContainSingle("各重送一次").Subject, "output")!.Blob.Should().Be(Sha(MaskedOutput(item)));
+        (await rig.H.Inspect(v => v.Store!.LoadTruncatedItems())).Should().BeEmpty();
+
+        var heads = rig.Blobs.Heads;
+        await rig.ReconnectAsync();
+        await rig.SettleAsync();
+        rig.Blobs.Heads.Should().Be(heads, "同一次執行只找一次");
+    }
+
+    [Fact]
     public async Task RequeueTruncatedForMedia_blob以內容婉拒的重排一次後記下來_重新啟動不再重新投影()
     {
         // blob 以內容為由婉拒的項目（例：很多張 base64 的差異卡）以前每次啟動都排進重送，整份紀錄重讀、重新投影，

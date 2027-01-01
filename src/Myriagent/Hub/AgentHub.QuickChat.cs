@@ -185,8 +185,12 @@ internal sealed partial class AgentHub
         PostQuickChatHistory(view);
     }
 
-    /// <summary>現在不能因為超過保留數而刪：有視窗開著它（面板上）、這一輪在執行、背景工作還在跑、等你回應</summary>
-    private bool QuickChatPinned(ConversationState c) => c.ViewIds.Count > 0 || c.Running || HasBackgroundWork(c) || AwaitsUser(c);
+    /// <summary>
+    /// 現在不能因為超過保留數而刪：有視窗開著它（面板上）、瀏覽器版正看著它（瀏覽器版開在這台的沒有 ViewIds：2027-01-01 以前看著看著就被刪掉，
+    /// 獨立視窗跳成空的新對話、打到一半的字也沒了）、這一輪在執行、背景工作還在跑、等你回應
+    /// </summary>
+    private bool QuickChatPinned(ConversationState c)
+        => c.ViewIds.Count > 0 || remoteWatched.Contains(c.Meta.Id) || c.Running || HasBackgroundWork(c) || AwaitsUser(c);
 
     private IEnumerable<QuickChatEntry> QuickChatEntries()
         => conversations.Values.Where(IsKeptQuickChat).Select(c => new QuickChatEntry(c.Meta.Id, c.Meta.UpdatedAt, QuickChatPinned(c)));
@@ -237,12 +241,16 @@ internal sealed partial class AgentHub
 
     /// <summary>
     /// 啟動時（載入對話之前）：臨時對話只留最近 <see cref="QuickChatRules.KeepRecent"/> 則，其餘不載入、資料夾與 CLI 的逐字稿刪掉。
-    /// 回不載入的對話 id（上一版關掉面板就刪、啟動時全刪；full 政策的由同步的重整看到資料夾沒了補送刪除）
+    /// 回不載入的對話 id（上一版關掉面板就刪、啟動時全刪；full 政策的由同步的重整看到資料夾沒了補送刪除）。
+    /// 還在用的不刪，同 <see cref="QuickChatPinned"/>：<paramref name="inUse"/>＝換版前開著獨立視窗、執行中、放開程序的（resume.json，
+    /// ResumeIntentRules.InUse；2027-01-01 以前一律只看時間，釘在桌面上的那一則問過十個別的問題、app 一換版就連同紀錄刪掉，視窗開回來是空的），
+    /// 另外上次結束時還在執行（running.json）、等你回答的也留著
     /// </summary>
-    private HashSet<string> PruneQuickChatsAtLoad(IReadOnlyList<AgentConversation> metas)
+    private HashSet<string> PruneQuickChatsAtLoad(IReadOnlyList<AgentConversation> metas, Func<string, bool>? inUse)
     {
         var dropped = new HashSet<string>(StringComparer.Ordinal);
-        var entries = metas.Where(QuickChatRules.IsEphemeral).Select(m => new QuickChatEntry(m.Id, m.UpdatedAt));
+        var entries = metas.Where(QuickChatRules.IsEphemeral).Select(m => new QuickChatEntry(m.Id, m.UpdatedAt,
+            inUse?.Invoke(m.Id) == true || m.AwaitsAnswer == true || File.Exists(RunningTurnStore.PathFor(store.GetConversationDirectory(m.Id)))));
         foreach (var id in QuickChatRules.Prune(entries))
             dropped.Add(id);
         foreach (var meta in metas.Where(m => dropped.Contains(m.Id)))

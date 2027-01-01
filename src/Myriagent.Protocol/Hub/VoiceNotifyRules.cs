@@ -31,7 +31,7 @@ internal sealed record VoiceLine(string Full, string Head)
 /// </summary>
 internal static class VoiceNotifyRules
 {
-    /// <summary>佇列裡最多等幾句：同時完成很多個對話時，後面的不念（系統通知與未讀照常）</summary>
+    /// <summary>佇列裡最多等幾句通知：同時完成很多個對話時，後面的不念（系統通知與未讀照常）；臨時對話的朗讀不算在內、也不受限</summary>
     public const int MaxPending = 3;
 
     /// <summary>同一句話在這段時間內不重念（同一件事從兩條路徑通知時）</summary>

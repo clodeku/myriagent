@@ -220,7 +220,11 @@ internal sealed class MemoryFuseSettings
 {
     public bool Enabled { get; set; } = true;
 
-    public int WarnMb { get; set; } = 400;
+    /// <summary>
+    /// 告警線：<c>/healthz</c> 變成 degraded、記一則警告。平常一直有電腦在用（等不到閒置修剪）時私有記憶體可能就在 400 MB 上下
+    /// （以前的 400 會一直來回跨，等於沒有告警），GC 自己的硬上限是 512 MB，所以放在兩者加上原生記憶體之間
+    /// </summary>
+    public int WarnMb { get; set; } = 550;
 
     public int KillMb { get; set; } = 700;
 

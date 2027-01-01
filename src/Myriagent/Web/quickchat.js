@@ -245,6 +245,7 @@ class QuickPanel {
       // 宿主關掉或刪除了（例如在歷史清單刪掉面板上這一則、在別的視窗結束；瀏覽器版伺服器重開過，還沒送出的草稿就不在了）：
       // 面板開著就開一個新的
       this.carry = released && isDraftId(released.id) ? released.text : '';
+      ws.dockAutoFocus(this.token, !!(released && released.focused));
       this.request(this.accountId());
     }
     this.paintAccount();

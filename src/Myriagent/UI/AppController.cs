@@ -112,7 +112,7 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         // app 更新前沒送出的草稿（resume.json 列出的）不是殘留：新版要還原它們的附件；resume.json 被別的程式開著、讀不到時（重試幾秒仍不行）這次一個都不刪
         var startupResume = AppUpdateCoordinator.LoadStartupResume(AppPaths.Root);
         var draftLeftovers = ResumeIntentRules.DraftLeftoversToDelete(store.FindDraftLeftovers(), startupResume);
-        Hub = new AgentHub(store, this, Accounts, Cli, Settings);
+        Hub = new AgentHub(store, this, Accounts, Cli, Settings, quickChatInUse: ResumeIntentRules.InUse(startupResume));
         hubRef = Hub;
         // 背景活動日誌：先接上，之後的掛鉤（背景程式、換版、接續）一開始就記得到
         Hub.AttachBackgroundJournal(backgroundJournal);

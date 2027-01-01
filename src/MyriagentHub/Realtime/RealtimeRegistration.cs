@@ -26,6 +26,8 @@ internal static class RealtimeRegistration
                 o.EnableDetailedErrors = false;
                 // 全域過濾器（裝置與瀏覽器 hub 都套用）：每一次呼叫記成閒置修剪的活動，心跳等背景往來不記
                 o.AddFilter<HubActivityFilter>();
+                // 對方已經斷線而取消的呼叫不記成錯誤
+                o.AddFilter<AbortedCallFilter>();
             })
             .AddNewtonsoftJsonProtocol(o => o.PayloadSerializerSettings = SyncJson.Settings)
             .AddHubOptions<DeviceHub>(o =>
@@ -39,6 +41,7 @@ internal static class RealtimeRegistration
             });
         services.AddSingleton<DeviceHubFilter>();
         services.AddSingleton<HubActivityFilter>();
+        services.AddSingleton<AbortedCallFilter>();
         // 伺服器宣告的功能（sync-protocol 14.1）：各工作包以 AddDeviceHubFeature 登記；U2 起 AddHubReleases 宣告 update1
         services.AddSingleton<DeviceHubFeatures>();
         services.AddSingleton<DeviceHubRuntime>();

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Myriagent.Sync;
 using MyriagentHub.Hosting;
 using MyriagentHub.Ops;
+using MyriagentHub.Realtime;
 using MyriagentHub.Tests.Media;
 using MyriagentHub.Tests.TestSupport;
 using Microsoft.AspNetCore.Http;
@@ -210,6 +211,21 @@ public sealed class IdleTrimTests
         activity.InFlight.Should().Be(0);
     }
 
+    [Fact]
+    public async Task 對方已經斷線而取消的呼叫不算錯誤_連線還在時照樣丟出()
+    {
+        var filter = new AbortedCallFilter();
+        using var aborted = new CancellationTokenSource();
+        var call = Invocation(nameof(FakeHub.PublishBatch), aborted.Token);
+
+        await FluentActions.Awaiting(() => filter.InvokeMethodAsync(call, _ => throw new TaskCanceledException()).AsTask())
+            .Should().ThrowAsync<TaskCanceledException>("連線還在：是真的取消");
+        aborted.Cancel();
+        (await filter.InvokeMethodAsync(call, _ => throw new TaskCanceledException())).Should().BeNull();
+        await FluentActions.Awaiting(() => filter.InvokeMethodAsync(call, _ => throw new InvalidOperationException("壞掉")).AsTask())
+            .Should().ThrowAsync<InvalidOperationException>("別的錯誤照樣要看得到");
+    }
+
     /// <summary>接線：最外層的中介程式與 hub 的全域過濾器記活動、ops/status 有 idleTrims 與 gcCommittedMb</summary>
     [Fact]
     public async Task 測試主機_請求與裝置的交握算活動_健康檢查與心跳不算_ops_status有計數()
@@ -276,8 +292,8 @@ public sealed class IdleTrimTests
         return context;
     }
 
-    private static HubInvocationContext Invocation(string method) =>
-        new(new FakeCallerContext(), new ServiceCollection().BuildServiceProvider(), new FakeHub(), typeof(FakeHub).GetMethod(method)!, []);
+    private static HubInvocationContext Invocation(string method, CancellationToken aborted = default) =>
+        new(new FakeCallerContext(aborted), new ServiceCollection().BuildServiceProvider(), new FakeHub(), typeof(FakeHub).GetMethod(method)!, []);
 
     /// <summary>假的 GC：回收之後已提交的空間回到 <see cref="AfterCompaction"/></summary>
     private sealed class FakeHeap : IHubHeapPort
@@ -319,7 +335,7 @@ public sealed class IdleTrimTests
         }
     }
 
-    private sealed class FakeCallerContext : HubCallerContext
+    private sealed class FakeCallerContext(CancellationToken aborted) : HubCallerContext
     {
         public override string ConnectionId => "c1";
 
@@ -331,7 +347,7 @@ public sealed class IdleTrimTests
 
         public override Microsoft.AspNetCore.Http.Features.IFeatureCollection Features { get; } = new Microsoft.AspNetCore.Http.Features.FeatureCollection();
 
-        public override CancellationToken ConnectionAborted => CancellationToken.None;
+        public override CancellationToken ConnectionAborted => aborted;
 
         public override void Abort()
         {

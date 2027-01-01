@@ -20,6 +20,13 @@ internal static class SyncStoreSchema
     public const string RegistryRev = "registry_rev";
     public const string LastHelloAt = "last_hello_at";
     public const string LastSyncAt = "last_sync_at";
+
+    /// <summary>背景檢查（quick_check）上一次通過的時間（Unix 毫秒；StoreIntegrityRules）。舊版不認得、不會讀</summary>
+    public const string IntegrityPassedAt = "integrity_passed_at";
+
+    /// <summary>用的時候 SQLite 報過損毀，或背景檢查沒通過：下次開啟時整個檢查，通過就刪掉這一列</summary>
+    public const string IntegritySuspected = "integrity_suspected";
+
     public const string SchemaMinReader = "schema_min_reader";
 
     // kv 的鍵（v3，WP4.3 的對話發布；計畫 D13、D36）

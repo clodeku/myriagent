@@ -7,7 +7,7 @@ import { post, state, on } from './store.js';
 import { spinner, toast } from './ui.js';
 import { check as checkConnection } from './transport.js';
 import { track, forget } from './cmdtrack.js';
-import { newWaitStep, newWaitView, newWaitRejected, newWaitIndex, NEW_WAIT_SHOW_MS, NEW_WAIT_KEEP_MS } from './liverules.js';
+import { newWaitStep, newWaitView, newWaitRejected, newWaitIndex, newWaitShown, NEW_WAIT_SHOW_MS, NEW_WAIT_KEEP_MS } from './liverules.js';
 
 const TICK_MS = 500;
 /** 伺服器換版重新載入時留給新頁面的那一筆（sessionStorage） */
@@ -34,9 +34,10 @@ function isLive() {
 
 /** 開一份新草稿：送 newConversation 並記著，直到 takeDraft 收到它 */
 export function requestDraft({ accountId = null, paneId, deviceId = null, swap = null, cover = true }) {
-  if (cover) {
+  // 重建的草稿（swap）帶著打到一半的字：不和「＋」或別的草稿互相取代，每一份都要開回來（2027-01-01 以前撞到就丟掉，字跟著不見）
+  if (cover && !swap) {
     // 同一個窗格還在等一樣的（等不到又按一次）：不多開一份。失敗的那一筆再按就是再試一次
-    const same = waits.find((w) => w.cover && !w.unwanted && w.paneId === paneId);
+    const same = waits.find((w) => w.cover && !w.swap && !w.unwanted && w.paneId === paneId);
     if (same && same.accountId === accountId && same.deviceId === deviceId) { if (same.failed) retry(same); return; }
     if (same) cancel(same);
   }
@@ -118,6 +119,11 @@ export function leaveNewWait(paneId) {
   paint();
 }
 
+/** 這個窗格上現在蓋著說明（自動切過來的分頁不要拿走焦點：字會打進蓋住的對話） */
+export function newWaitCovers(paneId) {
+  return waits.some((w) => w.el && w.paneId === paneId);
+}
+
 /** 草稿又換了一次電腦：之前那次的不要了 */
 export function dropSwapsOf(oldId) {
   for (const w of waits.filter((x) => x.swap && x.swap.oldId === oldId && !x.unwanted)) cancel(w);
@@ -164,9 +170,10 @@ function tick() {
 function paint() {
   const live = isLive();
   const now = Date.now();
+  const top = newWaitShown(waits);
   for (const w of waits) {
     if (!w.cover) continue;
-    const v = w.away ? null : newWaitView(w, { live, now });
+    const v = top.has(w) ? newWaitView(w, { live, now }) : null;
     const body = v && host.bodyOf(w.paneId);
     if (!body) { if (w.el) { w.el.remove(); w.el = null; } continue; }
     if (!w.el) w.el = build(w);

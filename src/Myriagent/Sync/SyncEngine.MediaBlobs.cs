@@ -197,6 +197,27 @@ internal sealed partial class SyncEngine
     {
         if (store is not { ConversationTablesReady: true } s || Conversations is null)
             return;
+        // 大的資料庫（開啟時沒有整個檢查的）在背景掃：published_items 可能有近百萬列，剛開機、檔案不在快取裡時掃一次要好幾秒，
+        // 剛連上的同步都在等它，而且多半一筆都沒有
+        if (!s.CheckedOnOpen)
+        {
+            blobRequeueDone = true;
+            blobRequeueWanted = false;
+            ReadStoreInBackground<IReadOnlyList<(string, string)>>("MyriagentSyncScan", SyncStore.ReadTruncatedItems, (found, error, _) =>
+            {
+                if (error is null)
+                {
+                    RequeueTruncated(found!);
+                    RequestBlobPump();
+                    return;
+                }
+
+                Log.Warn($"讀截斷過的項目失敗（下一次連線再試）：{error.Message}");
+                blobRequeueWanted = true;
+            });
+            return;
+        }
+
         IReadOnlyList<(string ConversationId, string ItemId)> truncated;
         try
         {
@@ -210,6 +231,11 @@ internal sealed partial class SyncEngine
 
         blobRequeueDone = true;
         blobRequeueWanted = false;
+        RequeueTruncated(truncated);
+    }
+
+    private void RequeueTruncated(IReadOnlyList<(string ConversationId, string ItemId)> truncated)
+    {
         var added = 0;
         foreach (var key in truncated)
         {

@@ -23,6 +23,9 @@ internal sealed class SyncEngineThread
 
     public SynchronizationContext Context { get; }
 
+    /// <summary>有工作丟出沒接住的例外時另外通知（在這條執行緒上；開始之前設定）</summary>
+    public Action<Exception>? OnError { get; init; }
+
     public bool IsCurrent => Thread.CurrentThread == thread;
 
     /// <summary>執行緒結束了（<see cref="Complete"/> 之後佇列做完）</summary>
@@ -84,6 +87,7 @@ internal sealed class SyncEngineThread
                 {
                     // 引擎的流程都自己接例外；到這裡的是程式錯誤，記下來、執行緒照常
                     Log.Error("同步引擎的工作丟出未處理的例外", ex);
+                    OnError?.Invoke(ex);
                 }
                 finally
                 {

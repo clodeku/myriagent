@@ -8,7 +8,7 @@ namespace Myriagent.Sync;
 /// <summary>sync.db 打不開的原因（引擎停止並提示解除配對後重新配對，設計 3.6）</summary>
 internal enum SyncStoreFailure
 {
-    /// <summary>檔案損毀（quick_check 不是 ok、不是 SQLite 檔、缺表）</summary>
+    /// <summary>檔案損毀（quick_check 不是 ok、不是 SQLite 檔、缺表；大的檔開啟時不跑 quick_check，見 <see cref="StoreIntegrityRules"/>）</summary>
     Corrupt,
 
     /// <summary>較新版的 app 建的、這一版讀不了（schema_min_reader 大於 <see cref="SyncStore.SchemaVersion"/>）</summary>
@@ -184,7 +184,8 @@ internal sealed partial class SyncStore : IDisposable
     }
 
     /// <summary>
-    /// 開既有的 sync.db：不存在→Missing（不建新檔）；quick_check 不是 ok、不是 SQLite 檔、缺表→Corrupt；
+    /// 開既有的 sync.db：不存在→Missing（不建新檔）；quick_check 不是 ok、不是 SQLite 檔、缺表→Corrupt（大的檔開啟時不跑 quick_check，
+    /// 改由引擎之後在背景檢查：<see cref="StoreIntegrityRules"/>）；
     /// schema_min_reader 大於這一版→TooNew；kv 的 device_id 不符→DeviceMismatch。
     /// 都過了才升級結構（<see cref="UpgradeSchema"/>：補上 v2～v4 的表、<c>user_version</c> 補到 <see cref="SchemaVersion"/>）
     /// </summary>
@@ -196,25 +197,34 @@ internal sealed partial class SyncStore : IDisposable
         if (!File.Exists(path))
             throw new SyncStoreException(SyncStoreFailure.Missing, $"同步資料庫不見了：{path}");
         var connection = new SqliteConnection(ConnectionString(path, SyncStoreOpenMode.Open));
+        bool fullCheck;
         try
         {
             try
             {
                 connection.Open();
                 Execute(connection, null, "PRAGMA busy_timeout=3000;");
-                var check = Scalar(connection, null, "PRAGMA quick_check;");
-                if (!string.Equals(check, "ok", StringComparison.Ordinal))
-                    throw new SyncStoreException(SyncStoreFailure.Corrupt, $"同步資料庫損毀（quick_check：{check}）");
-                Execute(connection, null, SyncStoreSchema.ConnectionPragmas);
                 if (!TableExists(connection, "kv"))
                     throw new SyncStoreException(SyncStoreFailure.Corrupt, "同步資料庫缺少 kv 表");
+                var suspected = Scalar(connection, null, $"SELECT value FROM kv WHERE key = '{SyncStoreSchema.IntegritySuspected}';") is { Length: > 0 };
+                fullCheck = StoreIntegrityRules.CheckOnOpen(new FileInfo(path).Length, suspected);
+                if (fullCheck)
+                {
+                    var check = Scalar(connection, null, "PRAGMA quick_check;");
+                    if (!string.Equals(check, "ok", StringComparison.Ordinal))
+                        throw new SyncStoreException(SyncStoreFailure.Corrupt, $"同步資料庫損毀（quick_check：{check}）");
+                    if (suspected)
+                        Execute(connection, null, $"DELETE FROM kv WHERE key = '{SyncStoreSchema.IntegritySuspected}';");
+                }
+
+                Execute(connection, null, SyncStoreSchema.ConnectionPragmas);
             }
             catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteCorrupt or SqliteNotADatabase)
             {
                 throw new SyncStoreException(SyncStoreFailure.Corrupt, $"同步資料庫損毀（SQLite {ex.SqliteErrorCode}）", ex);
             }
 
-            var store = new SyncStore(connection, path) { FaultInjection = faultInjection };
+            var store = new SyncStore(connection, path) { FaultInjection = faultInjection, CheckedOnOpen = fullCheck };
             var minReader = store.GetKv(SyncStoreSchema.SchemaMinReader);
             if (!int.TryParse(minReader, NumberStyles.None, CultureInfo.InvariantCulture, out var min))
                 throw new SyncStoreException(SyncStoreFailure.Corrupt, "同步資料庫沒有結構版本");

@@ -32,7 +32,7 @@ export async function runNewConversation(ctx) {
       vp: { w: 390, h: 844 }, hasTouch: true, dpr: 3, userAgent,
       init: (r) => LF.liveBrowserInit(NOW, Object.assign({ mode: r && r.mode, layout: o.layout || layoutOf([IDLE], IDLE) }, o.init)),
       hub: (hub) => {
-        hub.onCmd('open', (cmd) => ({ push: [LF.conversationMessage(NOW, cmd.conversationId, '整理報表', { header: {} })] }));
+        hub.onCmd('open', (cmd) => (o.onOpen && o.onOpen(cmd)) || { push: [LF.conversationMessage(NOW, cmd.conversationId, '整理報表', { header: {} })] });
         hub.onCmd('newConversation', (cmd) => {
           const draft = LF.draftMessage(NOW, LF.draftId(100 + (++drafts)), { paneId: cmd.paneId, deviceId: cmd.deviceId || null });
           return o.reply ? o.reply(cmd, draft) : { push: [draft] };
@@ -161,6 +161,47 @@ export async function runNewConversation(ctx) {
     await done(app, 'hubMobileNewConversationLeave', !!wait && !!other && sent(app) === 0 && !end.wait && end.active === other.active && end.tabs.length === 2, { wait, other, end, sent: sent(app) });
   };
 
+  // 打到一半的草稿、斷線、又按「＋」，連回來時伺服器已經沒有那份草稿（重啟過、斷線超過兩分鐘）：草稿重建、字還在，按的新對話也照開
+  const draftText = async () => {
+    const gone = new Set();
+    const app = await open('draft-text', { onOpen: (cmd) => (gone.has(cmd.conversationId) ? { push: [{ type: 'conversationClosed', conversationId: cmd.conversationId }] } : null) });
+    await plus(app);
+    const first = await waitFor(app, opened, 3000);
+    gone.add(first.active);
+    await app.page.locator('#workspace section.conv:visible .cinput').first().fill('打到一半的字');
+    app.hub.hangNext(99);
+    app.hub.drop();
+    await sleep(400);
+    await plus(app);
+    const wait = await waitFor(app, (s) => s.wait && !s.drawer, 3000);
+    app.hub.releaseHung();
+    const s = await waitFor(app, (x) => !x.wait && draftTabs(x).length === 2 && !draftTabs(x).includes(first.active), 9000);
+    const texts = () => app.page.evaluate(() => [...document.querySelectorAll('#workspace section.conv .cinput')].map((t) => t.value).filter(Boolean));
+    const kept = await until(async () => { const t = await texts(); return t.length ? t : null; }, 2000);
+    await done(app, 'hubMobileNewConversationDraftKept', !!wait && !!s && JSON.stringify(kept) === JSON.stringify(['打到一半的字']) && sent(app) === 3, { first, wait, s, now: await st(app), kept, texts: await texts(), sent: sent(app) });
+  };
+
+  // 送出第一則時斷線、再按「＋」：連回來時草稿換成正式對話（replacedBy），不能順便把等著的新對話取消掉
+  const swapKept = async () => {
+    const real = LF.convId(60);
+    const swapped = new Set();
+    const app = await open('swap-kept', { onOpen: (cmd) => (swapped.has(cmd.conversationId) ? { push: [{ type: 'conversationClosed', conversationId: cmd.conversationId, replacedBy: real }] } : null) });
+    await plus(app);
+    const first = await waitFor(app, opened, 3000);
+    swapped.add(first.active);
+    app.hub.hangNext(99);
+    app.hub.drop();
+    await sleep(400);
+    await plus(app);
+    const wait = await waitFor(app, (s) => s.wait && !s.drawer, 3000);
+    app.hub.releaseHung();
+    const s = await waitFor(app, (x) => !x.wait && x.tabs.includes(real) && draftTabs(x).length === 2 && !x.tabs.includes(first.active), 9000);
+    await sleep(400);
+    const end = await st(app);
+    const closes = app.hub.cmds('close').map((c) => c.cmd.conversationId);
+    await done(app, 'hubMobileNewConversationSwapKept', !!wait && !!s && !end.wait && end.tabs.length === 3 && end.tabs.includes(real) && end.active !== first.active && closes.length === 0 && sent(app) === 2, { first, wait, s, end, closes, sent: sent(app) });
+  };
+
   // 五、伺服器不接受：說原因、可以再試一次
   const rejected = async () => {
     const app = await open('rejected');
@@ -204,8 +245,8 @@ export async function runNewConversation(ctx) {
       && !!wait2 && !!gone && gone.active === s.active && !!closed3 && draftTabs(end).length === 1 && app.hub.connections.length === 1, { fail, s, closes, ids, wait2, gone, closed3, end, connections: app.hub.connections.length });
   };
 
-  const all = { normal, empty, pick, reconnecting, dead, frozen, leave, rejected, noReply };
+  const all = { normal, empty, pick, reconnecting, dead, frozen, leave, draftText, swapKept, rejected, noReply };
   await Promise.all(Object.entries(all).map(([k, f]) => f().catch((e) => check(nm('hubMobileNewConversation:' + k), false, { error: String(e.stack || e).slice(0, 600) }))));
 }
 
-export const NEW_CONVERSATION_CHECKS = ['hubMobileNewConversation', 'hubMobileNewConversationEmpty', 'hubMobileNewConversationPickDevice', 'hubMobileNewConversationReconnect', 'hubMobileNewConversationDeadSocket', 'hubMobileNewConversationFrozen', 'hubMobileNewConversationLeave', 'hubMobileNewConversationRejected', 'hubMobileNewConversationNoReply'];
+export const NEW_CONVERSATION_CHECKS = ['hubMobileNewConversation', 'hubMobileNewConversationEmpty', 'hubMobileNewConversationPickDevice', 'hubMobileNewConversationReconnect', 'hubMobileNewConversationDeadSocket', 'hubMobileNewConversationFrozen', 'hubMobileNewConversationLeave', 'hubMobileNewConversationDraftKept', 'hubMobileNewConversationSwapKept', 'hubMobileNewConversationRejected', 'hubMobileNewConversationNoReply'];

@@ -1033,17 +1033,32 @@ export function newWaitRejected(code) {
 /**
  * 收到新草稿（conversation 帶 paneId、isDraft）：是在等的哪一筆。list 依送出的順序，每筆 { paneId, deviceId, accountId, unwanted }
  * （unwanted＝取消了、或補送過所以可能多回來的一份：收到就關掉）。先找窗格、電腦、帳戶都對得上的——要的優先、不要的其次；
- * 再找只有窗格與電腦對得上而且要的（伺服器找不到指定的帳戶時會換一個）。沒帶電腦的不比電腦。回索引，沒有是 -1
+ * 再找只有窗格與電腦對得上而且要的（伺服器找不到指定的帳戶時會換一個）。沒帶電腦的不比電腦；被伺服器拒絕的（rejected，等使用者按
+ * 「再試一次」）不會有回覆，不算。回索引，沒有是 -1
  */
 export function newWaitIndex(list, { paneId, deviceId, accountId } = {}) {
   if (!Array.isArray(list)) return -1;
-  const near = (w) => w.paneId === paneId && (!w.deviceId || !deviceId || w.deviceId === deviceId);
+  const near = (w) => !w.rejected && w.paneId === paneId && (!w.deviceId || !deviceId || w.deviceId === deviceId);
   const exact = (w) => near(w) && (!w.accountId || !accountId || w.accountId === accountId);
   for (const test of [(w) => exact(w) && !w.unwanted, (w) => exact(w) && w.unwanted, (w) => near(w) && !w.unwanted]) {
     const i = list.findIndex(test);
     if (i >= 0) return i;
   }
   return -1;
+}
+
+/**
+ * 同一個窗格有好幾筆在等（按了「＋」、伺服器重開後重建的草稿）：說明只顯示一塊。開不起來的優先（要使用者按再試一次），不然是最後要的那一筆。
+ * 收起來的（away）、取消的不算。回要顯示的那幾筆（Set）
+ */
+export function newWaitShown(list) {
+  const top = new Map();
+  for (const w of Array.isArray(list) ? list : []) {
+    if (!w.cover || w.away || w.unwanted) continue;
+    const cur = top.get(w.paneId);
+    if (!cur || w.failed || !cur.failed) top.set(w.paneId, w);
+  }
+  return new Set(top.values());
 }
 
 /**

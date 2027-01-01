@@ -17,7 +17,7 @@ internal enum FuseAction
     Kill,
 }
 
-/// <summary>記憶體保險絲的純函式規則（9.10）：私有記憶體 &gt;400 MB 告警；&gt;700 MB 持續 5 分鐘就以非 0 結束碼退出，交給 SCM 失敗動作（Mac 是 launchd 的 KeepAlive）重啟</summary>
+/// <summary>記憶體保險絲的純函式規則（9.10）：私有記憶體超過 WarnMb（預設 550 MB）告警；超過 KillMb（700 MB）持續 5 分鐘就以非 0 結束碼退出，交給 SCM 失敗動作（Mac 是 launchd 的 KeepAlive）重啟</summary>
 internal static class MemoryFuseRules
 {
     public static (FuseState State, FuseAction Action) Evaluate(FuseState state, long privateMb, long now, MemoryFuseSettings settings)
