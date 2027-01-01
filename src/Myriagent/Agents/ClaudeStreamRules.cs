@@ -2491,7 +2491,7 @@ internal sealed partial class ClaudeStreamParser
 
     /// <summary>
     /// 最近幾次工具呼叫要做什麼（tool_use_id →「工具：內容」；主對話與子代理的都記）：permission_denied 只帶 tool_use_id，提示要列出被擋下的動作。
-    /// 擋下緊接在呼叫之後，所以只留最近的；不進檢查點——接回時從這一輪的開頭重播，這一輪的呼叫會再看到一次
+    /// 擋下緊接在呼叫之後，所以只留最近的；只進一輪中途的檢查點（一輪結束時記的不必：接回時從這一輪的開頭重播，這一輪的呼叫會再看到一次）
     /// </summary>
     private readonly Dictionary<string, string> recentActions = new(StringComparer.Ordinal);
     private readonly Queue<string> recentActionOrder = new();

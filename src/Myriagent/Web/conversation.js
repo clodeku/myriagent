@@ -588,9 +588,9 @@ export class ConvView {
     this.turnSumEl = h('div', { class: 'turn-sum', role: 'status', hidden: true });
     this.composer.el.prepend(this.turnSumEl);
     // 〔遠端〕伺服器換版、網頁自動重新載入之前沒送出的字（liveview.takeReloadDraft）：填回輸入框；
-    // 伺服器草稿另記帳戶與電腦（標頭還沒到、新版的伺服器已經沒有這個草稿時，workspace 照它們重開）
+    // 伺服器草稿另記帳戶、電腦與選好的設定（標頭還沒到、新版的伺服器已經沒有這個草稿時，workspace 照它們重開）
     const saved = takeReloadDraft(this.id);
-    this.reloadHeader = saved && (saved.accountId || saved.deviceId) ? { accountId: saved.accountId, deviceId: saved.deviceId } : null;
+    this.reloadHeader = saved && (saved.accountId || saved.deviceId) ? { ...saved.carry, accountId: saved.accountId, deviceId: saved.deviceId } : null;
     if (saved) this.composer.restoreText(saved.text);
     // 執行列（宿主的 launchStatus；只有桌面這台的對話）：工作資料夾是視窗程式專案時，標題列第二行 git 晶片後面的啟動、暫停、停止、
     // 重新建置並執行；輸出面板在輸入區最上方展開

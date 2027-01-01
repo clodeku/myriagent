@@ -772,6 +772,9 @@ internal sealed partial class AgentHub
         AfterRestartStep(provider);
         // 關閉期間的送出（DeferSendDuringRestart）：現在以新版啟動
         ResumeSendAfterRestart(c);
+        // 關閉期間跑完的背景指令、留守的背景工作的結果（那時送不出接續訊息，先留著）：現在交給代理
+        if (!ResumeBackgroundContinue(c))
+            ContinueAfterCarried(c);
     }
 
     /// <summary>目前的程序已不在（中樞關掉、停下、或它自己結束）；instance 不是目前的實例（之後又開了新程序）就不動</summary>

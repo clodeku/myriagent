@@ -4,7 +4,7 @@
 .sched[hidden] { display: none; }
 @media (max-width: 1100px) { .sched { grid-template-columns: minmax(0, 1fr) 340px; } }
 @media (max-width: 860px) { .sched { grid-template-columns: 1fr; } .sch-side { border-left: 0; border-top: 1px solid var(--border); } }
-.sch-main { min-width: 0; overflow-y: auto; padding: 20px 24px 40px; }
+.sch-main { min-width: 0; overflow-y: auto; padding: 20px 24px 40px; container: sch-main / inline-size; }
 .sch-side { min-width: 0; overflow-y: auto; border-left: 1px solid var(--border); background: var(--bg-app); padding: 16px 18px 40px; }
 
 /* 頂端「排程」鈕右上角的失敗數 */
@@ -115,26 +115,30 @@
 .sch-agent .ic:last-child { width: 12px; height: 12px; opacity: .7; }
 .sch-empty { display: flex; align-items: center; gap: 8px; padding: 18px 4px; color: var(--text-3); font-size: 13px; }
 .sch-empty.err { color: var(--red); }
-@media (max-width: 1280px) {
+/* 窄的時候少列幾欄：看清單自己有多寬（右邊的明細佔掉 340 或 420px），不看視窗——以前照視窗寬度，1281～1370、1181～1250 這幾段
+   欄位放不下，「交給代理」被切掉一半（2027-01-01）。門檻＝那一種欄寬的下限合計＋最後一欄實際比下限寬的部分 */
+@container sch-main (max-width: 950px) {
   .sch-table { grid-template-columns: 34px minmax(140px, 1.4fr) minmax(100px, 1fr) minmax(100px, .9fr) 80px minmax(100px, 1fr) minmax(150px, auto); }
   .sch-row > :nth-child(5) { display: none; }
 }
 /* 更窄：「交給代理」只留圖示（按鈕有提示），再窄就不列誰建立的——以前最後一欄超出表格，按鈕被切掉一截 */
-@media (max-width: 1180px) {
+@container sch-main (max-width: 810px) {
   .sch-table { grid-template-columns: 30px minmax(110px, 1.4fr) minmax(90px, 1fr) minmax(84px, .9fr) 64px minmax(84px, 1fr) minmax(88px, auto); column-gap: 8px; }
   .sch-acts .sch-agent > span:not(.ic) { display: none; }
 }
-@media (max-width: 980px) {
+@container sch-main (max-width: 615px) {
   .sch-table { grid-template-columns: 30px minmax(110px, 1.4fr) minmax(90px, 1fr) minmax(84px, .9fr) 64px minmax(88px, auto); }
   .sch-row > :nth-child(7) { display: none; }
 }
-/* 手機：只列名稱、上次、下次；何時與操作點進去看明細 */
+/* 手機（與明細旁邊只剩一條的清單）：只列名稱、上次、下次；何時與操作點進去看明細 */
+@container sch-main (max-width: 515px) {
+  .sch-table { grid-template-columns: 20px minmax(0, 1.6fr) minmax(76px, 1fr) minmax(52px, auto); }
+  .sch-row > :is(:nth-child(3), :nth-child(8)) { display: none; }
+}
 @media (max-width: 560px) {
   .sch-main { padding: 16px 14px 32px; }
   .sch-head { flex-wrap: wrap; }
   .sch-head h1 { white-space: nowrap; }
-  .sch-table { grid-template-columns: 20px minmax(0, 1.6fr) minmax(76px, 1fr) minmax(52px, auto); }
-  .sch-row > :is(:nth-child(3), :nth-child(8)) { display: none; }
 }
 
 /* 明細：四角的角框畫在內容外面（右欄的內距裡），不壓到標題的燈與最後一行字 */

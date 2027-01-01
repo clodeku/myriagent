@@ -33,6 +33,8 @@ internal static class CommandRegistration
         // 遠端執行指令（sync-protocol 14.11）：宣告 exec1；remoteExec 照上面的路由簽發，輸出與停止經 ExecRelays 轉送（裝置 hub 的 ExecOutput／ExecCancel）
         services.AddDeviceHubFeature(DeviceFeatureRules.Exec1);
         services.TryAddSingleton<ExecRelays>();
+        // 登記寫檔、重新啟動後接著轉送；發起的電腦連回來時補送（2027-01-01：以前每次部署都會停掉各台正在執行的遠端指令）
+        services.AddHostedService(sp => sp.GetRequiredService<ExecRelays>());
         // 遠端桌面（sync-protocol 14.16）：deskOpen 照上面的路由簽發，之後的封包經 DeskRelays 轉送（裝置 hub 的 DeskUp、瀏覽器的 desk）；desk1 在 HubApplication 最後宣告
         services.TryAddSingleton<IDeskBrowserSender, GatewayDeskBrowserSender>();
         services.TryAddSingleton<DeskRelays>();

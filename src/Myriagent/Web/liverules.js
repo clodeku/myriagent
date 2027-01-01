@@ -719,12 +719,15 @@ export function reloadPlan({ hasUnsentInput, dialogOpen, busy, editing, hidden, 
 function reloadDraftOf(d) {
   if (!isObj(d) || !(isConversationId(d.conversationId) || isDraftId(d.conversationId))) return null;
   if (typeof d.text !== 'string' || !d.text.trim()) return null;
-  return { conversationId: d.conversationId, text: d.text, accountId: str(d.accountId), deviceId: str(d.deviceId) };
+  const out = { conversationId: d.conversationId, text: d.text, accountId: str(d.accountId), deviceId: str(d.deviceId) };
+  const carry = draftCarry(d.carry);
+  if (carry) out.carry = carry;
+  return out;
 }
 
 /**
  * 重新載入前要存下的輸入框草稿（workspace.draftTexts 的 [{conversationId, text}]，伺服器草稿另帶 accountId、deviceId）：
- * 合格的才留（reloadDraftOf），同一個對話只留第一筆，最多 MAX_RELOAD_DRAFTS 筆。回 JSON 字串；沒有要存的回 null
+ * 草稿選好的設定在 carry（draftCarry）；合格的才留（reloadDraftOf），同一個對話只留第一筆，最多 MAX_RELOAD_DRAFTS 筆。回 JSON 字串；沒有要存的回 null
  */
 export function reloadDraftsJson(drafts) {
   const out = [];
@@ -739,7 +742,7 @@ export function reloadDraftsJson(drafts) {
   return out.length ? JSON.stringify(out) : null;
 }
 
-/** 讀回重新載入前存下的草稿（字串）：對話 id → {text, accountId, deviceId}；不是 JSON 陣列、形狀不對的一律略過 */
+/** 讀回重新載入前存下的草稿（字串）：對話 id → {text, accountId, deviceId, carry?}；不是 JSON 陣列、形狀不對的一律略過 */
 export function parseReloadDrafts(raw) {
   const map = new Map();
   if (typeof raw !== 'string' || !raw) return map;
@@ -753,7 +756,8 @@ export function parseReloadDrafts(raw) {
   for (const item of list) {
     const d = reloadDraftOf(item);
     if (!d || map.has(d.conversationId)) continue;
-    map.set(d.conversationId, { text: d.text, accountId: d.accountId, deviceId: d.deviceId });
+    const { conversationId, ...rest } = d;
+    map.set(conversationId, rest);
     if (map.size >= MAX_RELOAD_DRAFTS) break;
   }
   return map;
@@ -1059,6 +1063,15 @@ export function newWaitShown(list) {
     if (!cur || w.failed || !cur.failed) top.set(w.paneId, w);
   }
   return new Set(top.values());
+}
+
+/** 草稿選好的設定（draftCarryOver 用得到的那幾個標頭欄位）：換電腦、伺服器重開後重建時帶到新草稿；都沒有回 null */
+export function draftCarry(header) {
+  if (!isObj(header)) return null;
+  const out = {};
+  for (const k of ['model', 'effort', 'permission', 'workingDirectory', 'title']) if (str(header[k])) out[k] = header[k];
+  if (header.customFolder === true) out.customFolder = true;
+  return Object.keys(out).length ? out : null;
 }
 
 /**

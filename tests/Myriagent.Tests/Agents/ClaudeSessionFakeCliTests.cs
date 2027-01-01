@@ -441,6 +441,12 @@ public abstract class ClaudeSessionFakeCliTestsBase : IDisposable
                     Emit '{"type":"stream_event","event":{"type":"content_block_stop","index":1},"parent_tool_use_id":null}'
                     Emit '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":20}},"parent_tool_use_id":null}'
                     Emit '{"type":"stream_event","event":{"type":"message_stop"},"parent_tool_use_id":null}'
+                    if ($env:FAKE_HUGE) {
+                        # a very long turn (field case 2027-01-01): more output than the agent host client is willing to hold
+                        $noise = '{"type":"system","subtype":"noise","text":"' + ('y' * 1048576) + '"}'
+                        for ($i = 0; $i -lt [int]$env:FAKE_HUGE; $i++) { Emit $noise }
+                        Say 'noise done'
+                    }
                     while (-not (Test-Path (Join-Path $env:FAKE_GATE 'tool'))) { Start-Sleep -Milliseconds 50 }
                     Emit '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_h2","content":"built ok"}]},"parent_tool_use_id":null}'
                     Say 'all done'

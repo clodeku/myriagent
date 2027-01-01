@@ -6,7 +6,7 @@ import { post, state, accountOf, summaryOf, emit, on as onEvent, isHub, isCollab
 import { spinner } from './ui.js';
 import { ConvView } from './conversation.js';
 import { moveInputHistory } from './composer.js';
-import { keepOnRestore, awaitsList, isDraftId, draftCarryOver, layoutDeviceFields, backgroundWaiting, openPlan } from './liverules.js';
+import { keepOnRestore, awaitsList, isDraftId, draftCarry, draftCarryOver, layoutDeviceFields, backgroundWaiting, openPlan } from './liverules.js';
 import * as live from './liveview.js';
 import { initNewWaits, requestDraft, takeDraft, resendNewWaits, leaveNewWait, newWaitCovers, dropSwapsOf, takeKeptNewWait } from './newwait.js';
 import { isFlashing, stopFlash } from './attnflash.js';
@@ -1058,8 +1058,9 @@ export function handleConversation(msg) {
       incoming.delete(id);
       if (p && p.id === inc.paneId && typeof inc.index === 'number') at = Math.max(0, Math.min(inc.index, p.tabs.length));
     }
-    const swap = wanted && wanted.swap && paneById(wanted.swap.paneId) === p ? wanted.swap : null;
-    if (swap) {
+    // 等的時候那個窗格被關掉了：開在別的窗格，打到一半的字與選好的設定照樣帶過去（2027-01-01 以前整個不見）
+    const swap = (wanted && wanted.swap) || null;
+    if (swap && p && paneById(swap.paneId) === p) {
       // 換電腦：放在舊草稿的位置（舊草稿稍後關掉）；伺服器重開後的重建：放回原本的位置
       const oldAt = swap.oldId ? p.tabs.indexOf(swap.oldId) : -1;
       at = oldAt >= 0 ? oldAt : Math.min(swap.index, p.tabs.length);
@@ -1075,7 +1076,11 @@ export function handleConversation(msg) {
     activateTab(p.id, id, true, true);
     pendingSwitch = null;
     if (swap && swap.oldId) finishDraftSwitch(swap, id, msg.header);
-    else if (swap && swap.text) cv.restoreText(swap.text);
+    else if (swap) {
+      // 伺服器重開後重建的草稿：選好的模型、強度、權限、資料夾與名稱也帶過去（以前只有字回來，按送出就用預設的設定跑）
+      for (const c of draftCarryOver(swap.carry, msg.header, id)) post(c);
+      if (swap.text) cv.restoreText(swap.text);
+    }
   } else {
     cv.load(msg);
     if (!msg.reload && pendingSwitch && pendingSwitch.id === id) pendingSwitch = null;
@@ -1173,7 +1178,7 @@ function replaceDraft(id, newId) {
 
 /**
  * 〔遠端〕伺服器重開過（草稿只在伺服器記憶體）：重新 init 之後重送 open 的草稿收到 conversationClosed、輸入框又有字，
- * 就在同一個窗格、同一個位置以同帳戶、同電腦開新草稿，回來之後還原字（每個草稿最多一次）。回 true＝已處理
+ * 就在同一個窗格、同一個位置以同帳戶、同電腦開新草稿，回來之後還原選好的設定與字（每個草稿最多一次）。回 true＝已處理
  */
 function recreateDraft(id) {
   const cv = convs.get(id);
@@ -1181,11 +1186,11 @@ function recreateDraft(id) {
   if (!isHub || !isDraftId(id) || !reopenedDrafts.has(id) || recreatedDrafts.has(id) || !cv || !p) return false;
   const text = cv.composer.ta.value;
   if (!text.trim()) return false;
-  // 重新載入之後（伺服器換版）標頭還沒到就收到 conversationClosed：用重新載入前記下的帳戶與電腦（ConvView 的 reloadHeader）
+  // 重新載入之後（伺服器換版）標頭還沒到就收到 conversationClosed：用重新載入前記下的帳戶、電腦與設定（ConvView 的 reloadHeader）
   const hd = cv.header || cv.reloadHeader || {};
   reopenedDrafts.delete(id);
   recreatedDrafts.add(id);
-  const swap = { paneId: p.id, index: p.tabs.indexOf(id), text };
+  const swap = { paneId: p.id, index: p.tabs.indexOf(id), text, carry: draftCarry(hd) };
   const wasActive = p.active === id;
   closeTab(id, { notify: false, keepPane: true });
   sendNewConversation(hd.accountId || null, p.id, hd.deviceId || null, swap, wasActive);

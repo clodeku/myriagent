@@ -98,8 +98,9 @@ internal sealed partial class AgentHub
         {
             sent["queued"] = c.Running;
             Log.Info($"對話 {callerId} 經 myriagent-remote send 送訊息到這台的對話 {c.Meta.Id}（{request.Command!.Length} 字）");
-            _ = SendAsync(new ScheduleEchoView(this), c, text);
-            return sent;
+            return await SendAutomaticAsync("myriagent-remote:send", c, text) is { } refused
+                ? CliError(RemoteExecPipeRules.ErrorRejected, $"訊息沒有送出：{refused}")
+                : sent;
         }
 
         if (!target!.Online)

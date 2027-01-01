@@ -1042,6 +1042,9 @@ internal sealed partial class CodexAgentSession : IAgentSession
         }
 
         var result = currentParser.Parse(line, mainThread);
+        // 一輪中途：檢查點定期往前移（一輪結束的那一行在處理完之後另外記）
+        if (result.TurnCompleted == null)
+            AdvanceCheckpoint(source, currentParser);
         if (result.Response is { } response)
         {
             if (response.Id.Type == JTokenType.Integer && responses.TryRemove(response.Id.Value<long>(), out var pending))

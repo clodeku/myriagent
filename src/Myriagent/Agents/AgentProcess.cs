@@ -270,8 +270,9 @@ internal sealed partial class AgentProcess : IDisposable
     /// 同 Start：事件掛好後呼叫 BeginReading。接不回去丟 <see cref="AgentHostUnavailableException"/>
     /// </summary>
     /// <param name="replayFrom">
-    /// 從這個 stdout 位移（會話的檢查點，要在放開時的位移之前、主機還留著）開始補送：到放開的位移為止是上一個 app 已經處理過的，
-    /// 會話只拿來重建解析器的狀態（<see cref="StdoutOffset"/> 不超過 state.OutOffset 的行）。null＝從放開的位移接著讀
+    /// 從這個 stdout 位移（會話的檢查點，要主機還留著）開始補送：到放開的位移為止是上一個 app 已經處理過的，
+    /// 會話只拿來重建解析器的狀態（<see cref="StdoutOffset"/> 不超過 state.OutOffset 的行）。剛好等於放開的位移就沒有要重播的，
+    /// 但檢查點照樣有效：之後的輸出也從那裡起留著。null＝沒有檢查點，從放開的位移接著讀
     /// </param>
     public static AgentProcess Attach(IAgentProcessHost host, AgentProcessDetachState state, long? replayFrom = null)
     {
@@ -280,10 +281,11 @@ internal sealed partial class AgentProcess : IDisposable
         var attached = new AgentProcess(new HostedBackend(hosted)) { ProcessId = hosted.ProcessId, InstanceId = state.InstanceId };
         Interlocked.Exchange(ref attached.pipeBytes, state.PipeBytes);
         if (from < state.OutOffset)
-        {
             attached.replayUntil = state.OutOffset;
-            hosted.HoldOutputFrom(from);   // 重播的那一段先留著：會話接好之後自己移動下限
-        }
+        // 檢查點之後的輸出繼續留著，會話接好之後自己移動下限。沒有要重播的也要留（2027-01-01：以前只在有得重播時留，
+        // 閒置時放開的對話接回之後，接下來的那一輪到結束為止都被當成「輸出太多、檢查點被放掉」，再也放不開）
+        if (replayFrom != null && from == replayFrom)
+            hosted.HoldOutputFrom(from);
         return attached;
     }
 

@@ -325,6 +325,10 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     internal IReadOnlyList<string> GetQueue(string conversationId)
         => conversations.TryGetValue(conversationId, out var c) ? c.Queue.Select(q => q.Text).ToList() : Array.Empty<string>();
 
+    /// <summary>排隊中的訊息的 id（測試用）</summary>
+    internal IReadOnlyList<string> GetQueueIds(string conversationId)
+        => conversations.TryGetValue(conversationId, out var c) ? c.Queue.Select(q => q.Id).ToList() : Array.Empty<string>();
+
     internal bool IsRunning(string conversationId) => conversations.TryGetValue(conversationId, out var c) && c.Running;
 
     /// <summary>最近建立的草稿（實機探針用：送出 newConversation 後取得它的 id）</summary>
@@ -1332,7 +1336,9 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         // /btw：旁支提問，不送給代理、不排佇列、執行中也照問（AgentHub.SideQuestion.cs）
         if (TryHandleSideQuestion(view, c, text, remoteOrigin))
             return;
-        if (c.ImportingCount > 0)
+        // 中樞自己發的（AgentHub.AutoSend.cs）：和使用者輸入區的附件無關
+        var auto = view as AutoSendView;
+        if (c.ImportingCount > 0 && auto == null)
         {
             RejectSend(view, c, restorable ? text : null, "附件還在處理中，請稍候");
             return;
@@ -1354,7 +1360,7 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
         else
         {
             // 遠端只帶網頁上傳的附件（WP4.7 計畫步 13，AgentHub.RemoteFiles.cs），本機使用者自己附的留在輸入區
-            attachments = clear ? new List<AgentAttachment>() : remoteOrigin == null ? c.PendingAttachments.ToList() : RemoteUploadedPending(c);
+            attachments = clear || auto != null ? new List<AgentAttachment>() : remoteOrigin == null ? c.PendingAttachments.ToList() : RemoteUploadedPending(c);
         }
 
         // 送進代理的來源（D19、D20）：遠端的一律是這次指令的；本機按送出時，被 HoldRemoteSend 留下過的那則（本機看過提示）當成本機的訊息
@@ -1429,10 +1435,12 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             // 執行中：訊息直接插進這一輪（代理下一步就讀到；遠端送來的插之前以現在的模式與政策重查）；插不進去或不允許的
             // 就留在佇列，這一輪正常完成後自動送出（遠端的帶著來源，Id 是 "r"＋cid，送出前經 HoldRemoteSend 重查；輸入區由 SteerQueuedAsync 更新）
             c.Queue.Add(new QueuedMessage { Text = text, Attachments = attachments, RemoteOrigin = origin, DisplayText = displayText });
+            auto?.Accept();
             await SteerQueuedAsync(c);
             return;
         }
 
+        auto?.Accept();
         await SendCoreAsync(c, text, attachments, answerFor: fromQueue?.AnswerFor, displayText: fromQueue?.DisplayText ?? displayText, remoteOrigin: origin);
     }
 
@@ -1643,6 +1651,12 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
     /// <param name="text">退回給輸入框的原文；null＝不送 sendRejected（從佇列接著送的那則還在佇列裡）</param>
     private void RejectSend(IAgentView view, ConversationState c, string? text, string? message)
     {
+        if (view is AutoSendView auto)
+        {
+            // 中樞自己發的：告訴呼叫的人（文字不放進輸入框：是 app 組的，不是使用者打的）
+            auto.Reject(message ?? "訊息沒有送出");
+            return;
+        }
         if (view is RemoteResponseView)
         {
             // 遠端：形狀照舊（伺服器照型錄的輸出白名單轉給發起的瀏覽器或電腦）；沒有文字（只附檔）不送
@@ -3520,6 +3534,8 @@ internal sealed partial class AgentHub : IDisposable, ICliUpdateParticipant
             SaveLater(saveLater);
         // 沒人看、停下夠久的對話：紀錄從記憶體放掉，之後要用再讀（AgentHub.ItemsUnload.cs）
         TickItemsUnload(now);
+        // 背景指令跑完時剛好送不出接續訊息的（程序正在重開、CLI 正在更新）：現在送（AgentHub.Background.cs）
+        TickBackgroundContinue();
         // 換帳戶時留著跑背景工作的舊程序：漏掉的事件補檢查、還沒交給代理的結果在對話閒置時交（AgentHub.Carried.cs）
         TickCarried();
         // 選了帳戶、在等背景工作結束才換的閒置對話：背景工作都結束了就換過去（AgentHub.AccountSwitch.cs）

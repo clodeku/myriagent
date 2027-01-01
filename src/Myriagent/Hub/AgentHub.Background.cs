@@ -151,14 +151,28 @@ internal sealed partial class AgentHub
             ContinueAfterBackground(c);
     }
 
+    /// <summary>自動接續的上限用的時鐘（UTC；測試換掉）</summary>
+    internal Func<DateTime> BackgroundContinueClock { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>
+    /// 維護時：閒置、還留著跑完的背景指令沒有接續的對話（跑完的那一刻程序正在重開或放開，<see cref="ContinueAfterBackground"/> 先留著）再試一次。
+    /// 以前只有放開與接回的路徑會補，CLI 換版關掉閒置程序的那一段跑完的就一直沒有人接續（2027-01-01）
+    /// </summary>
+    private void TickBackgroundContinue()
+    {
+        foreach (var c in conversations.Values.Where(c => c.PendingBackgroundFinished.Count > 0).ToList())
+            ResumeBackgroundContinue(c);
+    }
+
+    private bool ResumeBackgroundContinue(ConversationState c)
+        => !disposed && IsLive(c) && !c.Running && !IsCliUpdateBlocking(c.Meta.Provider) && c.OverloadRetryTicket == 0 && c.Meta.QuotaWait == null
+           && ContinueAfterBackground(c);
+
     /// <summary>
     /// 有跑完、還沒接續的背景指令就隱藏送出接續訊息（提示「背景指令已結束：…，代理接著處理」）；回傳有沒有送出。
     /// 排隊的訊息暫停中（停止或失敗之後）、或短時間內已自動接續太多次（BackgroundWorkRules.CanAutoContinue）時不送，只加提示說明；
     /// 為了等提問的回答而停下、還沒回答時不送也不加提示（跑完的留著，之後再接續）
     /// </summary>
-    /// <summary>自動接續的上限用的時鐘（UTC；測試換掉）</summary>
-    internal Func<DateTime> BackgroundContinueClock { get; set; } = () => DateTime.UtcNow;
-
     private bool ContinueAfterBackground(ConversationState c)
     {
         if (c.PendingBackgroundFinished.Count == 0)

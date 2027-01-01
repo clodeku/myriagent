@@ -53,20 +53,14 @@ internal static class Program
             return ExitCodes.NotSent;
         }
 
-        using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        try
+        var connection = PipeConnection.TryOpen(pipe, 5000, out var problem);
+        if (connection is null)
         {
-            client.Connect(5000);
-        }
-        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
-        {
-            stderr.WriteLine($"myriagent-remote：連不上這台的 Clode Myriagent（{ex.Message}）；app 要開著，而且是在它的對話裡執行");
+            stderr.WriteLine($"myriagent-remote：連不上這台的 Clode Myriagent（{problem}）；app 要開著，而且是在它的對話裡執行");
             return ExitCodes.NotSent;
         }
 
-        var reader = new StreamReader(client, Utf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-        var writer = new StreamWriter(client, Utf8, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
-        if (!TrySendRequest(writer, CliArgs.Request(parsed, conversation, token), stderr))
+        if (!TrySendRequest(connection.Writer, CliArgs.Request(parsed, conversation, token), stderr))
             return ExitCodes.NotSent;
 
         var cancelSent = false;
@@ -80,32 +74,109 @@ internal static class Program
             cancelSent = true;
             cancelled = true;
             stderr.WriteLine("[myriagent-remote] 已要求那台停止，等它結束…");
-            try
-            {
-                writer.WriteLine("{\"op\":\"cancel\"}");
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
-            {
-            }
+            SendCancel(connection);
         };
 
         var printer = new ReplyPrinter(stdout, stderr, parsed.Json);
+        while (true)
+        {
+            if (ReadReplies(connection.Reader, printer) is { } exit)
+                return cancelled && exit == ExitCodes.Cancelled ? ExitCodes.Cancelled : exit;
+            if (parsed.Op == CliArgs.OpList && printer.Listed)
+                return 0;
+            if (parsed.Op != CliArgs.OpRun || printer.CommandId is not { } commandId)
+                break;
+
+            // 指令已經送到那台、還沒結束：這台的 app 正在換版，等新版起來接著收（那台的指令照跑）
+            stderr.WriteLine("[myriagent-remote] 這台的 Clode Myriagent 正在重新啟動，等它回來接著收輸出…");
+            connection.Dispose();
+            var (next, failure) = Reattach(pipe, () => CliArgs.AttachRequest(commandId, printer.NextSeq, parsed.TimeoutSeconds, conversation, token), ReattachLimit, ReattachInterval);
+            if (next is null)
+            {
+                stderr.WriteLine($"[myriagent-remote] 接不回這台的 Clode Myriagent（{failure}），不知道指令有沒有執行完");
+                return ExitCodes.Unknown;
+            }
+
+            connection = next;
+            stderr.WriteLine("[myriagent-remote] 已接回，繼續");
+            if (cancelSent)
+                SendCancel(connection);
+        }
+
+        stderr.WriteLine("[myriagent-remote] 和這台的 Clode Myriagent 的連線中斷，不知道指令有沒有執行完");
+        return ExitCodes.Unknown;
+    }
+
+    /// <summary>app 重新啟動時最多等多久（換版平常十幾秒到一分鐘）</summary>
+    private static readonly TimeSpan ReattachLimit = TimeSpan.FromMinutes(3);
+
+    private static readonly TimeSpan ReattachInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>一行一行印到最後一行：回結束碼；連線先斷了回 null</summary>
+    private static int? ReadReplies(TextReader reader, ReplyPrinter printer)
+    {
         try
         {
             while (reader.ReadLine() is { } line)
             {
                 if (printer.Handle(line) is { } exit)
-                    return cancelled && exit == ExitCodes.Cancelled ? ExitCodes.Cancelled : exit;
+                    return exit;
             }
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
         }
 
-        if (parsed.Op == CliArgs.OpList && printer.Listed)
-            return 0;
-        stderr.WriteLine("[myriagent-remote] 和這台的 Clode Myriagent 的連線中斷，不知道指令有沒有執行完");
-        return ExitCodes.Unknown;
+        return null;
+    }
+
+    private static void SendCancel(PipeConnection connection)
+    {
+        try
+        {
+            connection.Writer.WriteLine("{\"op\":\"cancel\"}");
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// 接到重新啟動之後的 app，接著收一個已經送出的 run：連不上、連上又斷的一直試到 <paramref name="limit"/>；app 回錯誤（不認得、權杖對不上）就不再試
+    /// </summary>
+    internal static (PipeConnection? Connection, string? Failure) Reattach(string pipe, Func<string> request, TimeSpan limit, TimeSpan interval)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var failure = "等太久";
+        while (watch.Elapsed < limit)
+        {
+            Thread.Sleep(interval);
+            if (PipeConnection.TryOpen(pipe, 1000, out var problem) is not { } connection)
+            {
+                failure = problem ?? failure;
+                continue;
+            }
+
+            string? line;
+            try
+            {
+                connection.Writer.WriteLine(request());
+                line = connection.Reader.ReadLine();
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+                failure = ex.Message;
+                line = null;
+            }
+
+            if (line is not null && ReplyPrinter.IsAttached(line))
+                return (connection, null);
+            connection.Dispose();
+            if (line is not null)
+                return (null, ReplyPrinter.ErrorMessage(line) ?? "回應看不懂");
+        }
+
+        return (null, failure);
     }
 
     /// <summary>
@@ -125,6 +196,44 @@ internal static class Program
             return false;
         }
     }
+}
+
+/// <summary>和這台的 app 的一條本機管道連線</summary>
+internal sealed class PipeConnection : IDisposable
+{
+    private static readonly UTF8Encoding Utf8 = new(false);
+
+    private readonly NamedPipeClientStream client;
+
+    private PipeConnection(NamedPipeClientStream client)
+    {
+        this.client = client;
+        Reader = new StreamReader(client, Utf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        Writer = new StreamWriter(client, Utf8, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
+    }
+
+    public StreamReader Reader { get; }
+
+    public StreamWriter Writer { get; }
+
+    public static PipeConnection? TryOpen(string pipe, int timeoutMs, out string? problem)
+    {
+        var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            client.Connect(timeoutMs);
+            problem = null;
+            return new PipeConnection(client);
+        }
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            client.Dispose();
+            problem = ex.Message;
+            return null;
+        }
+    }
+
+    public void Dispose() => client.Dispose();
 }
 
 /// <summary>myriagent-remote 的結束碼：正常結束時是那台程式的結束碼，其他照下面（同 GNU timeout、docker run 的慣例）</summary>
@@ -481,6 +590,23 @@ internal sealed record CliArgs(string Op, string? Device, string? Shell, string?
         return o.ToJsonString();
     }
 
+    /// <summary>app 重新啟動之後接著收一個已經送出的 run（第一行）：<paramref name="nextSeq"/> 是收過的最後一段加一</summary>
+    public static string AttachRequest(string commandId, long nextSeq, int? timeoutSeconds, string conversation, string token)
+    {
+        var o = new JsonObject
+        {
+            ["v"] = 1,
+            ["op"] = "attach",
+            ["conversation"] = conversation,
+            ["token"] = token,
+            ["commandId"] = commandId,
+            ["nextSeq"] = nextSeq,
+        };
+        if (timeoutSeconds is { } t)
+            o["timeoutSec"] = t;
+        return o.ToJsonString();
+    }
+
     private static CliArgs Fail(string error) => new(string.Empty, null, null, null, null, null, false, false, false, error);
 }
 
@@ -490,21 +616,37 @@ internal sealed class ReplyPrinter(TextWriter stdout, TextWriter stderr, bool js
     /// <summary>list 已經印出來了</summary>
     public bool Listed { get; private set; }
 
-    /// <summary>處理一行；這是最後一行時回 myriagent-remote 的結束碼，否則 null</summary>
-    public int? Handle(string line)
+    /// <summary>run 已經送出時 app 給的 id（app 重新啟動後以它接著收；舊版的 app 沒有給）</summary>
+    public string? CommandId { get; private set; }
+
+    /// <summary>下一段的 seq（收過的最後一段加一）</summary>
+    public long NextSeq { get; private set; }
+
+    /// <summary>這一行是 attach 成功的回應</summary>
+    public static bool IsAttached(string line) => Parse(line) is { } o && Str(o, "t") == "attached";
+
+    /// <summary>這一行是錯誤時的說明；不是錯誤回 null</summary>
+    public static string? ErrorMessage(string line) => Parse(line) is { } o && Str(o, "t") == "error" ? Str(o, "message") ?? "失敗" : null;
+
+    private static JsonObject? Parse(string line)
     {
-        JsonNode? node;
         try
         {
-            node = JsonNode.Parse(line);
+            return JsonNode.Parse(line) as JsonObject;
         }
         catch (JsonException)
         {
             return null;
         }
+    }
 
-        if (node is not JsonObject o)
+    /// <summary>處理一行；這是最後一行時回 myriagent-remote 的結束碼，否則 null</summary>
+    public int? Handle(string line)
+    {
+        if (Parse(line) is not { } o)
             return null;
+        if (o["seq"] is JsonValue s && s.TryGetValue<long>(out var seq) && seq >= NextSeq)
+            NextSeq = seq + 1;
         var t = Str(o, "t");
         switch (t)
         {
@@ -526,6 +668,7 @@ internal sealed class ReplyPrinter(TextWriter stdout, TextWriter stderr, bool js
                                      + (Bool(o, "queued") ? "：它正在執行，會插進這一輪或等這一輪結束" : string.Empty));
                 return 0;
             case "accepted":
+                CommandId = Str(o, "commandId");
                 stderr.WriteLine($"[myriagent-remote] 已送到「{Str(o, "device")}」");
                 return null;
             case "status":

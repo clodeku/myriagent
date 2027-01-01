@@ -131,16 +131,15 @@ internal sealed partial class AgentHub
         TimedMessageRules.AddRun(m, run);
         try
         {
-            var echo = new ScheduleEchoView(this);
             ConversationState? c;
             if (m.NewConversation)
             {
-                c = CreateTimedConversation(echo, m, now, out var problem);
+                c = CreateTimedConversation(new AutoSendView(this, TimedSendSource), m, now, out var problem);
                 if (c == null)
                 {
                     run.Outcome = "error";
                     run.Error = problem;
-                    Toast($"定時訊息「{TimedMessageRules.LabelOf(m)}」沒有送出：{problem}", isError: true);
+                    NotifyTimedFailed(m, problem ?? "開不了新的對話", null);
                     return;
                 }
             }
@@ -155,9 +154,15 @@ internal sealed partial class AgentHub
             run.ConversationId = c.Meta.Id;
             var text = TimedMessageRules.AgentText(m, scheduled, late);
             var display = TimedMessageRules.DisplayText(m, late);
-            if (c.Running)
+            if (c.Running || TimedWaitsForTurn(c))
             {
-                c.Queue.Add(new QueuedMessage { Text = text, DisplayText = display });
+                // 同一則上次的還在排隊（一輪跑得比間隔久）：換成這次的，不疊好幾則一樣的
+                var queued = new QueuedMessage { Id = "tm-" + m.Id, Text = text, DisplayText = display };
+                var index = c.Queue.FindIndex(q => q.Id == queued.Id && !ReferenceEquals(q, c.SteeringMessage));
+                if (index >= 0)
+                    c.Queue[index] = queued;
+                else
+                    c.Queue.Add(queued);
                 PostComposer(c);
                 run.Outcome = "queued";
             }
@@ -165,7 +170,7 @@ internal sealed partial class AgentHub
             {
                 run.Outcome = "sent";
                 timedPending[c.Meta.Id] = (m, run, now);
-                _ = SendAsync(echo, c, text, displayText: display);
+                _ = SendTimedAsync(m, run, c, text, display);
             }
             Log.Info($"定時訊息 {m.Id} 送進對話 {c.Meta.Id}（原定 {scheduled:yyyy-MM-dd HH:mm}{(late ? "，補送" : "")}）");
         }
@@ -175,6 +180,39 @@ internal sealed partial class AgentHub
             run.Outcome = "error";
             run.Error = ex.Message;
         }
+    }
+
+    private const string TimedSendSource = "timed:auto";
+
+    /// <summary>
+    /// 沒有在執行、但中樞等一下會自己接著做（API 過載的重試、額度用完在等重置），或代理停下來等你回答：這時送會開始新的一輪、
+    /// 原本要接著做的就不做了，所以排進佇列，等接著做的那一輪結束再送
+    /// </summary>
+    private static bool TimedWaitsForTurn(ConversationState c)
+        => c.OverloadRetryTicket != 0 || c.Meta.QuotaWait != null || c.PausedQuestion is { Status: AgentItemStatus.Waiting };
+
+    /// <summary>送出一則；沒有送出（登入到期、工作資料夾不在…）就記在這一筆、提示原因，不留著「已送出」</summary>
+    private async Task SendTimedAsync(TimedMessage m, TimedRun run, ConversationState c, string text, string display)
+    {
+        if (await SendAutomaticAsync(TimedSendSource, c, text, display) is not { } reason)
+            return;
+        if (timedPending.TryGetValue(c.Meta.Id, out var p) && ReferenceEquals(p.Run, run))
+            timedPending.Remove(c.Meta.Id);
+        run.Outcome = "error";
+        run.Error = reason;
+        run.FiredAt = null;
+        Log.Warn($"定時訊息 {m.Id} 沒有送出：{reason}");
+        NotifyTimedFailed(m, reason, c.Meta.Id);
+        SaveTimedMessages();
+        PostSchedules(force: true);
+    }
+
+    /// <summary>該送的時候沒有送出：時間到的那一刻多半沒有人在看 app，提示之外也送系統通知</summary>
+    private void NotifyTimedFailed(TimedMessage m, string reason, string? conversationId)
+    {
+        Toast($"定時訊息「{TimedMessageRules.LabelOf(m)}」沒有送出：{reason}", isError: true);
+        if (settings.Notifications)
+            host.Notify($"定時訊息沒有送出：{TimedMessageRules.LabelOf(m)}", reason, conversationId);
     }
 
     /// <summary>每次開新對話：照記下的帳戶、模型、推理強度、權限模式、資料夾開一個正式對話</summary>
@@ -192,6 +230,12 @@ internal sealed partial class AgentHub
             problem = accounts.DescribeBlocked(account);
             return null;
         }
+        // 資料夾不見了不悄悄換成空的工作區：代理會在裡面找不到要處理的東西，還回報做完了
+        if (m.Folder != null && !Directory.Exists(m.Folder))
+        {
+            problem = $"工作資料夾不存在：{m.Folder}";
+            return null;
+        }
         var c = CreateDraft(view, account);
         c.ViewIds.Remove(view.Id);
         if (m.Model != null)
@@ -200,7 +244,7 @@ internal sealed partial class AgentHub
             c.Meta.Effort = m.Effort;
         if (m.PermissionMode != null && Enum.TryParse<AgentPermissionMode>(m.PermissionMode, out var mode))
             c.Meta.PermissionMode = AgentPermissionModes.Normalize(account.Provider, mode);
-        if (m.Folder != null && Directory.Exists(m.Folder))
+        if (m.Folder != null)
             c.Meta.WorkingDirectory = m.Folder;
         c.IsDraft = false;
         c.Meta.Title = $"{TimedMessageRules.LabelOf(m)}（{now:M/d HH:mm}）";

@@ -1,5 +1,6 @@
 using Myriagent.Remote;
 using Myriagent.Sync;
+using MyriagentHub.Hosting;
 using MyriagentHub.Realtime;
 using MyriagentHub.Sync;
 using MyriagentHub.Tests.TestSupport;
@@ -93,19 +94,207 @@ public sealed class ExecRelaysTests
         relays.Register(Cid, Origin, OriginCommandId, Target, 3600);
         registry.Remove(origin.ConnectionId);
 
-        (await relays.ReceiveOutputAsync(target, Out(0), CancellationToken.None)).Keep.Should().BeTrue("剛斷線：先丟掉這段、等它回來");
+        (await relays.ReceiveOutputAsync(target, Out(0), CancellationToken.None)).Keep.Should().BeTrue("剛斷線：留著、等它回來");
         clock.Advance(RemoteExecRules.OriginLostLimit - TimeSpan.FromSeconds(1));
         (await relays.ReceiveOutputAsync(target, Out(1), CancellationToken.None)).Keep.Should().BeTrue();
 
         Connect("origin-back", Origin);
         (await relays.ReceiveOutputAsync(target, Out(2), CancellationToken.None)).Keep.Should().BeTrue();
-        sender.All.Should().ContainSingle().Which.ConnectionId.Should().Be("origin-back");
+        sender.All.Select(s => s.ConnectionId).Should().AllBe("origin-back");
+        sender.All.Select(s => ((ExecChunk)s.Message).Seq).Should().Equal(0L, 1L, 2L);
 
         registry.Remove("origin-back");
         (await relays.ReceiveOutputAsync(target, Out(3), CancellationToken.None)).Keep.Should().BeTrue("回來過一次：重新計時");
         clock.Advance(RemoteExecRules.OriginLostLimit);
         (await relays.ReceiveOutputAsync(target, Out(4), CancellationToken.None)).Keep.Should().BeFalse("連不上超過上限");
         relays.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task 發起電腦不在時的輸出留著_連回來就補送_不必等下一段()
+    {
+        await relays.StartAsync(CancellationToken.None);
+        var target = Connect("target", Target);
+        relays.Register(Cid, Origin, OriginCommandId, Target, 3600);
+        await relays.ReceiveOutputAsync(target, Out(0), CancellationToken.None);
+        await relays.ReceiveOutputAsync(target, new ExecChunk(Cid, 1, RemoteExecRules.KindExit, null, 7), CancellationToken.None);
+        sender.All.Should().BeEmpty();
+        relays.Count.Should().Be(1, "結束碼還沒送到：登記留著");
+
+        Connect("other", Other);
+        Connect("origin-back", Origin);
+        sender.All.Should().BeEmpty("等它處理完交握才送");
+        clock.Advance(ExecRelays.ResumeDelay);
+
+        await WaitUntilAsync(() => relays.Count == 0);
+        sender.All.Select(s => s.ConnectionId).Should().Equal("origin-back", "origin-back");
+        var chunks = sender.All.Select(s => (ExecChunk)s.Message).ToList();
+        chunks.Select(c => c.Seq).Should().Equal(0L, 1L);
+        chunks.Should().OnlyContain(c => c.CommandId == OriginCommandId);
+        chunks[1].ExitCode.Should().Be(7);
+        await relays.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// 剛連上的電腦還在交握：0.2.171 以前的桌面這時收到 ExecReply 會丟例外斷線、那一段就不見了。以前只有「連上時補送」那條路會等，
+    /// 這段空窗裡剛好有新的輸出到，積著的就連同結束碼一次送出去（2027-01-01 審查時發現）
+    /// </summary>
+    [Fact]
+    public async Task 剛連上的先不送_這段期間到的新輸出也等_之後照順序送()
+    {
+        await relays.StartAsync(CancellationToken.None);
+        var target = Connect("target", Target);
+        clock.Advance(ExecRelays.ResumeDelay);
+        relays.Register(Cid, Origin, OriginCommandId, Target, 3600);
+        await relays.ReceiveOutputAsync(target, Out(0), CancellationToken.None);
+        clock.Advance(RemoteExecRules.OriginLostLimit - TimeSpan.FromSeconds(1));
+        Connect("origin", Origin);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        (await relays.ReceiveOutputAsync(target, Out(1), CancellationToken.None)).Keep.Should().BeTrue("已經連上了：不算離線太久");
+        sender.All.Should().BeEmpty("交握還沒完成");
+
+        clock.Advance(ExecRelays.ResumeDelay);
+        await WaitUntilAsync(() => sender.All.Count == 2);
+        sender.All.Select(s => ((ExecChunk)s.Message).Seq).Should().Equal(0L, 1L);
+        await relays.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>送進去的連線其實已經斷了（電腦睡眠、正在換版）：伺服器看不出來，少了結束碼發起的一方要空等到時限</summary>
+    [Fact]
+    public async Task 結束碼送出後發起的電腦又重新連上_再送一次_過了保留時間就忘掉()
+    {
+        await relays.StartAsync(CancellationToken.None);
+        var origin = Connect("origin", Origin);
+        var target = Connect("target", Target);
+        clock.Advance(ExecRelays.ResumeDelay);
+        relays.Register(Cid, Origin, OriginCommandId, Target, 3600);
+        await relays.ReceiveOutputAsync(target, new ExecChunk(Cid, 0, RemoteExecRules.KindExit, null, 7), CancellationToken.None);
+        await WaitUntilAsync(() => sender.All.Count == 1);
+        await WaitUntilAsync(() => relays.Count == 0);
+        (await relays.ReceiveOutputAsync(target, Out(1), CancellationToken.None)).Keep.Should().BeFalse();
+        (await relays.CancelAsync(origin, new ExecCancel(OriginCommandId), CancellationToken.None)).Found.Should().BeFalse();
+
+        registry.Remove(origin.ConnectionId);
+        Connect("origin-2", Origin);
+        clock.Advance(ExecRelays.ResumeDelay);
+        await WaitUntilAsync(() => sender.All.Count == 2);
+        sender.All[1].ConnectionId.Should().Be("origin-2");
+        ((ExecChunk)sender.All[1].Message).ExitCode.Should().Be(7);
+
+        clock.Advance(ExecRelays.ExitRetention);
+        await Task.Delay(50);
+        Connect("origin-3", Origin);
+        clock.Advance(ExecRelays.ResumeDelay);
+        await Task.Delay(100);
+        sender.All.Should().HaveCount(2, "過了保留時間");
+        await relays.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>伺服器剛重啟、那台正在重新連線時按停止：以前回「沒有」就算了，指令照跑</summary>
+    [Fact]
+    public async Task 被操作的電腦不在時的停止要求留著_重新啟動也在_它連上就送()
+    {
+        var directory = TempDir.Create();
+        try
+        {
+            var paths = new HubPaths(directory);
+            var before = new ExecRelays(registry, sender, clock, NullLogger<ExecRelays>.Instance, null, paths);
+            await before.StartAsync(CancellationToken.None);
+            var origin = Connect("origin", Origin);
+            clock.Advance(ExecRelays.ResumeDelay);
+            before.Register(Cid, Origin, OriginCommandId, Target, 3600);
+            (await before.CancelAsync(origin, new ExecCancel(OriginCommandId), CancellationToken.None)).Found.Should().BeTrue("收下了");
+            sender.All.Should().BeEmpty();
+            await before.StopAsync(CancellationToken.None);
+
+            var after = new ExecRelays(registry, sender, clock, NullLogger<ExecRelays>.Instance, null, paths);
+            await after.StartAsync(CancellationToken.None);
+            Connect("target", Target);
+            sender.All.Should().BeEmpty("等它處理完交握");
+            clock.Advance(ExecRelays.ResumeDelay);
+            await WaitUntilAsync(() => sender.All.Count == 1);
+            sender.All[0].ConnectionId.Should().Be("target");
+            ((ExecAbort)sender.All[0].Message).CommandId.Should().Be(Cid);
+            await after.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            TempDir.TryDelete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task 留著的輸出有上限_先丟最舊的_結束碼一定留著()
+    {
+        var target = Connect("target", Target);
+        relays.Register(Cid, Origin, OriginCommandId, Target, 3600);
+        var text = new string('x', RemoteExecRules.MaxChunkChars);
+        var count = (ExecRelays.MaxPendingChars / text.Length) + 5;
+        for (var i = 0; i < count; i++)
+            (await relays.ReceiveOutputAsync(target, new ExecChunk(Cid, i, RemoteExecRules.KindOut, text), CancellationToken.None)).Keep.Should().BeTrue();
+        await relays.ReceiveOutputAsync(target, new ExecChunk(Cid, count, RemoteExecRules.KindExit, null, 0), CancellationToken.None);
+        await relays.ReceiveOutputAsync(target, new ExecChunk(Cid, count + 1, RemoteExecRules.KindOut, text), CancellationToken.None);
+
+        Connect("origin", Origin);
+        await relays.ReceiveOutputAsync(target, new ExecChunk(Cid, count + 2, RemoteExecRules.KindOut, "最後"), CancellationToken.None);
+        var seqs = sender.All.Select(s => ((ExecChunk)s.Message).Seq).ToList();
+        seqs.Should().BeInAscendingOrder().And.Contain(count, "結束碼不丟");
+        seqs[0].Should().BeGreaterThan(0, "最舊的丟掉了");
+        sender.All.Sum(s => ((ExecChunk)s.Message).Text?.Length ?? 0).Should().BeLessThanOrEqualTo(ExecRelays.MaxPendingChars);
+    }
+
+    [Fact]
+    public async Task 伺服器重新啟動後接著轉送_還沒送到的結束碼也留著_過期與壞掉的不讀()
+    {
+        var directory = TempDir.Create();
+        try
+        {
+            await RestartAsync(new HubPaths(directory));
+        }
+        finally
+        {
+            TempDir.TryDelete(directory);
+        }
+    }
+
+    private async Task RestartAsync(HubPaths paths)
+    {
+        const string second = "01J9QZ3K8M5R7T2V4W6X8Y0C2D";
+        const string expired = "01J9QZ3K8M5R7T2V4W6X8Y0C3D";
+        var before = new ExecRelays(registry, sender, clock, NullLogger<ExecRelays>.Instance, null, paths);
+        await before.StartAsync(CancellationToken.None);
+        before.Register(Cid, Origin, OriginCommandId, Target, 3600);
+        before.Register(second, Origin, "01J9QZ3K8M5R7T2V4W6X8Y0A2G", Target, 3600);
+        before.Register(expired, Origin, "01J9QZ3K8M5R7T2V4W6X8Y0A3G", Target, 10);
+        var target = Connect("target", Target);
+        await before.ReceiveOutputAsync(target, new ExecChunk(second, 0, RemoteExecRules.KindOut, "不存檔的輸出"), CancellationToken.None);
+        await before.ReceiveOutputAsync(target, new ExecChunk(second, 1, RemoteExecRules.KindExit, null, 3), CancellationToken.None);
+        await before.StopAsync(CancellationToken.None);
+        File.ReadAllText(before.FilePath!).Should().NotContain("不存檔的輸出");
+
+        clock.Advance(TimeSpan.FromSeconds(10) + RemoteExecRules.RelayGrace);
+        var after = new ExecRelays(registry, sender, clock, NullLogger<ExecRelays>.Instance, null, paths);
+        await after.StartAsync(CancellationToken.None);
+        after.Count.Should().Be(2, "過期的不讀");
+        Connect("origin", Origin);
+        (await after.ReceiveOutputAsync(target, Out(5), CancellationToken.None)).Keep.Should().BeTrue("重新啟動之前以前會回 false、把指令停掉");
+        clock.Advance(ExecRelays.ResumeDelay);
+        await WaitUntilAsync(() => after.Count == 1);
+        sender.All.Select(s => ((ExecChunk)s.Message)).Should().Contain(c => c.Kind == RemoteExecRules.KindExit && c.ExitCode == 3);
+        await after.StopAsync(CancellationToken.None);
+
+        File.WriteAllText(after.FilePath!, "{壞掉");
+        var broken = new ExecRelays(registry, sender, clock, NullLogger<ExecRelays>.Instance, null, paths);
+        await broken.StartAsync(CancellationToken.None);
+        broken.Count.Should().Be(0);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && watch.Elapsed < TimeSpan.FromSeconds(20))
+            await Task.Delay(10);
+        condition().Should().BeTrue();
     }
 
     [Fact]

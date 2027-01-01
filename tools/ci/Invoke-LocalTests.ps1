@@ -214,7 +214,14 @@ foreach ($run in $runs) {
     Write-Host ("==== {0}: exit {1}, {2} s ====" -f $run.Name, $code, $seconds)
     if (Test-Path -LiteralPath $run.Log) {
         # UTF-8 when the console code page could be set above, otherwise the system code page
-        $bytes = [System.IO.File]::ReadAllBytes($run.Log)
+        # (read with sharing: a process a test left behind can still hold the redirected log open for a moment)
+        $stream = New-Object System.IO.FileStream $run.Log, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Read), ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+        try {
+            $buffer = New-Object System.IO.MemoryStream
+            $stream.CopyTo($buffer)
+            $bytes = $buffer.ToArray()
+        }
+        finally { $stream.Dispose() }
         try { $text = (New-Object System.Text.UTF8Encoding $false, $true).GetString($bytes) } catch { $text = [System.Text.Encoding]::Default.GetString($bytes) }
         $text -split '\r?\n' | Where-Object { $_ -match '^(\| |::error::|::warning::|all \d+ test processes passed|retrying )' } | ForEach-Object {
             # a shard's label is its whole class list: show how many classes instead

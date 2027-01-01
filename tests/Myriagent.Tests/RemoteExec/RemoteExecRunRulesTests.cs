@@ -206,11 +206,11 @@ public sealed class RemoteExecRunRulesTests
     public void 段落轉成一行()
     {
         JObject.Parse(RemoteExecPipeRules.Chunk(new ExecChunk("C", 0, RemoteExecRules.KindOut, "hi"))).Should()
-            .BeEquivalentTo(new JObject { ["t"] = "out", ["text"] = "hi" });
+            .BeEquivalentTo(new JObject { ["t"] = "out", ["seq"] = 0, ["text"] = "hi" });
         JObject.Parse(RemoteExecPipeRules.Chunk(new ExecChunk("C", 3, RemoteExecRules.KindExit, null, 2))).Should()
-            .BeEquivalentTo(new JObject { ["t"] = "exit", ["exitCode"] = 2, ["code"] = null, ["text"] = null });
+            .BeEquivalentTo(new JObject { ["t"] = "exit", ["seq"] = 3, ["exitCode"] = 2, ["code"] = null, ["text"] = null });
         JObject.Parse(RemoteExecPipeRules.Chunk(new ExecChunk("C", 1, RemoteExecRules.KindStatus, "等", null, RemoteExecRules.StatusConfirm))).Should()
-            .BeEquivalentTo(new JObject { ["t"] = "status", ["code"] = "confirm", ["text"] = "等" });
+            .BeEquivalentTo(new JObject { ["t"] = "status", ["seq"] = 1, ["code"] = "confirm", ["text"] = "等" });
     }
 
     private static RemoteExecDevice Device(string id, string name, string? machine = null, bool revoked = false) =>

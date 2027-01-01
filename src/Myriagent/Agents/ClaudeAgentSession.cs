@@ -1607,6 +1607,10 @@ internal sealed partial class ClaudeAgentSession : IAgentSession
             // 一輪的 result 處理完：解析器一輪之內的狀態都收尾了，從這裡記新的檢查點（主機不必再留更早的輸出）
             UpdateCheckpoint(source, currentParser);
         }
+        else
+        {
+            AdvanceCheckpoint(source, currentParser);
+        }
         UpdateSafePoint();
     }
 

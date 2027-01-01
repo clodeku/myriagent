@@ -8,7 +8,7 @@ import { icon } from './icons.js';
 import { state, post, isHub, newId, peerId, isCollaborator } from './store.js';
 import { openDialog, toast, hasLayer, spinner } from './ui.js';
 import { keepNewWait } from './newwait.js';
-import { pickDevice, notifyPlan, notifyText, controlBanner, normBuild, buildChanged, reloadPlan, reloadDraftsJson, parseReloadDrafts, RELOAD_CHECK_MS, clipboardAccept, CLIPBOARD_MAX_MS, fileRefView, originOf, peerOf, controllable, outsideFileView, deviceOf } from './liverules.js';
+import { pickDevice, notifyPlan, notifyText, controlBanner, normBuild, buildChanged, reloadPlan, reloadDraftsJson, parseReloadDrafts, draftCarry, RELOAD_CHECK_MS, clipboardAccept, CLIPBOARD_MAX_MS, fileRefView, originOf, peerOf, controllable, outsideFileView, deviceOf } from './liverules.js';
 import * as cmdtrack from './cmdtrack.js';
 import * as ws from './workspace.js';
 import * as synclog from './synclog.js';
@@ -568,7 +568,7 @@ function saveDrafts() {
   const drafts = ws.draftTexts().map((d) => {
     const cv = ws.getConv(d.conversationId);
     const hd = cv && cv.header;
-    return hd && hd.isDraft ? Object.assign({ accountId: hd.accountId, deviceId: hd.deviceId }, d) : d;
+    return hd && hd.isDraft ? Object.assign({ accountId: hd.accountId, deviceId: hd.deviceId, carry: draftCarry(hd) }, d) : d;
   });
   const json = reloadDraftsJson(drafts);
   try {
@@ -597,8 +597,8 @@ function readSavedDrafts() {
 }
 
 /**
- * 重新載入前這個對話輸入框沒送出的字（ConvView 建好時填回輸入框；每個對話只給一次）：{text, accountId, deviceId}，沒有回 null。
- * accountId、deviceId 只有伺服器草稿有（新版的伺服器沒有這個草稿時照它們重開，workspace 的 recreateDraft）
+ * 重新載入前這個對話輸入框沒送出的字（ConvView 建好時填回輸入框；每個對話只給一次）：{text, accountId, deviceId, carry}，沒有回 null。
+ * accountId、deviceId、carry（選好的模型、強度、權限、資料夾）只有伺服器草稿有（新版的伺服器沒有這個草稿時照它們重開，workspace 的 recreateDraft）
  */
 export function takeReloadDraft(id) {
   if (!isHub) return null;

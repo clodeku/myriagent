@@ -232,6 +232,207 @@ public sealed class RemoteExecServiceTests : IDisposable
         await WaitForAsync(() => transport.Cancels.Contains(commandId));
     }
 
+    /// <summary>
+    /// app 換版而且留著對話的 CLI 程序（代理主機）：裡面正在等的 myriagent-remote 不算中途結束，接到新版接著收，輸出一段不少
+    /// （2027-01-01：以前舊版結束時一律請那台停止，「留著照跑」的背景工作就這樣沒了）
+    /// </summary>
+    [Fact]
+    public async Task 換版交棒_真的myriagent_remote接到新版接著收_那台的指令不停()
+    {
+        transport.Directory = Paired();
+        var conversation = service.TokenFor(Conversation);
+        var psi = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "myriagent-remote.exe"))
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false),
+        };
+        foreach (var arg in new[] { "run", "B", "--timeout", "600", "--", "long-job" })
+            psi.ArgumentList.Add(arg);
+        psi.Environment[RemoteExecPipeRules.PipeVariable] = service.PipeName;
+        psi.Environment[RemoteExecPipeRules.TokenVariable] = conversation;
+        psi.Environment["MYRIAGENT_AGENT_CONVERSATION"] = Conversation;
+        using var process = Process.Start(psi)!;
+        process.StandardInput.Close();
+        var stderr = process.StandardError.ReadToEndAsync();
+        try
+        {
+            var (commandId, _) = await transport.NextSubmitAsync();
+            service.DeliverExecReply(new ExecChunk(commandId, 0, RemoteExecRules.KindOut, "一 "));
+            service.DeliverExecReply(new ExecChunk(commandId, 1, RemoteExecRules.KindOut, "二 "));
+            service.BeginHandoff();
+            service.Dispose();
+
+            var nextTransport = new FakeTransport { Directory = Paired() with { Live = false } };
+            using var next = new RemoteExecService(nextTransport, new NeverConfirmer(), Path.Combine(Path.GetTempPath(), "myriagent-rexec-svc"),
+                service.PipeName, _ => Task.FromResult<string?>("整理磁碟"), isElevated: () => false, inheritedSecrets: service.ExportSecrets());
+            next.StartPipe();
+            // 有的段落在 myriagent-remote 接上之前就到了，而且重送過一段
+            next.DeliverExecReply(new ExecChunk(commandId, 1, RemoteExecRules.KindOut, "二 "));
+            next.DeliverExecReply(new ExecChunk(commandId, 2, RemoteExecRules.KindOut, "三 "));
+            await WaitForAsync(() => next.SessionCount == 1);
+            next.DeliverExecReply(new ExecChunk(commandId, 3, RemoteExecRules.KindOut, "四"));
+            next.DeliverExecReply(new ExecChunk(commandId, 4, RemoteExecRules.KindExit, null, 6));
+
+            using var timeout = new CancellationTokenSource(Wait);
+            await process.WaitForExitAsync(timeout.Token);
+            (await process.StandardOutput.ReadToEndAsync()).Should().Be("一 二 三 四");
+            process.ExitCode.Should().Be(6, await stderr);
+            (await stderr).Should().Contain("已接回").And.NotContain("沒收到");
+            transport.Cancels.Should().BeEmpty("那台的指令照跑");
+            nextTransport.Cancels.Should().BeEmpty();
+        }
+        finally
+        {
+            if (!process.HasExited)
+                process.Kill();
+        }
+    }
+
+    [Fact]
+    public async Task 一般的結束_告訴myriagent_remote結果不明_不叫它等新版()
+    {
+        transport.Directory = Paired();
+        await using var client = await ConnectAsync();
+        var request = Request("run");
+        request["device"] = "B";
+        request["command"] = "long-job";
+        await client.SendAsync(request);
+        var accepted = await client.ReadAsync();
+        var (commandId, _) = await transport.NextSubmitAsync();
+        accepted.Value<string>("commandId").Should().Be(commandId);
+        service.Dispose();
+        (await client.ReadAsync()).Value<string>("code").Should().Be(RemoteExecPipeRules.ErrorUnknown);
+    }
+
+    [Fact]
+    public async Task 接著收_同一個指令只給一個_沒有人接的到時請那台停止()
+    {
+        var clock = new TestSupport.ManualTimeProvider();
+        var nextTransport = new FakeTransport();
+        using var next = new RemoteExecService(nextTransport, new NeverConfirmer(), Path.Combine(Path.GetTempPath(), "myriagent-rexec-svc"),
+            "myriagent-agent-remote-test-" + Guid.NewGuid().ToString("N")[..12], _ => Task.FromResult<string?>("整理磁碟"), clock, () => false, service.ExportSecrets());
+        next.StartPipe();
+        const string claimed = "01J9QZ3K8M5R7T2V4W6X8Y0AC1";
+        const string orphan = "01J9QZ3K8M5R7T2V4W6X8Y0AC2";
+        const string finished = "01J9QZ3K8M5R7T2V4W6X8Y0AC3";
+        next.DeliverExecReply(new ExecChunk(claimed, 4, RemoteExecRules.KindOut, "先到的"));
+        next.DeliverExecReply(new ExecChunk(orphan, 0, RemoteExecRules.KindOut, "沒有人收"));
+        next.DeliverExecReply(new ExecChunk(finished, 0, RemoteExecRules.KindExit, null, 0));
+
+        async Task<PipeClient> AttachAsync()
+        {
+            var pipe = new NamedPipeClientStream(".", next.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            await pipe.ConnectAsync((int)Wait.TotalMilliseconds);
+            var client = new PipeClient(pipe);
+            await client.SendAsync(JObject.Parse(MyriagentRemote.CliArgs.AttachRequest(claimed, 4, 60, Conversation, service.TokenFor(Conversation))));
+            return client;
+        }
+
+        await using var first = await AttachAsync();
+        (await first.ReadAsync()).Value<string>("t").Should().Be("attached");
+        (await first.ReadAsync()).Value<string>("text").Should().Be("先到的");
+        await using var second = await AttachAsync();
+        (await second.ReadAsync()).Value<string>("t").Should().Be("error", "已經有別的在收");
+
+        clock.Advance(RemoteExecService.InheritWindow);
+        await WaitForAsync(() => !nextTransport.Cancels.IsEmpty);
+        nextTransport.Cancels.Should().Equal(orphan);
+    }
+
+    /// <summary>上一版交來的清單：沒有輸出的也知道要停；不在清單裡的、別的對話的馬上說明，不讓 myriagent-remote 空等到時限</summary>
+    [Fact]
+    public async Task 接著收_照上一版交來的清單_安靜的也會停_不認得的馬上回錯誤()
+    {
+        const string claimed = "01J9QZ3K8M5R7T2V4W6X8Y0AC1";
+        const string quiet = "01J9QZ3K8M5R7T2V4W6X8Y0AC2";
+        const string finished = "01J9QZ3K8M5R7T2V4W6X8Y0AC3";
+        const string foreign = "01J9QZ3K8M5R7T2V4W6X8Y0AC4";
+        var clock = new TestSupport.ManualTimeProvider();
+        var nextTransport = new FakeTransport();
+        using var next = new RemoteExecService(nextTransport, new NeverConfirmer(), Path.Combine(Path.GetTempPath(), "myriagent-rexec-svc"),
+            "myriagent-agent-remote-test-" + Guid.NewGuid().ToString("N")[..12], _ => Task.FromResult<string?>("整理磁碟"), clock, () => false, service.ExportSecrets(),
+            [new(claimed, Conversation), new(quiet, Conversation), new(finished, Conversation), new(foreign, "別的對話")]);
+        next.StartPipe();
+        next.DeliverExecReply(new ExecChunk(finished, 0, RemoteExecRules.KindExit, null, 0));
+        // 換版途中那台的人按了拒絕：接上之前就到了
+        next.TryDeliverPeerReply(new PeerReply(claimed, new JObject { ["type"] = "commandResult", ["state"] = "rejected", ["code"] = "policy", ["message"] = "那台的人拒絕了" }))
+            .Should().BeFalse("還沒有人在收");
+        next.ExportRuns().Select(r => r.CommandId).Should().BeEquivalentTo(new[] { claimed, quiet, finished, foreign }, "又換一版時照樣交下去");
+
+        async Task<PipeClient> AttachAsync(string commandId)
+        {
+            var pipe = new NamedPipeClientStream(".", next.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            await pipe.ConnectAsync((int)Wait.TotalMilliseconds);
+            var client = new PipeClient(pipe);
+            await client.SendAsync(JObject.Parse(MyriagentRemote.CliArgs.AttachRequest(commandId, 0, 60, Conversation, service.TokenFor(Conversation))));
+            return client;
+        }
+
+        foreach (var unknown in new[] { foreign, "01J9QZ3K8M5R7T2V4W6X8Y0AC9" })
+        {
+            await using var refused = await AttachAsync(unknown);
+            (await refused.ReadAsync()).Value<string>("t").Should().Be("error");
+        }
+
+        await using (var client = await AttachAsync(claimed))
+        {
+            (await client.ReadAsync()).Value<string>("t").Should().Be("attached");
+            var rejected = await client.ReadAsync();
+            rejected.Value<string>("code").Should().Be(RemoteExecPipeRules.ErrorRejected);
+            rejected.Value<string>("message").Should().Be("那台的人拒絕了");
+        }
+
+        clock.Advance(RemoteExecService.InheritWindow);
+        await WaitForAsync(() => nextTransport.Cancels.Count == 2);
+        nextTransport.Cancels.Should().BeEquivalentTo([quiet, foreign]);
+    }
+
+    [Fact]
+    public async Task 沒有人在收的輸出_要求那台停止一次_結束碼不必()
+    {
+        const string orphan = "01J9QZ3K8M5R7T2V4W6X8Y0AC2";
+        service.DeliverExecReply(new ExecChunk("01J9QZ3K8M5R7T2V4W6X8Y0AC3", 5, RemoteExecRules.KindExit, null, 0));
+        transport.Cancels.Should().BeEmpty();
+        service.DeliverExecReply(new ExecChunk(orphan, 0, RemoteExecRules.KindOut, "a"));
+        service.DeliverExecReply(new ExecChunk(orphan, 1, RemoteExecRules.KindOut, "b"));
+        transport.Cancels.Should().Equal(orphan);
+
+        // 一般的結束：正在等的在同步停下之前就要求停止；換版而且留著程序時不停
+        transport.Directory = Paired();
+        await using var client = await ConnectAsync();
+        var request = Request("run");
+        request["device"] = "B";
+        request["command"] = "long-job";
+        await client.SendAsync(request);
+        await client.ReadAsync();
+        var (commandId, _) = await transport.NextSubmitAsync();
+        service.ExportRuns().Should().Equal(new RemoteExecRun(commandId, Conversation));
+        service.CancelRuns();
+        transport.Cancels.Should().BeEquivalentTo([orphan, commandId]);
+        service.BeginHandoff();
+        service.CancelRuns();
+        transport.Cancels.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void 交給新版的清單_讀走就刪_沒有或讀不懂是不知道()
+    {
+        using var root = new TestSupport.TempDirectory("remote-runs");
+        RemoteExecRunStore.Take(root.Root).Should().BeNull();
+        RemoteExecRunStore.Save(root.Root, [new("01J9QZ3K8M5R7T2V4W6X8Y0AC1", Conversation), new("bad", Conversation)]);
+        RemoteExecRunStore.Take(root.Root).Should().Equal(new RemoteExecRun("01J9QZ3K8M5R7T2V4W6X8Y0AC1", Conversation));
+        RemoteExecRunStore.Take(root.Root).Should().BeNull("只給緊接著的那一次啟動");
+        RemoteExecRunStore.Save(root.Root, []);
+        RemoteExecRunStore.Take(root.Root).Should().BeEmpty();
+        File.WriteAllText(RemoteExecRunStore.PathFor(root.Root), "{壞掉");
+        RemoteExecRunStore.Take(root.Root).Should().BeNull();
+    }
+
     private static RemoteExecDirectory Paired() => new(true, true, "d_01J9QZ3K8M5R7T2V4W6X8Y0AAA",
     [
         new RemoteExecDevice("d_01J9QZ3K8M5R7T2V4W6X8Y0AAA", "A", null, Self: true, Online: true, false, true, "Off", false),

@@ -44,6 +44,10 @@ internal interface IRemoteExecEndpoint
 /// <item>被操作的一方：<see cref="Runner"/>（中樞的處理者交給它；輸出經 <see cref="IRemoteExecTransport.SendExecOutput"/> 送出）。</item>
 /// <item>發起的一方：本機具名管道（<see cref="RemoteExecPipeRules"/>）收 <c>myriagent-remote</c> 的要求，經同步送 <c>remoteExec</c>，把結果與輸出一行一行寫回去；
 /// myriagent-remote 中途結束（被 Ctrl+C、代理的工具逾時）或送 cancel 時要求那台停止。</item>
+/// <item>app 換版而且留著對話的 CLI 程序（<see cref="BeginHandoff"/>）：那些程序裡正在等的 myriagent-remote 不算中途結束——連線直接斷掉、那台的指令照跑，
+/// myriagent-remote 接到新版（<c>attach</c>）接著收；它接上之前先到的段落新版留著（<see cref="InheritWindow"/>）。正在等的是哪些由 <see cref="ExportRuns"/> 交給新版
+/// （<see cref="RemoteExecRunStore"/>）：新版只讓這些接回，時間到了沒有人接的請那台停止。2027-01-01 以前一律當成中途結束，
+/// 換版時「留著照跑」的背景工作裡只要有遠端指令就被停掉。</item>
 /// </list>
 /// 任何執行緒都能呼叫（一把鎖）
 /// </summary>
@@ -61,16 +65,50 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
     private readonly TimeProvider time;
     private Task? acceptLoop;
 
+    /// <summary>交棒給新版中：結束時不停遠端指令、不說結果不明</summary>
+    private volatile bool handingOff;
+
+    /// <summary>上一版送出、myriagent-remote 還沒接上的指令先到的段落（commandId → 段落；<see cref="inheriting"/> 期間才收）</summary>
+    private readonly Dictionary<string, List<ExecChunk>> unclaimed = new(StringComparer.Ordinal);
+
+    private int unclaimedChars;
+
+    /// <summary>上一版送出的指令在 myriagent-remote 接上之前先到的結果（換版途中那台的人按了拒絕…；commandId → 結果）</summary>
+    private readonly Dictionary<string, PeerReply> unclaimedReplies = new(StringComparer.Ordinal);
+
+    private const int MaxUnclaimedReplies = 64;
+
+    /// <summary>上一版交棒時正在等的指令（commandId → 對話）；null＝不知道（上一版還不會交，或讀不到）：那時照 myriagent-remote 說的接</summary>
+    private readonly Dictionary<string, string>? inheritedRuns;
+
+    /// <summary>接回過的（<see cref="inheritedRuns"/> 裡的）</summary>
+    private readonly HashSet<string> attachedRuns = new(StringComparer.Ordinal);
+
+    /// <summary>沒有人在收、已經要求停止的指令（每個只要求一次）</summary>
+    private readonly HashSet<string> orphans = new(StringComparer.Ordinal);
+
+    /// <summary>還在等上一版留下來的 myriagent-remote 接上來</summary>
+    private bool inheriting;
+
+    /// <summary>新版啟動之後多久還等上一版留下來的 myriagent-remote 接上來（它自己最多試 3 分鐘）</summary>
+    internal static readonly TimeSpan InheritWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>接上之前先到的段落合計最多留多少（字）；滿了之後到的輸出不留（接上時以 seq 看出缺漏），結束碼照留</summary>
+    internal const int MaxUnclaimedChars = 4 * 1024 * 1024;
+
     /// <param name="transport">同步（正式是 SyncCoordinator）</param>
     /// <param name="confirmer">高風險指令在這台問人</param>
     /// <param name="scriptDirectory">被操作時 PowerShell 的暫存腳本</param>
     /// <param name="pipeName">本機管道的名稱（<see cref="RemoteExecPipeRules.PipeName"/>）</param>
     /// <param name="conversationTitle">對話的標題（UI 執行緒取；給那台的人看是哪個對話下的）</param>
     /// <param name="inheritedSecrets">上一版交棒的金鑰（app 換版時留著 CLI 程序才有）；null＝沒有</param>
+    /// <param name="inheritedRuns">上一版交棒時正在等的遠端指令；null＝不知道</param>
     public RemoteExecService(IRemoteExecTransport transport, IRemoteExecConfirmer confirmer, string scriptDirectory, string pipeName,
-        Func<string, Task<string?>> conversationTitle, TimeProvider? time = null, Func<bool>? isElevated = null, IReadOnlyList<byte[]>? inheritedSecrets = null)
+        Func<string, Task<string?>> conversationTitle, TimeProvider? time = null, Func<bool>? isElevated = null, IReadOnlyList<byte[]>? inheritedSecrets = null,
+        IReadOnlyList<RemoteExecRun>? inheritedRuns = null)
     {
         this.inheritedSecrets = inheritedSecrets ?? Array.Empty<byte[]>();
+        this.inheritedRuns = inheritedRuns?.DistinctBy(r => r.CommandId).ToDictionary(r => r.CommandId, r => r.Conversation, StringComparer.Ordinal);
         this.transport = transport ?? throw new ArgumentNullException(nameof(transport));
         this.conversationTitle = conversationTitle ?? throw new ArgumentNullException(nameof(conversationTitle));
         this.time = time ?? TimeProvider.System;
@@ -110,6 +148,16 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
         => RemoteExecPipeRules.VerifyToken(secret, conversationId, token)
            || inheritedSecrets.Any(old => RemoteExecPipeRules.VerifyToken(old, conversationId, token));
 
+    /// <summary>正在服務幾個 run（測試用）</summary>
+    internal int SessionCount
+    {
+        get
+        {
+            lock (gate)
+                return sessions.Count;
+        }
+    }
+
     /// <summary>結果最多等多久：指令的上限＋等待同意＋路上的時間</summary>
     internal static TimeSpan ResultLimit(int? timeoutSeconds)
         => TimeSpan.FromSeconds(RemoteExecRules.TimeoutSeconds(timeoutSeconds)) + RemoteExecRules.RelayGrace;
@@ -118,7 +166,79 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
     public void StartPipe()
     {
         lock (gate)
-            acceptLoop ??= Task.Run(() => AcceptLoopAsync(stopping.Token));
+        {
+            if (acceptLoop is not null)
+                return;
+            acceptLoop = Task.Run(() => AcceptLoopAsync(stopping.Token));
+            if (inheritedSecrets.Count == 0)
+                return;
+            inheriting = true;
+            _ = EndInheritingAsync();
+        }
+    }
+
+    /// <summary>
+    /// 結束這個 app 之前（換版而且留著對話的 CLI 程序時）：之後 <see cref="Dispose"/> 不停遠端指令，正在等的 myriagent-remote 由新版接著服務
+    /// </summary>
+    public void BeginHandoff() => handingOff = true;
+
+    /// <summary>正在等的遠端指令（換版時交給新版；含上一版交來、還沒接回的）</summary>
+    public IReadOnlyList<RemoteExecRun> ExportRuns()
+    {
+        lock (gate)
+        {
+            var runs = sessions.Select(s => new RemoteExecRun(s.Key, s.Value.Conversation)).ToList();
+            if (inheriting && inheritedRuns is not null)
+                runs.AddRange(inheritedRuns.Where(r => !attachedRuns.Contains(r.Key) && !sessions.ContainsKey(r.Key)).Select(r => new RemoteExecRun(r.Key, r.Value)));
+            return runs;
+        }
+    }
+
+    /// <summary>
+    /// 一般的結束、同步停下之前：正在等的遠端指令請那台停止（對話的 CLI 等一下跟著 app 結束，沒有人收了）。以前等到 myriagent-remote 被結束時才要求，
+    /// 那時同步已經停了、送不出去，沒有輸出的指令就一直跑到自己的時限
+    /// </summary>
+    public void CancelRuns()
+    {
+        if (handingOff)
+            return;
+        List<string> running;
+        lock (gate)
+            running = sessions.Where(s => !s.Value.Done.IsCompleted).Select(s => s.Key).ToList();
+        foreach (var commandId in running)
+            transport.CancelExec(commandId);
+    }
+
+    /// <summary>等上一版留下來的 myriagent-remote 的時間到了：沒有人接的指令請那台停止（它的對話程序已經不在了）</summary>
+    private async Task EndInheritingAsync()
+    {
+        try
+        {
+            await Task.Delay(InheritWindow, time, stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        List<string> abandoned;
+        lock (gate)
+        {
+            inheriting = false;
+            // 交來的清單裡沒有人接回的（不管有沒有輸出），加上清單之外卻有輸出的；結束碼已經到了的不必停
+            var finished = unclaimed.Where(u => u.Value.Any(c => c.Kind == RemoteExecRules.KindExit)).Select(u => u.Key).ToHashSet(StringComparer.Ordinal);
+            abandoned = (inheritedRuns?.Keys ?? Enumerable.Empty<string>()).Where(id => !attachedRuns.Contains(id)).Concat(unclaimed.Keys)
+                .Distinct(StringComparer.Ordinal).Where(id => !finished.Contains(id)).ToList();
+            unclaimed.Clear();
+            unclaimedChars = 0;
+            unclaimedReplies.Clear();
+        }
+
+        foreach (var commandId in abandoned)
+        {
+            Log.Info($"上一版送出的遠端執行指令 {commandId} 沒有 myriagent-remote 接著收：要求停止");
+            transport.CancelExec(commandId);
+        }
     }
 
     public bool TryDeliverPeerReply(PeerReply reply)
@@ -126,7 +246,13 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
         ArgumentNullException.ThrowIfNull(reply);
         ClientSession? session;
         lock (gate)
-            sessions.TryGetValue(reply.CommandId, out session);
+        {
+            // 接回之前先到的結果留著（別的跨電腦指令的也會經過這裡：照舊回 false，由中樞處理）
+            if (!sessions.TryGetValue(reply.CommandId, out session) && inheriting
+                && (inheritedRuns?.ContainsKey(reply.CommandId) ?? true) && unclaimedReplies.Count < MaxUnclaimedReplies)
+                unclaimedReplies[reply.CommandId] = reply;
+        }
+
         if (session is null)
             return false;
         session.OnResult(reply.Message);
@@ -137,9 +263,38 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
     {
         ArgumentNullException.ThrowIfNull(chunk);
         ClientSession? session;
+        var orphan = false;
         lock (gate)
-            sessions.TryGetValue(chunk.CommandId, out session);
+        {
+            if (!sessions.TryGetValue(chunk.CommandId, out session))
+            {
+                if (inheriting)
+                    KeepUnclaimed(chunk);
+                else if (chunk.Kind != RemoteExecRules.KindExit && !handingOff && orphans.Count < MaxOrphans)
+                    orphan = orphans.Add(chunk.CommandId);
+            }
+        }
+
+        if (orphan)
+        {
+            Log.Info($"遠端執行指令 {chunk.CommandId} 還在送輸出、這台已經沒有人在收：要求停止");
+            transport.CancelExec(chunk.CommandId);
+        }
+
         session?.OnChunk(chunk);
+    }
+
+    private const int MaxOrphans = 256;
+
+    private void KeepUnclaimed(ExecChunk chunk)
+    {
+        var length = chunk.Text?.Length ?? 0;
+        if (chunk.Kind != RemoteExecRules.KindExit && unclaimedChars + length > MaxUnclaimedChars)
+            return;
+        if (!unclaimed.TryGetValue(chunk.CommandId, out var kept))
+            unclaimed[chunk.CommandId] = kept = [];
+        kept.Add(chunk);
+        unclaimedChars += length;
     }
 
     public void AbortExec(string commandId, bool orphaned) => Runner.Abort(commandId, orphaned);
@@ -148,6 +303,8 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
     {
         stopping.Cancel();
         Runner.Dispose();
+        if (handingOff)
+            return;   // 正在等的 myriagent-remote：連線斷掉就好，它會接到新版
         List<ClientSession> all;
         lock (gate)
             all = sessions.Values.ToList();
@@ -237,6 +394,13 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
                     : new JObject { ["ok"] = false, ["message"] = "這台的 Clode Myriagent 沒有開定時訊息" };
                 result["t"] = "timed";
                 output.Writer.TryWrite(result.ToString(Newtonsoft.Json.Formatting.None));
+                return;
+            }
+
+            // 接著收上一版送出的 run：不必等同步連上（連上之後段落自己會到）
+            if (request.Op == RemoteExecPipeRules.OpAttach)
+            {
+                await AttachAsync(request, reader, output.Writer, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -341,21 +505,70 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
         }
 
         var commandId = SyncIds.NewUlid(time.GetUtcNow().ToUnixTimeMilliseconds());
-        var session = new ClientSession(output);
+        var session = new ClientSession(output, 0, request.Conversation);
         lock (gate)
             sessions[commandId] = session;
+        Log.Info($"對話 {request.Conversation} 經 myriagent-remote 在「{device.Name}」執行指令（{commandId}）：{RemoteExecRunRules.Preview(request.Command!)}");
+        output.TryWrite(RemoteExecPipeRules.Accepted(device, commandId));
+        transport.SubmitPeerCommand(commandId, RemoteExecPipeRules.Command(device, request, label));
+        await ServeAsync(commandId, session, request.TimeoutSeconds, reader, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>上一版送出的 run 由這個連線接著收：先補它接上之前到的段落（<see cref="ClientSession"/> 以 seq 略過收過的）</summary>
+    private async Task AttachAsync(RemoteExecPipeRequest request, StreamReader reader, ChannelWriter<string> output, CancellationToken ct)
+    {
+        var commandId = request.CommandId!;
+        var session = new ClientSession(output, request.NextSeq, request.Conversation);
+        lock (gate)
+        {
+            // 上一版交來的清單裡沒有（已經結束、不是這個對話下的）：馬上說明，不讓它空等到時限
+            if (inheritedRuns is not null && !(inheritedRuns.TryGetValue(commandId, out var owner) && owner == request.Conversation))
+            {
+                output.TryWrite(RemoteExecPipeRules.Error(RemoteExecPipeRules.ErrorUnknown, "這個遠端指令已經結束，或不是這個對話下的"));
+                return;
+            }
+
+            if (sessions.ContainsKey(commandId))
+            {
+                output.TryWrite(RemoteExecPipeRules.Error(RemoteExecPipeRules.ErrorUnknown, "這個遠端指令已經有別的 myriagent-remote 在收"));
+                return;
+            }
+
+            output.TryWrite(RemoteExecPipeRules.Attached());
+            sessions[commandId] = session;
+            attachedRuns.Add(commandId);
+            // 在鎖裡補：之後到的段落要排在這些後面
+            if (unclaimed.Remove(commandId, out var kept))
+            {
+                unclaimedChars -= kept.Sum(c => c.Text?.Length ?? 0);
+                foreach (var chunk in kept)
+                    session.OnChunk(chunk);
+            }
+
+            if (unclaimedReplies.Remove(commandId, out var reply))
+                session.OnResult(reply.Message);
+        }
+
+        Log.Info($"對話 {request.Conversation} 的 myriagent-remote 接著收上一版送出的遠端執行指令 {commandId}（從第 {request.NextSeq} 段）");
+        await ServeAsync(commandId, session, request.TimeoutSeconds, reader, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>服務一個 run 到它結束：等結束碼、讀 myriagent-remote 送來的停止要求</summary>
+    private async Task ServeAsync(string commandId, ClientSession session, int? timeoutSeconds, StreamReader reader, CancellationToken ct)
+    {
         try
         {
-            Log.Info($"對話 {request.Conversation} 經 myriagent-remote 在「{device.Name}」執行指令（{commandId}）：{RemoteExecRunRules.Preview(request.Command!)}");
-            output.TryWrite(RemoteExecPipeRules.Accepted(device));
-            transport.SubmitPeerCommand(commandId, RemoteExecPipeRules.Command(device, request, label));
-
             // 等結束碼；同時讀 myriagent-remote 送來的 cancel，讀到檔案結尾（myriagent-remote 結束了）就要求那台停止
             using var watching = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var gone = WatchClientAsync(reader, commandId, watching.Token);
-            var limit = Task.Delay(ResultLimit(request.TimeoutSeconds), watching.Token);
+            var limit = Task.Delay(ResultLimit(timeoutSeconds), watching.Token);
             var first = await Task.WhenAny(session.Done, gone, limit).ConfigureAwait(false);
-            if (first == gone && !session.Done.IsCompleted)
+            if (ct.IsCancellationRequested && handingOff)
+            {
+                // 換版：myriagent-remote 還在等，由新版接著服務
+                Log.Info($"遠端執行指令 {commandId} 交給新版接著收");
+            }
+            else if (first == gone && !session.Done.IsCompleted)
             {
                 Log.Info($"myriagent-remote 中途結束：要求停止遠端執行指令 {commandId}");
                 transport.CancelExec(commandId);
@@ -436,13 +649,16 @@ internal sealed class RemoteExecService : IRemoteExecEndpoint, IDisposable
     }
 
     /// <summary>一個 run 的連線：結果與段落轉成一行一行（依 seq；缺的送 gap、重複的丟掉）</summary>
-    private sealed class ClientSession(ChannelWriter<string> output)
+    private sealed class ClientSession(ChannelWriter<string> output, long firstSeq, string conversation)
     {
         private readonly object gate = new();
         private readonly TaskCompletionSource done = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private long nextSeq;
+        private long nextSeq = firstSeq;
 
         public Task Done => done.Task;
+
+        /// <summary>下這個指令的對話</summary>
+        public string Conversation { get; } = conversation;
 
         public void OnResult(JObject message)
         {

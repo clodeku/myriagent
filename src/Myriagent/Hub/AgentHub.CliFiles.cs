@@ -252,6 +252,9 @@ internal sealed partial class AgentHub
         var files = (tree["files"] as JArray ?? []).OfType<JObject>().Select(f => f.Value<string>("path")).OfType<string>().ToList();
         if (files.Count > CliFileRules.MaxFiles)
             return $"資料夾裡有 {files.Count} 個檔，一次最多 {CliFileRules.MaxFiles} 個";
+        // 那台只列出一部分（檔案太多、列太久）：照樣抓列出來的，但要說清楚少了——以前結果是成功，少掉的檔沒有人知道
+        if (tree.Value<bool?>("truncated") == true)
+            items.Add(new CliFileOutcome(path, null, $"「{name}」太大，那台只列出 {files.Count} 個檔，其餘的沒有下載：請改成一個一個子資料夾抓"));
         if (files.Count == 0)
         {
             Directory.CreateDirectory(Path.Combine(to, name));

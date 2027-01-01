@@ -68,6 +68,30 @@ public sealed class MyriagentRemoteCliTests
     }
 
     [Fact]
+    public void app重新啟動後接著收_記得收到第幾段_第一行app認得()
+    {
+        var printer = new ReplyPrinter(new StringWriter(), new StringWriter(), json: false);
+        printer.CommandId.Should().BeNull();
+        printer.Handle("{\"t\":\"accepted\",\"device\":\"B\",\"commandId\":\"01J9QZ3K8M5R7T2V4W6X8Y0AC1\"}");
+        printer.Handle("{\"t\":\"out\",\"seq\":0,\"text\":\"a\"}");
+        printer.Handle("{\"t\":\"gap\"}");
+        printer.Handle("{\"t\":\"err\",\"seq\":4,\"text\":\"b\"}");
+        printer.NextSeq.Should().Be(5);
+
+        var (request, problem) = Myriagent.RemoteExec.RemoteExecPipeRules.ParseRequest(CliArgs.AttachRequest(printer.CommandId!, printer.NextSeq, 30, "conv", "tok"));
+        problem.Should().BeNull();
+        request!.Op.Should().Be(Myriagent.RemoteExec.RemoteExecPipeRules.OpAttach);
+        request.CommandId.Should().Be(printer.CommandId);
+        request.NextSeq.Should().Be(5);
+        request.TimeoutSeconds.Should().Be(30);
+        Myriagent.RemoteExec.RemoteExecPipeRules.ParseRequest(CliArgs.AttachRequest("bad", 0, null, "conv", "tok")).Problem.Should().NotBeNull();
+
+        ReplyPrinter.IsAttached("{\"t\":\"attached\"}").Should().BeTrue();
+        ReplyPrinter.IsAttached("{\"t\":\"error\",\"message\":\"不認得的操作\"}").Should().BeFalse();
+        ReplyPrinter.ErrorMessage("{\"t\":\"error\",\"message\":\"不認得的操作\"}").Should().Be("不認得的操作");
+    }
+
+    [Fact]
     public void 列出電腦()
     {
         var stdout = new StringWriter();

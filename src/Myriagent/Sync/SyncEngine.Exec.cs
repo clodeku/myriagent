@@ -29,34 +29,45 @@ internal interface IRemoteExecPort
 
     /// <summary>
     /// 被操作的一方：停止這個指令（<paramref name="commandId"/> 是信封的 cid）——伺服器轉來的停止要求（<c>ExecAbort</c>），
-    /// 或 <c>ExecOutput</c> 回 keep false（<paramref name="orphaned"/>：伺服器不再轉送，發起的電腦離線太久或伺服器重啟）
+    /// 或 <c>ExecOutput</c> 回 keep false（<paramref name="orphaned"/>：伺服器不再轉送，發起的電腦離線太久或已經過期）
     /// </summary>
     void AbortExec(string commandId, bool orphaned);
 }
 
 // 遠端執行指令的引擎部分（docs/sync-protocol.md 14.11，exec1）：remoteExec 本身照一般的遠端指令（SyncEngine.Commands.cs）驗信封、去重、進中樞閘門；
 // 這裡只搬串流。被操作的一方：輸出依序一則一則以 ExecOutput 送（等前一則的回應才送下一則，順序不亂；回 keep false 就請協調者停止那個指令），
-// 斷線時沒送出的輸出丟掉（收的一方以 seq 看出缺漏），結束碼留到下一條協商出 exec1 的連線補送（最多 MaxPendingExits 則）。
-// 發起的一方：ExecCancel 只在目前的連線送得出去時送（送不出去也沒關係：伺服器在發起的電腦離線太久時會請那台停止）；ExecReply、ExecAbort 檢查格式後交給協調者。
+// 斷線時沒送出的（含送到一半的那則）照順序留到下一條協商出 exec1 的連線補送（2027-01-01：以前只留結束碼，伺服器部署、網路斷一下就少一段輸出），
+// 最多留 MaxOfflineChars 字，滿了先丟最舊的輸出（收的一方以 seq 看出缺漏）、結束碼一定留著；送過的可能再送一次（回應沒收到），收的一方以 seq 略過。
+// 發起的一方：ExecCancel 送到伺服器收下為止，沒連上、送到一半斷線的留到下一條協商出 exec1 的連線（2027-01-01：以前送不出去就算了，靠伺服器在發起的電腦
+// 離線太久時請那台停止；重新連得很快時那一條不會發生，按了停止的指令就照跑）；ExecReply、ExecAbort 檢查格式後交給協調者。
 // 狀態只在引擎執行緒讀寫
 internal sealed partial class SyncEngine : ISyncEngineExec
 {
-    /// <summary>斷線時留著補送的結束碼上限</summary>
-    internal const int MaxPendingExits = 64;
+    /// <summary>斷線時最多留多少輸出補送（字，所有指令合計）</summary>
+    internal const int MaxOfflineChars = 4 * 1024 * 1024;
 
     private IRemoteExecPort? ExecPort => args.Host is IRemoteExecPort { ExecSupported: true } port ? port : null;
 
     /// <summary>上一次回報的「能不能搬」（引擎執行緒）</summary>
     private bool execLiveReported;
 
-    /// <summary>還沒送出的段落（依序；引擎執行緒）</summary>
-    private readonly Queue<ExecChunk> execOutgoing = new();
+    /// <summary>還沒送到伺服器的停止要求最多留幾個（滿了先丟最舊的）</summary>
+    internal const int MaxPendingCancels = 64;
 
-    /// <summary>斷線時沒送出的結束碼（引擎執行緒）</summary>
-    private readonly List<ExecChunk> execPendingExits = [];
+    /// <summary>伺服器還沒收下的停止要求（依序；引擎執行緒）</summary>
+    private readonly List<string> execCancels = [];
+
+    /// <summary>還沒送出的段落（依序；引擎執行緒）</summary>
+    private readonly LinkedList<ExecChunk> execOutgoing = new();
+
+    /// <summary><see cref="execOutgoing"/> 裡的字數</summary>
+    private int execOutgoingChars;
 
     /// <summary>正在送的那條連線（null＝沒有在送）</summary>
     private SyncConnection? execSendingOn;
+
+    /// <summary>正在送的那一段（<see cref="execSendingOn"/> 不是 null 時）</summary>
+    private ExecChunk? execInFlight;
 
     public void SubmitExecOutput(ExecChunk chunk)
     {
@@ -76,32 +87,54 @@ internal sealed partial class SyncEngine : ISyncEngineExec
 
     private void OnSubmitExecOutput(ExecChunk chunk)
     {
+        execOutgoing.AddLast(chunk);
+        execOutgoingChars += ExecLength(chunk);
         if (ExecConnection() is null)
-        {
-            KeepIfExit(chunk);
-            return;
-        }
-
-        execOutgoing.Enqueue(chunk);
+            TrimOfflineExec();
         PumpExec();
     }
 
-    private void KeepIfExit(ExecChunk chunk)
+    private static int ExecLength(ExecChunk chunk) => chunk.Text?.Length ?? 0;
+
+    /// <summary>沒有連線時留著的超過上限：先丟最舊的輸出，結束碼不丟</summary>
+    private void TrimOfflineExec()
     {
-        if (chunk.Kind != RemoteExecRules.KindExit)
+        for (var node = execOutgoing.First; node is not null && execOutgoingChars > MaxOfflineChars;)
+        {
+            var next = node.Next;
+            if (node.Value.Kind != RemoteExecRules.KindExit)
+            {
+                execOutgoingChars -= ExecLength(node.Value);
+                execOutgoing.Remove(node);
+            }
+
+            node = next;
+        }
+    }
+
+    /// <summary>送到一半、沒收到回應的那一段放回最前面，等下一條連線再送</summary>
+    private void RequeueExecInFlight(SyncConnection conn)
+    {
+        if (!ReferenceEquals(execSendingOn, conn))
             return;
-        if (execPendingExits.Count >= MaxPendingExits)
-            execPendingExits.RemoveAt(0);
-        execPendingExits.Add(chunk);
+        execSendingOn = null;
+        if (execInFlight is not { } chunk)
+            return;
+        execInFlight = null;
+        execOutgoing.AddFirst(chunk);
+        execOutgoingChars += ExecLength(chunk);
     }
 
     /// <summary>沒有在送、有下一則、連線可以用時送下一則；回應到了（引擎執行緒）再送下一則</summary>
     private void PumpExec()
     {
-        if (execSendingOn is not null || execOutgoing.Count == 0 || ExecConnection() is not { } conn)
+        if (execSendingOn is not null || execOutgoing.First is not { } first || ExecConnection() is not { } conn)
             return;
-        var chunk = execOutgoing.Dequeue();
+        var chunk = first.Value;
+        execOutgoing.RemoveFirst();
+        execOutgoingChars -= ExecLength(chunk);
         execSendingOn = conn;
+        execInFlight = chunk;
         Spawn(async () =>
         {
             ExecOutputResult? result = null;
@@ -116,25 +149,25 @@ internal sealed partial class SyncEngine : ISyncEngineExec
             }
             catch (SyncTransportException ex)
             {
-                if (ReferenceEquals(execSendingOn, conn))
-                    execSendingOn = null;
-                KeepIfExit(chunk);
+                // 連線已經丟掉的由 OnExecClosed 放回去了，不會放兩次
+                RequeueExecInFlight(conn);
                 Fail(conn, ex.Failure);
-                // 下一條連線可能已經交握完成（補送在它的 OnExecProven 已經做過）：留著的結束碼現在就排上去
-                if (ExecConnection() is { } next && !ReferenceEquals(next, conn))
-                    OnExecProven(next);
+                // 下一條連線可能已經交握完成：留著的現在就接著送
+                PumpExec();
                 return;
             }
             catch (OperationCanceledException)
             {
-                if (ReferenceEquals(execSendingOn, conn))
-                    execSendingOn = null;
-                KeepIfExit(chunk);
+                RequeueExecInFlight(conn);
                 throw;
             }
 
             if (ReferenceEquals(execSendingOn, conn))
+            {
                 execSendingOn = null;
+                execInFlight = null;
+            }
+
             if (result is { Keep: false } && chunk.Kind != RemoteExecRules.KindExit && ExecPort is { } port)
             {
                 Log.Info($"伺服器不再轉送遠端執行指令 {chunk.CommandId}：停止它");
@@ -154,16 +187,30 @@ internal sealed partial class SyncEngine : ISyncEngineExec
 
     private void OnSubmitExecCancel(string commandId)
     {
-        if (ExecConnection() is not { } conn)
-            return;
+        if (!execCancels.Contains(commandId))
+        {
+            if (execCancels.Count >= MaxPendingCancels)
+                execCancels.RemoveAt(0);
+            execCancels.Add(commandId);
+        }
+
+        if (ExecConnection() is { } conn)
+            SendExecCancel(conn, commandId);
+    }
+
+    /// <summary>送一個停止要求；伺服器回應了（不認得的也算：那個指令已經結束）才拿掉</summary>
+    private void SendExecCancel(SyncConnection conn, string commandId)
+    {
         Spawn(async () =>
         {
             try
             {
                 await conn.Session!.ExecCancelAsync(new ExecCancel(commandId), conn.Token);
+                execCancels.Remove(commandId);
             }
             catch (SyncTransportException ex) when (ex.Failure.Kind == SyncFailureKind.ClientBug)
             {
+                execCancels.Remove(commandId);
                 Log.Warn($"伺服器拒收遠端執行指令 {commandId} 的停止要求（{ex.Failure.Code}）");
             }
             catch (SyncTransportException ex)
@@ -220,26 +267,25 @@ internal sealed partial class SyncEngine : ISyncEngineExec
         }
     }
 
-    /// <summary>交握完成：補送上一條連線沒送出的結束碼</summary>
+    /// <summary>交握完成：補送上一條連線沒送出的</summary>
     private void OnExecProven(SyncConnection conn)
     {
         ReportExecLive(conn);
-        if (!ReferenceEquals(ExecConnection(), conn) || execPendingExits.Count == 0)
+        if (!ReferenceEquals(ExecConnection(), conn))
             return;
-        Log.Info($"補送上一條連線沒送出的遠端執行結束碼 {execPendingExits.Count} 則");
-        foreach (var exit in execPendingExits)
-            execOutgoing.Enqueue(exit);
-        execPendingExits.Clear();
+        foreach (var commandId in execCancels.ToList())
+            SendExecCancel(conn, commandId);
+        if (execOutgoing.Count == 0)
+            return;
+        Log.Info($"補送上一條連線沒送出的遠端執行輸出與結束碼 {execOutgoing.Count} 則");
         PumpExec();
     }
 
-    /// <summary>連線丟掉了：沒送出的輸出丟掉，結束碼留到下一條連線</summary>
+    /// <summary>連線丟掉了：沒送出的留到下一條連線</summary>
     private void OnExecClosed(SyncConnection conn)
     {
         ReportExecLive(null);
-        if (ReferenceEquals(execSendingOn, conn))
-            execSendingOn = null;
-        while (execOutgoing.TryDequeue(out var chunk))
-            KeepIfExit(chunk);
+        RequeueExecInFlight(conn);
+        TrimOfflineExec();
     }
 }

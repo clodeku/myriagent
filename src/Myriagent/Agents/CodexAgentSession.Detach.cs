@@ -28,6 +28,9 @@ internal sealed partial class CodexAgentSession
         /// <summary>帶檢查點與一輪中狀態的（H2）</summary>
         public const int TurnVersion = 2;
 
+        /// <summary>檢查點記在一輪中途的（解析器的狀態帶 Turn；2027-01-01 起）：讀不懂它的版本不能拿去重播，照被中斷的一輪處理</summary>
+        public const int MidTurnVersion = 3;
+
         public int Version { get; set; } = IdleVersion;
 
         public AgentProcessDetachState? Process { get; set; }
@@ -73,7 +76,7 @@ internal sealed partial class CodexAgentSession
 
         // ── H2：檢查點與重播 ──
 
-        /// <summary>檢查點的 stdout 位移（最後一次主對話 turn/completed 結束的位置；程序還沒有結束過一輪時是 0）</summary>
+        /// <summary>檢查點的 stdout 位移（最後一次主對話 turn/completed 結束的位置，或那之後在一輪中途移過的；程序還沒有結束過一輪時是 0）</summary>
         public long? ReplayOut { get; set; }
 
         /// <summary>檢查點當時解析器的跨輪狀態</summary>
@@ -222,13 +225,27 @@ internal sealed partial class CodexAgentSession
 
     private bool HasCheckpointLocked() => checkpoint is { } held && process != null && process.OutputHeldFrom == held.Offset;
 
-    /// <summary>程序啟動、主對話每一輪結束：記下檢查點，主機從這裡起留著輸出（讀取執行緒或啟動時呼叫）</summary>
-    private void UpdateCheckpoint(AgentProcess source, CodexEventParser currentParser)
+    /// <summary>一輪中途每累積這麼多輸出就把檢查點往前移（測試可以調小）</summary>
+    internal long CheckpointEvery { get; init; } = HostedProcess.CheckpointEvery;
+
+    /// <summary>解析器處理完一行：檢查點之後的輸出累積夠多了就往前移（讀取執行緒；做法與原因同 ClaudeAgentSession.AdvanceCheckpoint）</summary>
+    private void AdvanceCheckpoint(AgentProcess source, CodexEventParser currentParser)
+    {
+        lock (gate)
+        {
+            if (!ReferenceEquals(process, source) || checkpoint is not { } held || source.StdoutOffset - held.Offset < CheckpointEvery)
+                return;
+        }
+        UpdateCheckpoint(source, currentParser, midTurn: true);
+    }
+
+    /// <summary>程序啟動、主對話每一輪結束、一輪中途（<see cref="AdvanceCheckpoint"/>）：記下檢查點，主機從這裡起留著輸出（讀取執行緒或啟動時呼叫）</summary>
+    private void UpdateCheckpoint(AgentProcess source, CodexEventParser currentParser, bool midTurn = false)
     {
         long offset = source.StdoutOffset;
         if (offset < 0 || !source.CanDetach)
             return;
-        var exported = currentParser.ExportCheckpoint();
+        var exported = currentParser.ExportCheckpoint(midTurn);
         lock (gate)
         {
             if (!ReferenceEquals(process, source))
@@ -309,7 +326,8 @@ internal sealed partial class CodexAgentSession
         return new DetachState
         {
             // 閒置時放開的寫成舊格式的版本（另外帶檢查點）：回滾到只懂 H1 的版本也接得回去
-            Version = quiescent ? DetachState.IdleVersion : DetachState.TurnVersion,
+            // 檢查點記在一輪中途的另外一個版本：舊版不認得解析器的 Turn，不能拿去重播
+            Version = held?.Parser.Turn != null ? DetachState.MidTurnVersion : quiescent ? DetachState.IdleVersion : DetachState.TurnVersion,
             Process = released,
             ThreadId = threadId,
             Runtime = runtime,
@@ -416,10 +434,10 @@ internal sealed partial class CodexAgentSession
         {
             parsed = null;
         }
-        if (parsed is not { Version: DetachState.IdleVersion or DetachState.TurnVersion, Process: not null, ThreadId: not null } || settings.ProcessHost == null)
+        if (parsed is not { Version: DetachState.IdleVersion or DetachState.TurnVersion or DetachState.MidTurnVersion, Process: not null, ThreadId: not null } || settings.ProcessHost == null)
             return Task.FromResult(false);
         // 一輪中放開的一定要有檢查點才接得回去（解析器一輪之內的狀態靠重播）
-        if (parsed.Version == DetachState.TurnVersion && (parsed.Parser == null || parsed.ReplayOut == null))
+        if (parsed.Version != DetachState.IdleVersion && (parsed.Parser == null || parsed.ReplayOut == null))
             return Task.FromResult(false);
         lock (gate)
         {

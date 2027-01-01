@@ -10,7 +10,7 @@ namespace Myriagent.Agents;
 /// 記下接回要用的狀態；新的 app（或放棄更新後的同一個 app）以同一個程序接著用，進行中的一輪、工具與背景工作都不受影響。
 /// <list type="bullet">
 /// <item>H1：閒置、沒有任何在途的事時放開，帶過去的只有程序的設定與背景工作的登記表（狀態的 Version＝1）。</item>
-/// <item>H2：一輪進行中也放開。每則 result 之後記一個檢查點（stdout 位移＋解析器的跨輪狀態），主機從那裡起留著輸出；
+/// <item>H2：一輪進行中也放開。每則 result 之後（一輪太長時中途也會，CheckpointEvery）記一個檢查點（stdout 位移＋解析器的狀態），主機從那裡起留著輸出；
 /// 接回時解析器從檢查點還原、把檢查點到放開位移之間的輸出重播一遍（只給解析器、不發事件、不寫 stdin），一輪之內的解析器狀態就回來了。
 /// 會話自己的一輪中旗標（這一輪是哪則訊息、CLI 接手了沒有…）在放開當下另外記（Version＝2）。</item>
 /// </list>
@@ -29,6 +29,9 @@ internal sealed partial class ClaudeAgentSession
 
         /// <summary>帶檢查點與一輪中旗標的（H2）：讀不懂它的版本接不回去，照被中斷的一輪處理</summary>
         public const int TurnVersion = 2;
+
+        /// <summary>檢查點記在一輪中途的（解析器的狀態帶 Turn；2027-01-01 起）：讀不懂它的版本不能拿去重播，同樣照被中斷的一輪處理</summary>
+        public const int MidTurnVersion = 3;
 
         public int Version { get; set; } = IdleVersion;
 
@@ -108,7 +111,7 @@ internal sealed partial class ClaudeAgentSession
 
         // ── H2：檢查點與重播 ──
 
-        /// <summary>檢查點的 stdout 位移（最後一則 result 結束的位置；程序還沒有 result 時是 0）：接回時從這裡重播到 Process.OutOffset</summary>
+        /// <summary>檢查點的 stdout 位移（最後一則 result 結束的位置，或那之後在一輪中途移過的；程序還沒有 result 時是 0）：接回時從這裡重播到 Process.OutOffset</summary>
         public long? ReplayOut { get; set; }
 
         /// <summary>檢查點當時解析器的跨輪狀態</summary>
@@ -160,7 +163,7 @@ internal sealed partial class ClaudeAgentSession
         public List<string> SessionAllowedRequests { get; set; } = new();
     }
 
-    /// <summary>檢查點：最後一則 result 處理完的位置與當時解析器的跨輪狀態（程序啟動時是位移 0 與剛建立的解析器）</summary>
+    /// <summary>檢查點：最後一則 result 處理完的位置與當時解析器的跨輪狀態（程序啟動時是位移 0 與剛建立的解析器）；一輪太長時在中途往前移，解析器的狀態帶 Turn</summary>
     private sealed record Checkpoint(long Offset, ClaudeParserCheckpoint Parser);
 
     /// <summary>接回之後正在重播（檢查點到放開位移之間的輸出只給解析器）</summary>
@@ -255,7 +258,8 @@ internal sealed partial class ClaudeAgentSession
             return "notSent";
         if (HasCheckpointLocked() || IsQuiescentLocked())
             return null;
-        // 有過檢查點、主機卻沒在留：這一輪的輸出超過上限（AgentHostClient.MaxHeldOutput），被放掉了
+        // 有過檢查點、主機卻沒在留：檢查點之後的輸出超過上限（HostedProcess.MaxHeldOutput），被放掉了。
+        // 一輪中途會定期往前移檢查點，只有單獨一行就超過才會走到，而且下一行就恢復
         return checkpoint == null ? "noCheckpoint" : "outputTooLarge";
     }
 
@@ -272,13 +276,30 @@ internal sealed partial class ClaudeAgentSession
     /// <summary>檢查點還在：主機從那個位移起的輸出都留著</summary>
     private bool HasCheckpointLocked() => checkpoint is { } held && process != null && process.OutputHeldFrom == held.Offset;
 
-    /// <summary>程序啟動、每則 result 處理完：記下檢查點，主機從這裡起留著輸出（讀取執行緒或啟動時呼叫）</summary>
-    private void UpdateCheckpoint(AgentProcess source, ClaudeStreamParser currentParser)
+    /// <summary>一輪中途每累積這麼多輸出就把檢查點往前移（測試可以調小）</summary>
+    internal long CheckpointEvery { get; init; } = HostedProcess.CheckpointEvery;
+
+    /// <summary>
+    /// 一行處理完（不是 result）：檢查點之後的輸出累積夠多了就往前移，連同解析器一輪之內的狀態（讀取執行緒）。
+    /// 主機留的量因此不會超過上限——以前一輪跑十幾個小時、輸出超過 32 MB 之後就整輪放不開，app 更新一直等它
+    /// </summary>
+    private void AdvanceCheckpoint(AgentProcess source, ClaudeStreamParser currentParser)
+    {
+        lock (gate)
+        {
+            if (!ReferenceEquals(process, source) || checkpoint is not { } held || source.StdoutOffset - held.Offset < CheckpointEvery)
+                return;
+        }
+        UpdateCheckpoint(source, currentParser, midTurn: true);
+    }
+
+    /// <summary>程序啟動、每則 result 處理完、一輪中途（<see cref="AdvanceCheckpoint"/>）：記下檢查點，主機從這裡起留著輸出（讀取執行緒或啟動時呼叫）</summary>
+    private void UpdateCheckpoint(AgentProcess source, ClaudeStreamParser currentParser, bool midTurn = false)
     {
         long offset = source.StdoutOffset;
         if (offset < 0 || !source.CanDetach)
             return;
-        var exported = currentParser.ExportCheckpoint();
+        var exported = currentParser.ExportCheckpoint(midTurn);
         lock (gate)
         {
             if (!ReferenceEquals(process, source))
@@ -389,7 +410,8 @@ internal sealed partial class ClaudeAgentSession
         return new DetachState
         {
             // 靜止時放開的寫成舊格式的版本（另外帶檢查點）：回滾到只懂 H1 的版本也接得回去
-            Version = quiescent ? DetachState.IdleVersion : DetachState.TurnVersion,
+            // 檢查點記在一輪中途的另外一個版本：舊版不認得解析器的 Turn，拿去重播會認不出這一輪的工具
+            Version = held?.Parser.Turn != null ? DetachState.MidTurnVersion : quiescent ? DetachState.IdleVersion : DetachState.TurnVersion,
             Process = released,
             SessionId = settings.SessionId,
             Model = settings.Model,
@@ -463,10 +485,10 @@ internal sealed partial class ClaudeAgentSession
         {
             parsed = null;
         }
-        if (parsed is not { Version: DetachState.IdleVersion or DetachState.TurnVersion, Process: not null } || settings.ProcessHost == null)
+        if (parsed is not { Version: DetachState.IdleVersion or DetachState.TurnVersion or DetachState.MidTurnVersion, Process: not null } || settings.ProcessHost == null)
             return Task.FromResult(false);
         // 一輪中放開的一定要有檢查點才接得回去（解析器一輪之內的狀態靠重播）
-        if (parsed.Version == DetachState.TurnVersion && (parsed.Parser == null || parsed.ReplayOut == null))
+        if (parsed.Version != DetachState.IdleVersion && (parsed.Parser == null || parsed.ReplayOut == null))
             return Task.FromResult(false);
         lock (gate)
         {

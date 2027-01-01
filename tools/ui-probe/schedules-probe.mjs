@@ -456,9 +456,9 @@ export async function runSchedules(ctx, vp) {
   await light.page.screenshot({ path: outFile('schedules-light.png') });
   // 視窗變窄時清單不超出表格（超出的會被切掉：以前 1280 以下「交給代理」只剩一半）；時間軸兩端的時刻不壓到卡片的角框
   const fits = {};
-  for (const wide of [1280, 1100, 960, 860, 420]) {
+  for (const wide of [1600, 1440, 1400, 1366, 1281, 1280, 1240, 1194, 1181, 1180, 1101, 1100, 1024, 981, 980, 960, 861, 860, 700, 561, 560, 420, 360]) {
     await light.page.setViewportSize({ width: wide, height: 900 });
-    await settle(light.page, 150);
+    await settle(light.page, 60);
     fits[wide] = await light.page.evaluate(() => ({
       over: Math.max(...[...document.querySelectorAll('.sch-table')].map((t) => t.scrollWidth - t.clientWidth)),
       ticks: (() => { const c = document.querySelector('.sch-tl').getBoundingClientRect(); const t = [...document.querySelectorAll('.sch-tl-axis .tick')].map((x) => x.getBoundingClientRect()); return Math.min(Math.min(...t.map((q) => q.left)) - c.left, c.right - Math.max(...t.map((q) => q.right))); })(),

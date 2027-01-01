@@ -29,12 +29,16 @@ public sealed class ClaudeSessionTurnDetachTests : ClaudeSessionFakeCliTestsBase
         session.CanDetachProcess.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task 回覆串流到一半放開_工具執行中再放開一次_每次換會話接回_事件不重複_用量不重複_這一輪照常結束()
+    /// <param name="every">一輪中途每累積多少輸出就移檢查點；1＝每一行都移（一輪跑很久、輸出超過主機留存上限時走的路）</param>
+    [Theory]
+    [InlineData(HostedProcess.CheckpointEvery)]
+    [InlineData(1)]
+    public async Task 回覆串流到一半放開_工具執行中再放開一次_每次換會話接回_事件不重複_用量不重複_這一輪照常結束(long every)
     {
+        bool midTurn = every == 1;
         // ── 第一個 app：送出，回覆串流到一半 ──
         var host1 = NewHost();
-        var first = new ClaudeAgentSession();
+        var first = new ClaudeAgentSession { CheckpointEvery = every };
         using var log1 = new EventLog(first);
         await first.SendAsync(Input("開始"), Turn2(host1));
         var part1 = await log1.UntilAsync(e => e is AgentTextDeltaEvent);
@@ -49,9 +53,12 @@ public sealed class ClaudeSessionTurnDetachTests : ClaudeSessionFakeCliTestsBase
         var state1 = await first.DetachProcessAsync();
 
         state1.Should().NotBeNull();
-        state1!.Value<int>("Version").Should().Be(ClaudeAgentSession.DetachState.TurnVersion, "一輪進行中放開的");
+        state1!.Value<int>("Version").Should().Be(midTurn ? ClaudeAgentSession.DetachState.MidTurnVersion : ClaudeAgentSession.DetachState.TurnVersion, "一輪進行中放開的");
         state1["Turn"]!.Value<bool>("Running").Should().BeTrue();
-        state1.Value<long>("ReplayOut").Should().BeLessThan(state1["Process"]!.Value<long>("OutOffset"), "這一輪已經處理過的輸出要重播");
+        if (midTurn)
+            state1.Value<long>("ReplayOut").Should().Be(state1["Process"]!.Value<long>("OutOffset"), "檢查點跟著每一行往前移：沒有要重播的");
+        else
+            state1.Value<long>("ReplayOut").Should().BeLessThan(state1["Process"]!.Value<long>("OutOffset"), "這一輪已經處理過的輸出要重播");
         first.HasLiveProcess.Should().BeFalse();
         first.IsRunning.Should().BeFalse("這個會話物件不再有進行中的一輪：它在主機那邊照跑");
         var afterDetach = log1.Drain(300);
@@ -61,12 +68,12 @@ public sealed class ClaudeSessionTurnDetachTests : ClaudeSessionFakeCliTestsBase
 
         // ── 第二個 app：接回，剩下的回覆接在同一個區塊；工具開始執行 ──
         var host2 = NewHost();
-        var second = new ClaudeAgentSession();
+        var second = new ClaudeAgentSession { CheckpointEvery = every };
         using var log2 = new EventLog(second);
         (await second.AttachProcessAsync(JObject.Parse(state1.ToString()), Turn2(host2, started: true))).Should().BeTrue();
         second.ProcessInstance.Should().Be(instance);
         second.IsRunning.Should().BeTrue("這一輪還在進行");
-        second.CanDetachProcess.Should().BeTrue("接回之後檢查點還在：可以再放開");
+        second.DetachBlocker.Should().BeNull("接回之後檢查點還在：可以再放開");
         var attachEvents = log2.Drain(300);
         attachEvents.Should().NotContain(e => e is AgentTextDeltaEvent || e is AgentTextCompletedEvent || e is AgentTokenUsageEvent || e is AgentSessionStartedEvent,
             "重播的那一段上一個 app 處理過了：不重發");
@@ -122,6 +129,52 @@ public sealed class ClaudeSessionTurnDetachTests : ClaudeSessionFakeCliTestsBase
         again.OfType<AgentToolCompletedEvent>().Should().ContainSingle();
         third.ProcessInstance.Should().Be(instance);
         await third.CloseAsync();
+    }
+
+    /// <summary>
+    /// 一輪跑好幾個小時、輸出超過主機留存的上限（32 MB）之後檢查點就被放掉、那一輪再也放不開（outputTooLarge），app 更新一直等。
+    /// 現在檢查點在一輪中途會往前移，留的量一直在上限之內
+    /// </summary>
+    [Fact]
+    public async Task 一輪的輸出超過主機留存的上限_照樣放得開_接回之後工具的結果與結束都收得到()
+    {
+        int megabytes = (int)(HostedProcess.MaxHeldOutput / (1024 * 1024)) + 4;
+        var env = new Dictionary<string, string> { ["FAKE_GATE"] = Gates, ["FAKE_HUGE"] = megabytes.ToString() };
+        Open("text");
+        var host1 = NewHost();
+        var first = new ClaudeAgentSession();
+        using var log1 = new EventLog(first);
+        await first.SendAsync(Input("開始"), Settings("h2turn", env: env) with { ProcessHost = host1 });
+        var part1 = await log1.UntilAsync(e => e is AgentTextCompletedEvent { Text: "noise done" }, seconds: 90);
+        var tool = part1.OfType<AgentToolStartedEvent>().Single();
+        await WaitDetachableAsync(first);
+        first.DetachBlocker.Should().BeNull("以前是 outputTooLarge");
+
+        var state = await first.DetachProcessAsync();
+
+        state.Should().NotBeNull();
+        state!.Value<int>("Version").Should().Be(ClaudeAgentSession.DetachState.MidTurnVersion);
+        long end = state["Process"]!.Value<long>("OutOffset");
+        end.Should().BeGreaterThan(HostedProcess.MaxHeldOutput);
+        (end - state.Value<long>("ReplayOut")).Should().BeLessThan(HostedProcess.CheckpointEvery + 2 * 1024 * 1024, "接回時只重播最後一小段");
+        host1.Handoff(TimeSpan.FromSeconds(60)).Should().BeTrue();
+        first.Dispose();
+
+        using var host2 = NewHost();
+        using var second = new ClaudeAgentSession();
+        using var log2 = new EventLog(second);
+        (await second.AttachProcessAsync(JObject.Parse(state.ToString()), Settings("h2turn", started: true, env: env) with { ProcessHost = host2 })).Should().BeTrue();
+        second.IsRunning.Should().BeTrue();
+        second.IsAtSafePoint.Should().BeFalse("工具還在執行");
+
+        Open("tool");
+        var rest = await log2.UntilAsync(e => e is AgentTurnCompletedEvent, seconds: 30);
+        var done = rest.OfType<AgentToolCompletedEvent>().Should().ContainSingle().Subject;
+        done.ToolId.Should().Be(tool.ToolId);
+        done.Output.Should().Be("built ok");
+        rest.OfType<AgentTurnCompletedEvent>().Single().Outcome.Should().Be(AgentTurnOutcome.Completed);
+        rest.OfType<AgentTextCompletedEvent>().Select(t => t.Text).Should().Equal("all done");
+        await second.CloseAsync();
     }
 
     [Fact]

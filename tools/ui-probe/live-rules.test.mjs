@@ -690,6 +690,11 @@ test('parseReloadDrafts_讀回合格的草稿_壞的一律略過', () => {
     [CONV_A, { text: '字', accountId: null, deviceId: null }],
     [DRAFT, { text: '草稿', accountId: 'la_c1', deviceId: 'd_A' }],
   ]);
+  const carry = { model: 'sonnet', effort: 'high', permission: 'Plan', workingDirectory: 'D:/work', title: '報表', customFolder: true };
+  const withCarry = L.parseReloadDrafts(L.reloadDraftsJson([{ conversationId: DRAFT, text: '草稿', accountId: 'la_c1', deviceId: 'd_A', carry: { ...carry, extra: 1, effort: 'high' } }]));
+  assert.deepEqual(withCarry.get(DRAFT), { text: '草稿', accountId: 'la_c1', deviceId: 'd_A', carry }, '選好的設定一起留著，其他欄位不存');
+  assert.equal(L.draftCarry({ model: '', customFolder: false }), null);
+  assert.equal(L.draftCarry(null), null);
   const raw = JSON.stringify([{ conversationId: CONV_A, text: '' }, { conversationId: CONV_A, text: '留下' }, { conversationId: CONV_A, text: '重複' }, { conversationId: '../x', text: 'x' }, 5]);
   assert.deepEqual([...L.parseReloadDrafts(raw).entries()], [[CONV_A, { text: '留下', accountId: null, deviceId: null }]]);
   const many = JSON.stringify(Array.from({ length: 150 }, (_, i) => ({ conversationId: i.toString(16).padStart(32, '0'), text: 't' + i })));

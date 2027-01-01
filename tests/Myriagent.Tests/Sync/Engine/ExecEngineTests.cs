@@ -6,7 +6,7 @@ namespace Myriagent.Tests.Sync.Engine;
 
 /// <summary>
 /// 遠端執行指令的引擎（sync-protocol 14.11）：宿主接得住才宣告 exec1（跟著 cmd1、peer1）；輸出依序以 ExecOutput 送、回 keep false 就請宿主停止；
-/// 斷線時輸出丟掉、結束碼留到下一條連線；ExecReply、ExecAbort 驗過交給宿主；ExecCancel 在能送時送
+/// 斷線時沒送出的照順序留到下一條連線；ExecReply、ExecAbort 驗過交給宿主；ExecCancel 在能送時送
 /// </summary>
 public sealed class ExecEngineTests
 {
@@ -63,7 +63,59 @@ public sealed class ExecEngineTests
     }
 
     [Fact]
-    public async Task 伺服器沒有exec1_輸出丟掉_結束碼留著()
+    public async Task 斷線時沒送出的照順序補送_送到一半的再送一次()
+    {
+        await using var h = new EngineHarness();
+        UseExecPort(h);
+        await h.StartAsync();
+        h.Engine.SubmitExecOutput(Out(0, "a"));
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.ExecOutputs.Count == 1, "第一段送了");
+
+        // 第 1 段送到一半連線斷了（伺服器重新啟動）
+        h.Server.ExecOutputResponder = c =>
+        {
+            h.Server.ExecOutputResponder = null;
+            h.Server.Current!.Drop();
+            throw new IOException("連線斷了");
+        };
+        h.Engine.SubmitExecOutput(Out(1, "b"));
+        await h.IdleAsync();
+        h.Engine.SubmitExecOutput(Out(2, "c"));
+        h.Engine.SubmitExecOutput(Exit(3, 0));
+        await h.IdleAsync();
+        h.Server.ExecOutputs.Should().HaveCount(1, "還沒連上");
+
+        await h.AdvanceAsync(1);
+        (await h.StateAsync()).Should().Be(SyncEngineState.Live);
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.ExecOutputs.Count == 4, "連上之後補送");
+        await h.IdleAsync();
+        h.Server.ExecOutputs.Select(c => c.Seq).Should().Equal(0, 1, 2, 3);
+    }
+
+    [Fact]
+    public async Task 斷線太久_留著的輸出有上限_先丟最舊的_結束碼一定留著()
+    {
+        await using var h = new EngineHarness();
+        UseExecPort(h);
+        await h.StartAsync();
+        h.Server.Current!.Drop();
+        await h.IdleAsync();
+        h.Engine.SubmitExecOutput(Exit(0, 9));
+        var text = new string('x', RemoteExecRules.MaxChunkChars);
+        var count = (SyncEngine.MaxOfflineChars / text.Length) + 10;
+        for (var i = 1; i <= count; i++)
+            h.Engine.SubmitExecOutput(Out(i, text));
+        await h.IdleAsync();
+        await h.AdvanceAsync(1);
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.ExecOutputs.LastOrDefault()?.Seq == count, "補送到最後一段");
+        var seqs = h.Server.ExecOutputs.Select(c => c.Seq).ToList();
+        seqs[0].Should().Be(0, "結束碼不丟");
+        seqs[1].Should().Be(11, "最舊的輸出丟掉");
+        h.Server.ExecOutputs.Sum(c => c.Text?.Length ?? 0).Should().BeLessThanOrEqualTo(SyncEngine.MaxOfflineChars);
+    }
+
+    [Fact]
+    public async Task 伺服器沒有exec1_不送()
     {
         await using var h = new EngineHarness();
         var port = UseExecPort(h, serverExec: false);
@@ -87,6 +139,34 @@ public sealed class ExecEngineTests
         h.Engine.SubmitExecCancel(Cid);
         await CommandEngineTests.WaitUntilAsync(() => !h.Server.ExecCancels.IsEmpty, "送出停止要求");
         h.Server.ExecCancels.Single().CommandId.Should().Be(Cid);
+    }
+
+    /// <summary>以前沒連上就算了：斷線時按停止，那台的指令照跑到自己的時限（2027-01-01）</summary>
+    [Fact]
+    public async Task 沒連上時的停止要求留著_連上就送_送過的不再送()
+    {
+        await using var h = new EngineHarness();
+        UseExecPort(h);
+        await h.StartAsync();
+        h.Server.Current!.Drop();
+        await h.IdleAsync();
+        h.Engine.SubmitExecCancel(Cid);
+        h.Engine.SubmitExecCancel(Cid);
+        await h.IdleAsync();
+        h.Server.ExecCancels.Should().BeEmpty("還沒連上");
+
+        await h.AdvanceAsync(1);
+        await CommandEngineTests.WaitUntilAsync(() => !h.Server.ExecCancels.IsEmpty, "連上之後送");
+        await h.IdleAsync();
+        h.Server.ExecCancels.Should().ContainSingle().Which.CommandId.Should().Be(Cid);
+
+        h.Server.Current!.Drop();
+        await h.IdleAsync();
+        for (var i = 0; i < 10 && await h.StateAsync() != SyncEngineState.Live; i++)
+            await h.AdvanceAsync(1);
+        (await h.StateAsync()).Should().Be(SyncEngineState.Live);
+        await h.IdleAsync();
+        h.Server.ExecCancels.Should().ContainSingle("伺服器收下了");
     }
 
     [Fact]

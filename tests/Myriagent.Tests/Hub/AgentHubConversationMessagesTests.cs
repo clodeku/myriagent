@@ -93,6 +93,23 @@ public sealed class AgentHubConversationMessagesTests
             .And.Contain($"myriagent-remote send {OwnDevice} {a1.ToLowerInvariant()}").And.EndWith("報表做好了，請部署");
     }
 
+    /// <summary>以前不管有沒有送出都回「送到了」，傳話的代理就不會再想別的辦法</summary>
+    [Fact]
+    public async Task 送給這台的對話_那個對話送不出去時回錯誤與原因()
+    {
+        using var h = new HubHarness();
+        var (a1, _) = Idle(h, "A1 報表");
+        var (b1, s) = Idle(h, "B1 部署");
+        var before = s.Sent.Count;
+        h.Ui.Invoke(() => h.Accounts.GetState(h.Claude.Id).Status = Myriagent.Accounts.AccountStatus.NotLoggedIn);
+
+        var result = await Handle(h, a1, Send("這台", b1, "報表做好了，請部署"));
+
+        result.Value<string>("t").Should().Be("error", result.ToString());
+        result.ToString().Should().Contain("訊息沒有送出");
+        s.Sent.Count.Should().Be(before);
+    }
+
     [Fact]
     public async Task 照標題找_同名的要改用ID_對話在別台時說出在哪台()
     {

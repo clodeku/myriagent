@@ -140,6 +140,59 @@ public sealed class SyncEarlyMessagesTests
         buffer.Dropped.Should().Be(0);
     }
 
+    /// <summary>伺服器在發起的電腦重新連上時補送遠端指令的輸出：交握完成前到的以前丟例外、整條連線斷掉重連，那一段就不見了（2027-01-01）</summary>
+    [Fact]
+    public void 遠端指令的輸出與停止要求依序全部留著_滿了不留新的輸出_結束碼照留()
+    {
+        var buffer = new SyncEarlyMessages();
+        var cid = SyncIds.NewUlid(1791580000000);
+        var abort = new ExecAbort(cid);
+        var chunks = Enumerable.Range(0, SyncEarlyMessages.MaxOthers * 3).Select(i => new ExecChunk(cid, i, Myriagent.Remote.RemoteExecRules.KindOut, "x")).ToList();
+        foreach (var chunk in chunks)
+            buffer.Add(chunk).Should().BeTrue();
+        buffer.Add(abort).Should().BeTrue();
+        for (var i = 0; i < SyncEarlyMessages.MaxOthers + 1; i++)
+            buffer.Add(Watch(i)).Should().BeTrue();
+        buffer.Dropped.Should().Be(1, "其他類各算各的、丟的不是輸出");
+
+        var messages = buffer.TakeAll().Messages;
+        messages.Take(chunks.Count).Should().Equal(chunks);
+        messages[chunks.Count].Should().BeSameAs(abort);
+
+        var text = new string('x', Myriagent.Remote.RemoteExecRules.MaxChunkChars);
+        var count = SyncEarlyMessages.MaxExecCost / text.Length + 2;
+        var kept = Enumerable.Range(0, count).Count(i => buffer.Add(new ExecChunk(cid, i, Myriagent.Remote.RemoteExecRules.KindOut, text)));
+        kept.Should().BeLessThan(count);
+        buffer.Add(new ExecChunk(cid, count, Myriagent.Remote.RemoteExecRules.KindExit, null, 0)).Should().BeTrue("結束碼一定留著");
+        buffer.Dropped.Should().Be(count - kept);
+    }
+
+    /// <summary>引擎會分派的每一種伺服器訊息，交握完成前到都不能丟例外（一丟整條連線就斷）；新增種類時在 Add 決定留不留</summary>
+    [Fact]
+    public void 引擎認得的每一種訊息都收得下或明確不留_不丟例外()
+    {
+        var types = typeof(ISyncSessionEvents).GetMethods().Select(m => m.GetParameters()).Where(p => p.Length == 1).Select(p => p[0].ParameterType)
+            .Where(t => t is { IsClass: true } && t != typeof(string) && t != typeof(LiveResync) && IsPhase4(t)).Distinct().ToList();
+        types.Should().Contain([typeof(ExecChunk), typeof(DeskPacket), typeof(CommandDelivery), typeof(ConversationReadUpdate)]);
+        foreach (var type in types)
+            FluentActions.Invoking(() => new SyncEarlyMessages().Add(System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type)))
+                .Should().NotThrow(type.Name + " 在交握完成前就到");
+    }
+
+    private static bool IsPhase4(Type type)
+    {
+        var method = typeof(SyncEngine).GetMethod("Phase4Method", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        try
+        {
+            method.Invoke(null, [System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type)]);
+            return true;
+        }
+        catch (System.Reflection.TargetInvocationException)
+        {
+            return false;
+        }
+    }
+
     [Fact]
     public void null不收_不是第4階段的訊息丟例外()
     {

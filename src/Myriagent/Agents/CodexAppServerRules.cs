@@ -902,6 +902,52 @@ internal sealed class CodexParserCheckpoint
 
     /// <summary>主對話的持續目標還在進行</summary>
     public bool GoalActive { get; set; }
+
+    /// <summary>子代理的卡片（一輪結束後還會接著寫，卡片的編號也要接著數；2027-01-01 起，舊版寫的沒有）</summary>
+    public List<CodexChildCheckpoint> Children { get; set; } = new();
+
+    /// <summary>
+    /// 一輪之內的狀態（2027-01-01 起）：檢查點記在一輪中途時才有；null＝記在一輪結束之後（由重播重建）。
+    /// 讀不懂這個欄位的舊版接不回這種檢查點（會話的狀態另外用新的 Version 擋下）
+    /// </summary>
+    public CodexParserTurnCheckpoint? Turn { get; set; }
+}
+
+/// <summary>解析器其餘的全部狀態（一輪中途的檢查點用）。解析器新增欄位時不是加在 <see cref="CodexParserCheckpoint"/> 就是加在這裡</summary>
+internal sealed class CodexParserTurnCheckpoint
+{
+    /// <summary>進行中的改檔項目（核准卡要顯示差異）</summary>
+    public Dictionary<string, JObject> FileChanges { get; set; } = new();
+
+    public AgentUsage? LastTurnUsage { get; set; }
+
+    public string? CurrentTurnId { get; set; }
+
+    public AgentUsage? TurnTokens { get; set; }
+
+    public bool RetryNoticed { get; set; }
+
+    public string? TurnError { get; set; }
+
+    public bool TurnUsageLimit { get; set; }
+}
+
+/// <summary>一個子代理的卡片；做完的不帶過程（不會再接著寫）</summary>
+internal sealed class CodexChildCheckpoint
+{
+    public string Thread { get; set; } = string.Empty;
+
+    public string Card { get; set; } = string.Empty;
+
+    public string Label { get; set; } = string.Empty;
+
+    public bool Completed { get; set; }
+
+    public int Generation { get; set; }
+
+    public string Output { get; set; } = string.Empty;
+
+    public List<string> Streamed { get; set; } = new();
 }
 
 /// <summary>
@@ -911,6 +957,7 @@ internal sealed class CodexParserCheckpoint
 /// </summary>
 internal sealed partial class CodexEventParser
 {
+    /// <summary>進行中的改檔項目（item/started 到 item/completed；帶完整的差異，做完就拿掉——以前整個程序期間都留著）</summary>
     private readonly Dictionary<string, JObject> fileChangeItems = new();
     private AgentUsage? lastTurnUsage;
 
@@ -972,14 +1019,34 @@ internal sealed partial class CodexEventParser
     }
 
     /// <summary>
-    /// 現在的跨輪狀態（會話在主對話每一輪結束之後叫；代理主機 H2，CodexAgentSession.Detach.cs）：接回程序時解析器從這份狀態起、
-    /// 把之後的 stdout 重播一遍，一輪之內的狀態（這一輪的 token、改檔項目、子代理的卡片）就由重播重建。
-    /// 新增「跨過一輪還要用」的欄位時要加進 <see cref="CodexParserCheckpoint"/>
+    /// 現在的狀態（會話在主對話每一輪結束之後叫；代理主機 H2，CodexAgentSession.Detach.cs）：接回程序時解析器從這份狀態起、
+    /// 把之後的 stdout 重播一遍，一輪之內的狀態（這一輪的 token、改檔項目）就由重播重建。
+    /// <paramref name="midTurn"/>＝一輪中途也能記，連同一輪之內的狀態（在讀取執行緒上叫）。
+    /// 新增「跨過一輪還要用」的欄位時要加進 <see cref="CodexParserCheckpoint"/>，其他的加進 <see cref="CodexParserTurnCheckpoint"/>
     /// </summary>
-    public CodexParserCheckpoint ExportCheckpoint()
+    public CodexParserCheckpoint ExportCheckpoint(bool midTurn = false)
     {
         var usage = ExportUsage();
-        return new CodexParserCheckpoint { TokenTotals = usage.Totals, ThreadModels = usage.Models, MainModel = MainModel, GoalActive = GoalActive };
+        return new CodexParserCheckpoint
+        {
+            TokenTotals = usage.Totals,
+            ThreadModels = usage.Models,
+            MainModel = MainModel,
+            GoalActive = GoalActive,
+            Children = ExportChildren(),
+            Turn = !midTurn
+                ? null
+                : new CodexParserTurnCheckpoint
+                {
+                    FileChanges = new Dictionary<string, JObject>(fileChangeItems),
+                    LastTurnUsage = lastTurnUsage,
+                    CurrentTurnId = currentTurnId,
+                    TurnTokens = turnTokens,
+                    RetryNoticed = retryNoticed,
+                    TurnError = turnError,
+                    TurnUsageLimit = turnUsageLimit,
+                },
+        };
     }
 
     public static CodexEventParser FromCheckpoint(CodexParserCheckpoint checkpoint)
@@ -988,6 +1055,21 @@ internal sealed partial class CodexEventParser
         var parser = new CodexEventParser();
         parser.RestoreUsage(checkpoint.TokenTotals, checkpoint.ThreadModels, checkpoint.MainModel);
         parser.GoalActive = checkpoint.GoalActive;
+        parser.RestoreChildren(checkpoint.Children);
+        if (checkpoint.Turn is { } turn)
+        {
+            foreach (var (id, item) in turn.FileChanges ?? new Dictionary<string, JObject>())
+            {
+                if (item != null)
+                    parser.fileChangeItems[id] = item;
+            }
+            parser.lastTurnUsage = turn.LastTurnUsage;
+            parser.currentTurnId = turn.CurrentTurnId;
+            parser.turnTokens = turn.TurnTokens;
+            parser.retryNoticed = turn.RetryNoticed;
+            parser.turnError = turn.TurnError;
+            parser.turnUsageLimit = turn.TurnUsageLimit;
+        }
         return parser;
     }
 
@@ -1210,7 +1292,12 @@ internal sealed partial class CodexEventParser
             case "item/started":
             case "item/completed":
                 if (parameters["item"] is JObject item && item.Value<string>("type") == "fileChange" && item.Value<string>("id") is { } itemId)
-                    fileChangeItems[itemId] = item;
+                {
+                    if (method == "item/started")
+                        fileChangeItems[itemId] = item;
+                    else
+                        fileChangeItems.Remove(itemId);
+                }
                 // 子代理再派的子代理：它的模型
                 RememberSubAgentModel(parameters["item"] as JObject);
                 break;
@@ -1359,7 +1446,7 @@ internal sealed partial class CodexEventParser
             }
             case "fileChange":
             {
-                fileChangeItems[itemId] = item;
+                fileChangeItems.Remove(itemId);
                 var status = MapStatus(item.Value<string>("status"));
                 var media = status == AgentItemStatus.Done
                     ? (item["changes"] as JArray ?? new JArray())

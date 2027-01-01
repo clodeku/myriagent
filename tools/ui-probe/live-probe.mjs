@@ -979,6 +979,9 @@ async function runDraftRecreate() {
   const NEW = LF.draftId(2);
   await waitLoaded(app, [LF.CONV.idle, LF.DRAFT]);
   await typeInto(app, LF.DRAFT, '伺服器重開前打的字');
+  const hd = LF.draftMessage(NOW, LF.DRAFT, {}).header;
+  hub.push({ type: 'header', conversationId: LF.DRAFT, header: Object.assign({}, hd, { model: 'sonnet', permission: 'Plan', workingDirectory: 'D:/work/demo', customFolder: true }) });
+  await sleep(300);
   serveOpen(hub, { closed: new Set([LF.DRAFT]) });
   hub.onCmd('newConversation', (cmd) => ({ push: [LF.draftMessage(NOW, NEW, { paneId: cmd.paneId, deviceId: cmd.deviceId || null })] }));
   hub.push(LF.liveBrowserInit(NOW, { mode: 'main' }));
@@ -986,10 +989,11 @@ async function runDraftRecreate() {
   await sleep(500);
   const ws = await wsState(app);
   const nc = hub.cmds('newConversation').map((c) => c.cmd);
+  const carried = hub.cmds().map((c) => c.cmd).filter((c) => c.conversationId === NEW && (c.cmd === 'setOption' || c.cmd === 'setFolder')).map((c) => (c.cmd === 'setFolder' ? 'folder=' + c.path : c.key + '=' + c.value));
   check('hubDraftRecreatedAfterServerRestart', !!got && nc.length === 1 && nc[0].paneId === 'p1' && nc[0].accountId === 'la_c1' && nc[0].deviceId === LF.DEVICE.control
     && JSON.stringify(ws.panes[0].tabs) === JSON.stringify([LF.CONV.idle, NEW]) && ws.panes[0].active === NEW && got.text === '伺服器重開前打的字'
-    && hub.cmds('close').length === 0,
-  { newConversation: nc, panes: ws.panes, draft: got, closes: hub.cmds('close').length });
+    && hub.cmds('close').length === 0 && carried.includes('model=sonnet') && carried.includes('permission=Plan') && carried.includes('folder=D:/work/demo'),
+  { newConversation: nc, panes: ws.panes, draft: got, closes: hub.cmds('close').length, carried });
   await HP.closePage(app);
 }
 

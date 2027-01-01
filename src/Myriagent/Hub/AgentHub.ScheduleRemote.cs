@@ -174,7 +174,7 @@ internal sealed partial class AgentHub
         var prompt = ScheduleAgentPromptRules.Build(task, brief);
         if (!string.IsNullOrWhiteSpace(note))
             prompt += "\n## 補充（" + (string.IsNullOrWhiteSpace(context.IssuerLabel) ? "其他電腦" : context.IssuerLabel) + "）\n\n" + note.Trim() + "\n";
-        var echo = new ScheduleEchoView(this);
+        var echo = new AutoSendView(this, ScheduleSendSource);
         var c = ManagementConversationOf(t.Path);
         if (c is { IsDraft: true })
             c = null;
@@ -198,9 +198,20 @@ internal sealed partial class AgentHub
         }
         else
         {
-            _ = SendAsync(echo, c, prompt, displayText: display);
+            _ = SendRemoteScheduleAsync(context, c, prompt, display);
+            return;
         }
         context.Complete();
+        PostSchedules(force: true);
+    }
+
+    /// <summary>送出遠端交辦的；沒有送出（登入到期、工作資料夾不在…）就照實回給發起的一方</summary>
+    private async Task SendRemoteScheduleAsync(RemoteViewContext context, ConversationState c, string prompt, string display)
+    {
+        if (await SendAutomaticAsync(ScheduleSendSource, c, prompt, display) is { } reason)
+            context.Reject(RemoteResultCodes.Conflict, reason, RemoteGateSteps.Handler);
+        else
+            context.Complete();
         PostSchedules(force: true);
     }
 }

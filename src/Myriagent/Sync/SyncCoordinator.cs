@@ -600,6 +600,7 @@ internal sealed partial class SyncCoordinator : ISyncBridge, IUsagePollPolicy, I
         peerLive = null;
         hub.AttachPeerSink(this);
         created.Start();
+        FlushEarlyExecCancels();
         PostStatus();
         hub.RefreshSyncDecorations();
     }

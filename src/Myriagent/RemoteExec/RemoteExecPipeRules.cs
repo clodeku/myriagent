@@ -32,6 +32,12 @@ internal sealed record RemoteExecPipeRequest(string Op, string Conversation, str
 
     /// <summary>op 是 push 時那台的資料夾、pull 時這台的資料夾（完整路徑）</summary>
     public string? To { get; init; }
+
+    /// <summary>op 是 attach 時要接著收的指令（<c>accepted</c> 那一行給的 commandId）</summary>
+    public string? CommandId { get; init; }
+
+    /// <summary>op 是 attach 時下一段的 seq（myriagent-remote 收過的最後一段加一）</summary>
+    public long NextSeq { get; init; }
 }
 
 /// <summary>
@@ -40,8 +46,10 @@ internal sealed record RemoteExecPipeRequest(string Op, string Conversation, str
 /// （HMAC(app 這次執行的亂數, 對話 id)：只有這個 app 開的對話拿得到，換版重開後舊的權杖就不能用）。協定是一行一個 JSON（UTF-8、<c>\n</c>）：
 /// <list type="bullet">
 /// <item>要求：<c>{v:1, op:"list"|"run", conversation, token, device?, shell?, cwd?, timeoutSec?, command?}</c>；<c>run</c> 之後還可以送 <c>{op:"cancel"}</c>。</item>
-/// <item>回應：<c>{t:"devices", self, devices:[…]}</c>、<c>{t:"accepted", device, id}</c>、<c>{t:"status", code, text}</c>、<c>{t:"out"|"err", text}</c>、
-/// <c>{t:"gap"}</c>（中間有段落沒收到）、<c>{t:"exit", exitCode, code, text}</c>、<c>{t:"error", code, message}</c>。</item>
+/// <item>回應：<c>{t:"devices", self, devices:[…]}</c>、<c>{t:"accepted", device, id, commandId}</c>、<c>{t:"status", code, text}</c>、<c>{t:"out"|"err", text}</c>、
+/// <c>{t:"gap"}</c>（中間有段落沒收到）、<c>{t:"exit", exitCode, code, text}</c>、<c>{t:"error", code, message}</c>；來自那台的段落另帶 <c>seq</c>。</item>
+/// <item>app 換版而且留著對話的 CLI 程序時（代理主機），<c>run</c> 的連線直接斷掉、那台的指令照跑；myriagent-remote 隔一下以
+/// <c>{v:1, op:"attach", conversation, token, commandId, nextSeq, timeoutSec?}</c> 接著收（2027-01-01），回 <c>{t:"attached"}</c> 之後和 <c>run</c> 一樣。</item>
 /// </list>
 /// 純函式
 /// </summary>
@@ -64,6 +72,9 @@ internal static class RemoteExecPipeRules
     public const string OpRun = "run";
 
     public const string OpCancel = "cancel";
+
+    /// <summary>接著收一個已經送出的 run（app 換版之後；見類別說明）：commandId、nextSeq、選填的 timeoutSec</summary>
+    public const string OpAttach = "attach";
 
     /// <summary>myriagent-schedule 的定時訊息（不需要配對；結果一行 {t:"timed", ok, message?, item?, items?}）</summary>
     public const string OpTimed = "timed";
@@ -146,7 +157,7 @@ internal static class RemoteExecPipeRules
         if (o["v"] is not JValue { Type: JTokenType.Integer, Value: long v } || v != Version)
             return (null, "myriagent-remote 與這台的 Clode Myriagent 版本不一致，請在對話裡重新開始（讓 CLI 以新版重開）");
         var op = Str(o, "op");
-        if (op is not (OpList or OpRun or OpTimed or OpConversations or OpSend or OpPush or OpPull))
+        if (op is not (OpList or OpRun or OpAttach or OpTimed or OpConversations or OpSend or OpPush or OpPull))
             return (null, "不認得的操作");
         if (Str(o, "conversation") is not { Length: > 0 } conversation || Str(o, "token") is not { Length: > 0 } token)
             return (null, "少了對話或權杖：myriagent-remote 只能在 Clode Myriagent 的對話裡執行");
@@ -164,7 +175,11 @@ internal static class RemoteExecPipeRules
             Target = Str(o, "target"),
             Paths = o["paths"] is JArray paths ? paths.Select(p => p is JValue { Type: JTokenType.String, Value: string s } ? s : null!).ToList() : null,
             To = Str(o, "to"),
+            CommandId = Str(o, "commandId"),
+            NextSeq = o["nextSeq"] is JValue { Type: JTokenType.Integer, Value: long seq } ? seq : 0,
         };
+        if (op == OpAttach && (!SyncIds.IsUlid(request.CommandId) || request.NextSeq < 0))
+            return (null, "少了要接著收的指令");
         if (op == OpTimed && request.Timed == null)
             return (null, "少了定時訊息的內容");
         if (op is OpPush or OpPull)
@@ -306,7 +321,10 @@ internal static class RemoteExecPipeRules
         return Line(new JObject { ["t"] = "devices", ["self"] = directory.SelfDeviceId, ["live"] = directory.Live, ["devices"] = list });
     }
 
-    public static string Accepted(RemoteExecDevice device) => Line(new JObject { ["t"] = "accepted", ["device"] = device.Name, ["id"] = device.Id });
+    public static string Accepted(RemoteExecDevice device, string commandId)
+        => Line(new JObject { ["t"] = "accepted", ["device"] = device.Name, ["id"] = device.Id, ["commandId"] = commandId });
+
+    public static string Attached() => Line(new JObject { ["t"] = "attached" });
 
     public static string Gap() => Line(new JObject { ["t"] = "gap" });
 
@@ -314,7 +332,7 @@ internal static class RemoteExecPipeRules
     public static string Chunk(ExecChunk chunk)
     {
         ArgumentNullException.ThrowIfNull(chunk);
-        var o = new JObject { ["t"] = chunk.Kind };
+        var o = new JObject { ["t"] = chunk.Kind, ["seq"] = chunk.Seq };
         switch (chunk.Kind)
         {
             case RemoteExecRules.KindStatus:

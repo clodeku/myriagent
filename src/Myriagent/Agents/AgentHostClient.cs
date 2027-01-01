@@ -193,6 +193,13 @@ internal sealed class HostedProcess
     /// <summary>從下限起最多留這麼多沒確認的 stdout（主機每個程序的暫存上限是 64 MB：超過就整個接不回去，所以先放掉下限）</summary>
     internal const long MaxHeldOutput = 32L * 1024 * 1024;
 
+    /// <summary>
+    /// 一輪進行中，檢查點之後的 stdout 每累積這麼多，會話就把檢查點往前移一次（解析器連同一輪之內的狀態一起記）：
+    /// 一輪可能跑十幾個小時，只在一輪結束時移的話留的量遲早超過 <see cref="MaxHeldOutput"/>，那一輪就再也放不開、擋著 app 更新
+    /// （好幾個這樣的對話輪流擋著時，一整天都換不了版）。也讓接回時要重播的量不超過這麼多
+    /// </summary>
+    internal const long CheckpointEvery = 8L * 1024 * 1024;
+
     /// <summary>stdout 的確認下限；-1＝沒有（收到就確認）</summary>
     private long ackFloor = -1;
 

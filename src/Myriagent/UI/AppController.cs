@@ -193,7 +193,7 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
         remoteExec = new RemoteExecService(Sync, new RemoteExecConfirmer(this), Path.Combine(Path.GetTempPath(), "myriagent-remote-exec"),
             RemoteExecPipeRules.PipeName(AppPaths.Root), ConversationTitleAsync,
             // 上一版換版時留著 CLI 程序（代理主機）：它們手上的權杖是上一版發的，新版照樣認
-            inheritedSecrets: RemoteExecSecretStore.Take(AppPaths.Root));
+            inheritedSecrets: RemoteExecSecretStore.Take(AppPaths.Root), inheritedRuns: RemoteExecRunStore.Take(AppPaths.Root));
         Hub.AttachRemoteExec(remoteExec.Runner);
         // 正在和其他電腦傳檔案時 app 自我更新不自動重啟（AppRestartBlocker.FileTransfer）
         Hub.AttachFileTransferActivity(() => Myriagent.Sync.FileTransferActivity.Active);
@@ -974,8 +974,12 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
     private void PrepareAgentHostHandoff()
     {
         handOffAgentHost = agentHost != null && Hub.DetachedProcessCount > 0;
-        if (handOffAgentHost)
-            RemoteExecSecretStore.Save(AppPaths.Root, remoteExec.ExportSecrets());
+        if (!handOffAgentHost)
+            return;
+        RemoteExecSecretStore.Save(AppPaths.Root, remoteExec.ExportSecrets());
+        // 那些程序裡正在等遠端指令的 myriagent-remote 也留著：由新版接著收，不請那台停止
+        remoteExec.BeginHandoff();
+        RemoteExecRunStore.Save(AppPaths.Root, remoteExec.ExportRuns());
     }
 
     /// <summary>交棒給換版幫手後結束：不問（使用者不在、對話都已停下）、代理程序收尾、草稿資料夾照 keepDrafts 保留</summary>
@@ -1064,6 +1068,8 @@ internal sealed partial class AppController : IAgentHost, IAppUpdateShell, IWind
             popout.Hide();
         }
         StopSyncStartTimers();
+        // 對話正在等的遠端指令：同步停下之前請那台停止（換版而且留著程序時由新版接著收，不停）
+        remoteExec.CancelRuns();
         try
         {
             // 同步先停（最多 3 秒，逾時就取消）：之後中樞收尾時的帳戶與 CLI 變化不再發布

@@ -385,38 +385,38 @@ internal sealed partial class AgentHub
         var brief = BriefOf(t, env);
         var prompt = ScheduleAgentPromptRules.Build("auto", brief);
         var display = ScheduleAgentPromptRules.AutoDisplay(brief, run);
-        var echo = new ScheduleEchoView(this);
+        var echo = new AutoSendView(this, ScheduleSendSource);
         var c = existing ?? CreateManagementConversation(echo, account!, t, brief.WorkFolder);
-        // 能規劃的代理用規劃模式（只讀取與分析、最後給計畫）；Codex 沒有，只靠說明約束
-        if (AgentPermissionModes.For(c.Meta.Provider).Any(o => o.Mode == AgentPermissionMode.Plan))
+        // 能規劃的代理用規劃模式（只讀取與分析、最後給計畫）；Codex 沒有，只靠說明約束。
+        // 正在執行的不改：會連使用者正在這個對話裡做的那一輪一起變成規劃模式
+        if (!c.Running && AgentPermissionModes.For(c.Meta.Provider).Any(o => o.Mode == AgentPermissionMode.Plan))
             SetOption(echo, c, "permission", nameof(AgentPermissionMode.Plan), persistAccountDefaults: false);
         if (c.Running)
         {
             c.Queue.Add(new QueuedMessage { Text = prompt, DisplayText = display });
             PostComposer(c);
         }
-        else
-        {
-            _ = SendAsync(echo, c, prompt, displayText: display);
-        }
-        state.Diagnoses.Add(new ScheduleDiagnoseEntry { Path = t.Path, At = now, ConversationId = c.Meta.Id });
+        var entry = new ScheduleDiagnoseEntry { Path = t.Path, At = now, ConversationId = c.Meta.Id };
+        state.Diagnoses.Add(entry);
         state.DiagnoseBlocks.Remove(t.Path);
         store.Save();
         Log.Info($"排程 {t.Path} 已自動請代理診斷（對話 {c.Meta.Id}）");
+        if (!c.Running)
+            _ = SendDiagnoseAsync(t.Path, entry, c, prompt, display);
     }
 
-    /// <summary>自動診斷送出用的檢視：不在視窗清單裡，提示轉給所有視窗（同遠端新對話的 RemoteCreateEchoView）</summary>
-    private sealed class ScheduleEchoView(AgentHub hub) : IAgentView
+    private const string ScheduleSendSource = "schedule:auto";
+
+    /// <summary>送出自動診斷；沒有送出的不算診斷過，原因顯示在明細（同條件不符的）</summary>
+    private async Task SendDiagnoseAsync(string path, ScheduleDiagnoseEntry entry, ConversationState c, string prompt, string display)
     {
-        public string Id { get; } = "schedule:auto";
-
-        public bool IsPopout => false;
-
-        public void PostToWeb(JObject message)
-        {
-            if (message.Value<string>("type") is "toast" or "sendRejected")
-                hub.PostToAll(message);
-        }
+        if (await SendAutomaticAsync(ScheduleSendSource, c, prompt, display) is not { } reason || scheduleStore is not { } store)
+            return;
+        store.State.Diagnoses.Remove(entry);
+        store.State.DiagnoseBlocks[path] = reason;
+        store.Save();
+        Log.Warn($"排程 {path} 的自動診斷沒有送出：{reason}");
+        PostSchedules(force: true);
     }
 
     /// <summary>開一個正式的管理對話（自動診斷用；不是草稿、存檔、記成這個排程的管理對話）</summary>

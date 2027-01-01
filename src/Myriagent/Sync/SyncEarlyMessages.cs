@@ -1,3 +1,5 @@
+using Myriagent.Remote;
+
 namespace Myriagent.Sync;
 
 /// <summary>
@@ -11,6 +13,9 @@ namespace Myriagent.Sync;
 /// 伺服器在交握完成（ConnectionProven）時重送進行中的 HandoffRequest（D17），LogRepair 在下一次維護再送。</item>
 /// <item>整份取代的即時資料（<see cref="TokensUpdate"/>、<see cref="StatsUpdate"/>）每種只留最新的一則（2026-10-23：伺服器在 ConnectionProven 就送 TokensUpdate，
 /// 常常比 ProveResponse 在這裡處理完還早到；0.2.621～0.2.624 不收它、丟例外，每次 app 啟動都斷線重連一次）。</item>
+/// <item>遠端執行指令的輸出與停止要求（<see cref="ExecChunk"/>、<see cref="ExecAbort"/>）依序全部留著，合計最多 <see cref="MaxExecCost"/>，滿了之後到的輸出不留
+/// （收的一方以 seq 看出缺漏）、結束碼與停止要求照留。2027-01-01 以前不收、丟例外斷線重連，那一段就不見了——伺服器會在發起的電腦重新連上時補送。</item>
+/// <item>遠端桌面的封包（<see cref="DeskPacket"/>）不留：過時的畫面與輸入，工作階段自己會重來。</item>
 /// </list>
 /// 每條連線一個、只在引擎執行緒使用（不加鎖）；連線中斷就隨連線丟掉
 /// </summary>
@@ -22,9 +27,16 @@ internal sealed class SyncEarlyMessages
 
     public const int MaxBusy = 64;
 
+    /// <summary>遠端執行指令的段落合計最多留多少（字；每一則另加 <see cref="ExecOverhead"/>）</summary>
+    public const int MaxExecCost = 4 * 1024 * 1024;
+
+    private const int ExecOverhead = 64;
+
     private readonly List<object> messages = [];
     private readonly List<string> busy = [];
     private int commands;
+    private int execs;
+    private int execCost;
 
     /// <summary>暫存的訊息數（指令與其他）</summary>
     public int Count => messages.Count;
@@ -34,7 +46,8 @@ internal sealed class SyncEarlyMessages
 
     /// <summary>
     /// 放一則（<see cref="CommandDelivery"/>、<see cref="WatchChanged"/>、<see cref="SnapshotRequest"/>、<see cref="MediaRequest"/>、<see cref="PeerReply"/>、
-    /// <see cref="HandoffRequest"/>、<see cref="HandoffUpdate"/>、<see cref="LogRepair"/>、<see cref="TokensUpdate"/>、<see cref="StatsUpdate"/>；null 不收）。
+    /// <see cref="HandoffRequest"/>、<see cref="HandoffUpdate"/>、<see cref="LogRepair"/>、<see cref="TokensUpdate"/>、<see cref="StatsUpdate"/>、<see cref="ExecChunk"/>、<see cref="ExecAbort"/>；
+    /// null 與 <see cref="DeskPacket"/> 不收）。
     /// 回傳這則是不是留下了（溢出的指令回 false：它的 commandId 記進 busy 名單）
     /// </summary>
     public bool Add(object message)
@@ -62,14 +75,32 @@ internal sealed class SyncEarlyMessages
                 messages.Add(message);
                 return true;
             case WatchChanged or SnapshotRequest or MediaRequest or PeerReply or HandoffRequest or HandoffUpdate or LogRepair or ComposerDraftUpdate or ConversationReadUpdate:
-                if (messages.Count - commands >= MaxOthers)
+                if (messages.Count - commands - execs >= MaxOthers)
                 {
-                    messages.RemoveAt(messages.FindIndex(m => m is not CommandDelivery));
+                    messages.RemoveAt(messages.FindIndex(m => m is not (CommandDelivery or ExecChunk or ExecAbort)));
                     Dropped++;
                 }
 
                 messages.Add(message);
                 return true;
+            case ExecChunk chunk:
+                var cost = (chunk.Text?.Length ?? 0) + ExecOverhead;
+                if (chunk.Kind != RemoteExecRules.KindExit && execCost + cost > MaxExecCost)
+                {
+                    Dropped++;
+                    return false;
+                }
+
+                execs++;
+                execCost += cost;
+                messages.Add(chunk);
+                return true;
+            case ExecAbort:
+                execs++;
+                messages.Add(message);
+                return true;
+            case DeskPacket:
+                return false;
             default:
                 throw new ArgumentException($"不是第 4 階段的伺服器訊息：{message.GetType().Name}", nameof(message));
         }
@@ -82,6 +113,8 @@ internal sealed class SyncEarlyMessages
         messages.Clear();
         busy.Clear();
         commands = 0;
+        execs = 0;
+        execCost = 0;
         Dropped = 0;
         return result;
     }

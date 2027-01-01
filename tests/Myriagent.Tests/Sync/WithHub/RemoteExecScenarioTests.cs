@@ -102,6 +102,21 @@ public sealed class RemoteExecScenarioTests(ITestOutputHelper output)
             await WaitAsync(() => b.Runtime.RemoteExec!.Runner.RunningCount == 0, "myriagent-remote 被砍之後 B 停止 ping");
         }
 
+        // 4b. 指令執行到一半伺服器重新啟動（部署；2027-01-01：以前那台會把指令停掉，myriagent-remote 等不到結果）：輸出一段不少、結束碼照樣回來
+        var runs = 15;
+        var acrossRestart = RunCliAsync(a, "run", "exec-b", "--", $"1..{runs} | ForEach-Object {{ \"tick-$_.\"; Start-Sleep -Seconds 1 }}; exit 5");
+        await WaitAsync(() => b.Runtime.RemoteExec!.Runner.RunningCount == 1, "B 開始執行");
+        await Task.Delay(2000);
+        await hub.RestartAsync();
+        var ticked = await acrossRestart;
+        output.WriteLine($"伺服器重新啟動：exit={ticked.ExitCode} stdout={ticked.Stdout} stderr={ticked.Stderr}");
+        ticked.ExitCode.Should().Be(5, ticked.Stderr);
+        for (var i = 1; i <= runs; i++)
+            ticked.Stdout.Should().Contain($"tick-{i}.");
+        ticked.Stderr.Should().NotContain("沒收到");
+        await a.WaitUntilAsync(v => v.State == SyncEngineState.Live, Wait, "A 重新連上");
+        await b.WaitUntilAsync(v => v.State == SyncEngineState.Live, Wait, "B 重新連上");
+
         // B 的遠端操作紀錄：發起者是「電腦「exec-a」」
         var audit = await ((ISyncEngineCommands)await b.EngineAsync()).LoadRemoteAuditAsync(null, 20, CancellationToken.None);
         foreach (var entry in audit)

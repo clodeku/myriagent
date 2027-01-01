@@ -120,10 +120,74 @@ public sealed class AgentHubTimedMessagesTests
         s.Steered.Count.Should().Be(0, "不插進這一輪");
         ((JObject)Timed(h).Single()["last"]!).Value<string>("text").Should().Be("已排進佇列");
         Timed(h).Single().Value<bool>("done").Should().BeTrue("一次性的送過就完成");
+        h.Ui.Invoke(() => h.Hub.GetQueueIds(id)).Should().ContainSingle()
+            .Which.Should().Match(q => Myriagent.Sync.ConversationIds.IsItemId(q), "別的電腦與瀏覽器版才看得到、取消得了");
 
         h.CompleteTurn(s);
         await h.WaitUntilAsync(() => s.Sent.Count == 3, "這一輪結束後送出排隊的");
         s.Sent.All[^1].Input.Text.Should().Contain("檢查部署");
+    }
+
+    /// <summary>以前照樣記成「已送出」，登入到期的那幾天排程頁看起來都正常</summary>
+    [Fact]
+    public async Task 沒有送出就記成失敗與原因_通知_不帶走輸入區的附件()
+    {
+        var (h, clock) = Create();
+        using var dispose = h;
+        var (id, s) = Conversation(h);
+        h.Command(h.Main, "timedSave", new { conversationId = id, text = "整理報表", when = new { kind = "daily", value = "09:00" } });
+        h.Command(h.Main, "addFiles", new { conversationId = id }, new[] { h.Temp.WriteFile(@"in\notes.csv", "a,b") });
+        await h.Main.WaitForAsync("composer", m => m["composer"]?["attachments"] is JArray { Count: 1 }, conversationId: id);
+        h.Ui.Invoke(() => h.Accounts.GetState(h.Claude.Id).Status = Myriagent.Accounts.AccountStatus.NotLoggedIn);
+
+        Tick(h, clock, Start.AddHours(1).AddSeconds(5));
+        await h.Ui.DrainAsync();
+        s.Sent.Count.Should().Be(1, "帳戶不能用");
+        var last = (JObject)Timed(h).Single()["last"]!;
+        last.Value<string>("level").Should().Be("fail");
+        last.ToString().Should().Contain("尚未登入", "原因寫在紀錄裡");
+        h.Host.Notifications.All.Should().ContainSingle(n => n.Title == "定時訊息沒有送出：整理報表");
+
+        h.Ui.Invoke(() => h.Accounts.GetState(h.Claude.Id).Status = Myriagent.Accounts.AccountStatus.Ready);
+        Tick(h, clock, Start.AddDays(1).AddHours(1).AddSeconds(5));
+        await h.WaitUntilAsync(() => s.Sent.Count == 2, "登入好了：隔天照常送");
+        s.Sent.All[^1].Input.Attachments.Should().BeEmpty("輸入區的附件是使用者準備要送的");
+        h.Main.Last("composer", id)!["composer"]!["attachments"]!.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task 一輪跑得比間隔久_同一則只排一則()
+    {
+        var (h, clock) = Create();
+        using var dispose = h;
+        var (id, s) = Conversation(h);
+        h.Command(h.Main, "timedSave", new { conversationId = id, text = "看一下進度", when = new { kind = "every", value = "30m" } });
+        h.Send(h.Main, id, "做一件很久的事");
+        await h.WaitUntilAsync(() => s.Sent.Count == 2, "開始另一輪");
+        for (var i = 1; i <= 4; i++)
+            Tick(h, clock, Start.AddMinutes(30 * i).AddSeconds(5));
+        h.Main.Last("composer", id)!["composer"]!["queue"]!.Should().HaveCount(1, "不疊四則一樣的");
+        h.CompleteTurn(s);
+        await h.WaitUntilAsync(() => s.Sent.Count == 3, "這一輪結束後送出");
+        s.Sent.All[^1].Input.Text.Should().Contain("10:00", "留的是最近的那一次");
+    }
+
+    [Fact]
+    public async Task 每次開新對話_資料夾不在就不送_寫出原因()
+    {
+        var (h, clock) = Create();
+        using var dispose = h;
+        var folder = Path.Combine(h.Temp.Root, "work");
+        Directory.CreateDirectory(folder);
+        var (id, _) = Conversation(h);
+        h.Ui.Invoke(() => h.Conversation(id)!.WorkingDirectory = folder);
+        h.Command(h.Main, "timedSave", new { conversationId = id, text = "日報", newConversation = true, when = new { kind = "daily", value = "09:00" } });
+        Directory.Delete(folder);
+        var before = h.Sessions.Count;
+        Tick(h, clock, Start.AddHours(1).AddSeconds(5));
+        await h.Ui.DrainAsync();
+        h.Sessions.Count.Should().Be(before, "不在空的資料夾裡做完一輪沒有意義的事");
+        ((JObject)Timed(h).Single()["last"]!).ToString().Should().Contain("工作資料夾不存在");
     }
 
     [Fact]

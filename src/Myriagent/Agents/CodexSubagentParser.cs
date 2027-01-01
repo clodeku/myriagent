@@ -17,6 +17,31 @@ internal sealed partial class CodexEventParser
 
     private readonly Dictionary<string, ChildActivity> childActivities = new(StringComparer.Ordinal);
 
+    private List<CodexChildCheckpoint> ExportChildren()
+        => childActivities.Select(kv => new CodexChildCheckpoint
+        {
+            Thread = kv.Key,
+            Card = kv.Value.Card,
+            Label = kv.Value.Label,
+            Completed = kv.Value.Completed,
+            Generation = kv.Value.Generation,
+            Output = kv.Value.Completed ? string.Empty : kv.Value.Output.ToString(),
+            Streamed = kv.Value.Completed ? new List<string>() : kv.Value.Streamed.ToList(),
+        }).ToList();
+
+    private void RestoreChildren(IEnumerable<CodexChildCheckpoint>? children)
+    {
+        foreach (var saved in children ?? Enumerable.Empty<CodexChildCheckpoint>())
+        {
+            if (saved is not { Thread.Length: > 0 })
+                continue;
+            var child = new ChildActivity { Card = saved.Card ?? string.Empty, Label = saved.Label ?? string.Empty, Completed = saved.Completed, Generation = saved.Generation };
+            child.Output.Append(saved.Output);
+            child.Streamed.UnionWith(saved.Streamed ?? new List<string>());
+            childActivities[saved.Thread] = child;
+        }
+    }
+
     private ChildActivity Child(string thread, string? label, string? model, string? effort, CodexParseResult result, bool restart = false)
     {
         if (!childActivities.TryGetValue(thread, out var child))

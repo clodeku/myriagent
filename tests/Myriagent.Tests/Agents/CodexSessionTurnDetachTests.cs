@@ -39,12 +39,15 @@ public sealed class CodexSessionTurnDetachTests : CodexAgentSessionTestsBase
         return drained;
     }
 
-    [Fact]
-    public async Task 指令執行中放開_回覆串流到一半再放開一次_每次換會話接回_事件不重複_token不重複_這一輪照常結束()
+    /// <param name="every">一輪中途每累積多少輸出就移檢查點；1＝每一行都移（一輪跑很久、輸出超過主機留存上限時走的路）</param>
+    [Theory]
+    [InlineData(HostedProcess.CheckpointEvery)]
+    [InlineData(1)]
+    public async Task 指令執行中放開_回覆串流到一半再放開一次_每次換會話接回_事件不重複_token不重複_這一輪照常結束(long every)
     {
         // ── 第一個 app：送出，指令在跑 ──
         var host1 = NewHost();
-        var first = new CodexAgentSession();
+        var first = new CodexAgentSession { CheckpointEvery = every };
         var events1 = Collect(first);
         await first.SendAsync(Input("開始"), Turn2(host1));
         var part1 = await TakeUntilAsync(events1, ev => ev is AgentToolStartedEvent);
@@ -60,7 +63,7 @@ public sealed class CodexSessionTurnDetachTests : CodexAgentSessionTestsBase
         var state1 = await first.DetachProcessAsync();
 
         state1.Should().NotBeNull("指令執行中也放得開：結果到的時候由接回的會話收");
-        state1!.Value<int>("Version").Should().Be(CodexAgentSession.DetachState.TurnVersion);
+        state1!.Value<int>("Version").Should().Be(every == 1 ? CodexAgentSession.DetachState.MidTurnVersion : CodexAgentSession.DetachState.TurnVersion);
         state1["Turn"]!.Value<bool>("Running").Should().BeTrue();
         ((JArray)state1["Turn"]!["RunningTools"]!).Should().ContainSingle();
         first.HasLiveProcess.Should().BeFalse();
@@ -73,7 +76,7 @@ public sealed class CodexSessionTurnDetachTests : CodexAgentSessionTestsBase
 
         // ── 第二個 app：接回，指令的結果與前半段回覆 ──
         var host2 = NewHost();
-        var second = new CodexAgentSession();
+        var second = new CodexAgentSession { CheckpointEvery = every };
         var events2 = Collect(second);
         (await second.AttachProcessAsync(JObject.Parse(state1.ToString()), Turn2(host2, started: true))).Should().BeTrue();
         second.ProcessInstance.Should().Be(instance);
