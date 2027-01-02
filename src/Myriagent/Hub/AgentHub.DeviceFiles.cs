@@ -770,6 +770,7 @@ internal sealed partial class AgentHub
                 var final = MoveToUniqueName(part, directory, upload.Name);
                 MarkOfTheWeb.Mark(final);
                 deviceXfers.Saved(upload.UploadId, Path.GetFileName(final));
+                NoteDeviceXferFinished();
                 saved.Add(final);
                 Log.Info($"devicePut：收到 {AgentAttachmentRules.FormatSize(upload.Size)} 的檔");
             }
@@ -778,6 +779,7 @@ internal sealed partial class AgentHub
             {
                 Log.Warn($"devicePut：接收失敗：{ex.Message}");
                 deviceXfers.Failed(upload.UploadId);
+                NoteDeviceXferFinished();
                 PeerUploadRules.TryDelete(part);
             }
         }
@@ -806,6 +808,13 @@ internal sealed partial class AgentHub
             }), TaskScheduler.Default);
         });
     }
+
+    /// <summary>收完一個檔（任何執行緒）：電腦狀態提早送一次，傳的一方馬上知道存好了</summary>
+    private void NoteDeviceXferFinished() => host.BeginInvoke(() =>
+    {
+        if (!disposed)
+            sync?.OnDeviceXfersFinished();
+    });
 
     /// <summary>暫存檔改名成資料夾裡還沒有的檔名（同一個資料夾，只改名）；名稱剛好被別人搶先用掉時換下一個</summary>
     private static string MoveToUniqueName(string part, string directory, string name)

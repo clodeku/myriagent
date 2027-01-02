@@ -160,6 +160,30 @@ public sealed class RemoteExecScenarioTests(ITestOutputHelper output)
         File.ReadAllText(Path.Combine(inboxA, "報表.txt")).Should().Be("報表內容");
         File.ReadAllText(Path.Combine(inboxA, "相簿", "a.txt")).Should().Be("a");
         File.ReadAllText(Path.Combine(inboxA, "相簿", "2024", "b.txt")).Should().Be("bb");
+
+        // 很多小檔（2027-01-02 起分組同時傳）：全部存好、內容對，時間不再是每個檔等一次狀態回報
+        var many = Path.Combine(srcA, "很多");
+        for (var i = 0; i < 120; i++)
+        {
+            var sub = Path.Combine(many, $"第{i / 50}批");
+            Directory.CreateDirectory(sub);
+            File.WriteAllText(Path.Combine(sub, $"{i:000}.txt"), $"內容 {i} " + new string('x', 20_000));
+        }
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var pushedMany = await RunCliAsync(a, "push", "exec-b", many, "--to", inboxB);
+        output.WriteLine($"push 120 個檔：{watch.Elapsed.TotalSeconds:0.0} 秒，exit={pushedMany.ExitCode} stderr={pushedMany.Stderr}");
+        pushedMany.ExitCode.Should().Be(0, pushedMany.Stdout + pushedMany.Stderr);
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(60), "以前一個檔要等一次狀態回報（約 2 秒）");
+        for (var i = 0; i < 120; i++)
+            File.ReadAllText(Path.Combine(inboxB, "很多", $"第{i / 50}批", $"{i:000}.txt")).Should().StartWith($"內容 {i} x");
+        watch.Restart();
+        var pulledMany = await RunCliAsync(a, "pull", "exec-b", Path.Combine(inboxB, "很多"), "--to", inboxA);
+        output.WriteLine($"pull 120 個檔：{watch.Elapsed.TotalSeconds:0.0} 秒，exit={pulledMany.ExitCode}");
+        pulledMany.ExitCode.Should().Be(0, pulledMany.Stdout + pulledMany.Stderr);
+        for (var i = 0; i < 120; i++)
+            File.ReadAllText(Path.Combine(inboxA, "很多", $"第{i / 50}批", $"{i:000}.txt")).Should().StartWith($"內容 {i} x");
+
         var missing = await RunCliAsync(a, "pull", "exec-b", Path.Combine(inboxB, "沒有這個.txt"), "--to", inboxA);
         missing.ExitCode.Should().Be(1, missing.Stdout);
         missing.Stdout.Should().Contain("失敗");

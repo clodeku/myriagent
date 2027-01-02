@@ -64,6 +64,11 @@ internal interface ISyncBridge
     {
     }
 
+    /// <summary>其他電腦傳來的檔收完了一個（存好或失敗）：同步引擎據此提早送一次電腦狀態（結果在裡面的 xfers）</summary>
+    void OnDeviceXfersFinished()
+    {
+    }
+
     /// <summary>側欄的 token 計數變了（50 毫秒合併一次）：同步引擎據此排一次上傳（tok1，sync-protocol 14.9）</summary>
     void OnTokensChanged()
     {

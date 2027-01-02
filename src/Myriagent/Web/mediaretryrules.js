@@ -101,16 +101,32 @@ export function imageRetryable(url, inItem) {
   return head !== 'data:' && head !== 'blob:';
 }
 
-/**
- * 原圖一直載入不到時先顯示的縮圖（2026-12-23：手機打開大對話，來源電腦來不及回原圖，整批都是破圖；縮圖多半已經在伺服器上）。
- * 只有經伺服器轉送的原圖（/m/{鍵}）有對應的縮圖；其他的（這台的檔、縮圖自己）回 null
- */
-export function thumbFallbackUrl(url) {
+/** 螢幕尺寸版的邊長（伺服器與桌面的 MediaViewRules.MaxSide 同一個數字） */
+export const VIEW_SIZE = 1280;
+
+/** 經伺服器轉送的圖片（原圖 /m/{鍵} 或它的螢幕尺寸版）換成另一種大小的網址；其他的（這台的檔、縮圖自己）回 null */
+function relayedUrl(url, size) {
   let u;
   try { u = new URL(url); } catch { return null; }
-  const m = /^\/m\/([A-Za-z0-9_-]+)$/.exec(u.pathname);
+  const m = /^\/m\/([A-Za-z0-9_-]+)$/.exec(u.pathname) || (u.search === '?s=' + VIEW_SIZE ? /^\/t\/([A-Za-z0-9_-]+)$/.exec(u.pathname) : null);
   // Mac 版的頁面是自己的協定（myriagent-agent:），那種網址的 origin 是字串 "null"：自己組開頭
-  return m && /^(https?|myriagent-agent):$/.test(u.protocol) ? u.protocol + '//' + u.host + '/t/' + m[1] + '?s=320' : null;
+  return m && /^(https?|myriagent-agent):$/.test(u.protocol) ? u.protocol + '//' + u.host + '/t/' + m[1] + '?s=' + size : null;
+}
+
+/**
+ * 原圖一直載入不到時先顯示的縮圖（2026-12-23：手機打開大對話，來源電腦來不及回原圖，整批都是破圖；縮圖多半已經在伺服器上）。
+ * 只有經伺服器轉送的圖片有對應的縮圖；其他的（這台的檔、縮圖自己）回 null
+ */
+export function thumbFallbackUrl(url) {
+  return relayedUrl(url, 320);
+}
+
+/**
+ * 對話欄顯示用的螢幕尺寸版（2027-01-02：對話欄只有幾百像素寬，以前每張都下載 2 MB 上下的原圖）：長邊最多 1280 的 PNG 或 JPEG，
+ * 大小約原圖的五分之一；動態圖這類不能縮的、來源電腦還是舊版時，伺服器在同一個網址給原圖。不是經伺服器轉送的回 null
+ */
+export function viewUrl(url) {
+  return relayedUrl(url, VIEW_SIZE);
 }
 
 /** 問伺服器為什麼給不出來（describeReply）最多幾次、多久之內：一個對話可能幾十張圖一起失敗 */

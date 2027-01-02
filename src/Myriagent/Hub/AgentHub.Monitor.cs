@@ -28,6 +28,9 @@ internal sealed partial class AgentHub
     /// <summary>收到 <see cref="remoteStats"/> 的時間（Stopwatch 時間戳；算每筆送出時已經多舊）</summary>
     private long remoteStatsAt;
 
+    /// <summary>下一份 <see cref="remoteStats"/> 到的時候完成（myriagent-remote 的 push 等那台存好：到了就看，不必輪詢）。UI 執行緒讀寫</summary>
+    private TaskCompletionSource remoteStatsArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private int? statsRtt;
     private bool statsPostScheduled;
     private long? lastStatsPostMs;
@@ -55,6 +58,9 @@ internal sealed partial class AgentHub
         remoteFlows = flows;
         remoteStatsAt = Stopwatch.GetTimestamp();
         ScheduleStatsPost();
+        var arrived = remoteStatsArrived;
+        remoteStatsArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        arrived.TrySetResult();
     }
 
     /// <summary>這台和伺服器最近一次量到的往返時間（沒連線是 null）；下一則 deviceStats 帶上</summary>

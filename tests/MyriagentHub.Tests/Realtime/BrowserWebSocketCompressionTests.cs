@@ -10,8 +10,8 @@ using Microsoft.AspNetCore.Http;
 namespace MyriagentHub.Tests.Realtime;
 
 /// <summary>
-/// 瀏覽器 hub 的 WebSocket 壓縮（丙；設計 2026-10-23-live-delta 第 5 節）：P0 以真的 Kestrel 確認外層換上的功能真的被 SignalR 用到——
-/// 升級回應的 <c>Sec-WebSocket-Extensions</c> 帶 permessage-deflate（預設不保留字典），裝置 hub 不帶，用戶端沒提出就不壓縮
+/// 兩個 hub 的 WebSocket 壓縮（瀏覽器：丙，設計 2026-10-23-live-delta 第 5 節；裝置：2027-01-02）：以真的 Kestrel 確認外層換上的功能真的被
+/// SignalR 用到——升級回應的 <c>Sec-WebSocket-Extensions</c> 帶 permessage-deflate（預設不保留字典），用戶端沒提出就不壓縮，兩個設定各管各的
 /// </summary>
 public sealed class BrowserWebSocketCompressionTests
 {
@@ -21,17 +21,20 @@ public sealed class BrowserWebSocketCompressionTests
     public void 設定值與適用範圍_不認得的值一律關閉()
     {
         new HubOptions().Browser.WebSocketCompression.Should().Be(WebSocketCompressionRules.NoContextTakeover, "擁有者 2026-10-23 選的 Q4 (b)");
+        new HubOptions().Sync.WebSocketCompression.Should().Be(WebSocketCompressionRules.NoContextTakeover);
         WebSocketCompressionRules.Parse("noContextTakeover").Should().Be(WebSocketCompressionMode.NoContextTakeover);
         WebSocketCompressionRules.Parse(" NOCONTEXTTAKEOVER ").Should().Be(WebSocketCompressionMode.NoContextTakeover);
         WebSocketCompressionRules.Parse("contextTakeover").Should().Be(WebSocketCompressionMode.ContextTakeover);
         foreach (var value in new[] { "off", "OFF", null, "", "gzip", "true", "no-context-takeover" })
             WebSocketCompressionRules.Parse(value).Should().Be(WebSocketCompressionMode.Off, $"「{value}」");
 
-        WebSocketCompressionRules.Applies(SyncProtocol.BrowserHubPath, WebSocketCompressionMode.NoContextTakeover).Should().BeTrue();
-        WebSocketCompressionRules.Applies(new PathString(SyncProtocol.BrowserHubPath + "/negotiate"), WebSocketCompressionMode.ContextTakeover).Should().BeTrue();
-        WebSocketCompressionRules.Applies(SyncProtocol.DeviceHubPath, WebSocketCompressionMode.NoContextTakeover).Should().BeFalse("裝置 hub 一律不壓縮");
-        WebSocketCompressionRules.Applies("/hubs/v1/browserx", WebSocketCompressionMode.NoContextTakeover).Should().BeFalse();
-        WebSocketCompressionRules.Applies(SyncProtocol.BrowserHubPath, WebSocketCompressionMode.Off).Should().BeFalse();
+        WebSocketCompressionMode Mode(PathString path) => WebSocketCompressionRules.ModeFor(path, WebSocketCompressionMode.ContextTakeover, WebSocketCompressionMode.NoContextTakeover);
+        Mode(SyncProtocol.BrowserHubPath).Should().Be(WebSocketCompressionMode.ContextTakeover, "兩個 hub 各照自己的設定");
+        Mode(new PathString(SyncProtocol.BrowserHubPath + "/negotiate")).Should().Be(WebSocketCompressionMode.ContextTakeover);
+        Mode(SyncProtocol.DeviceHubPath).Should().Be(WebSocketCompressionMode.NoContextTakeover);
+        Mode("/hubs/v1/browserx").Should().Be(WebSocketCompressionMode.Off);
+        Mode("/api/v1/auth/me").Should().Be(WebSocketCompressionMode.Off);
+        WebSocketCompressionRules.IsNegotiated(null).Should().BeFalse();
 
         var given = new WebSocketAcceptContext { SubProtocol = "x", KeepAliveInterval = TimeSpan.FromSeconds(7), KeepAliveTimeout = TimeSpan.FromSeconds(9) };
         var none = WebSocketCompressionRules.Configure(given, WebSocketCompressionMode.NoContextTakeover);
@@ -70,7 +73,7 @@ public sealed class BrowserWebSocketCompressionTests
     }
 
     [Fact]
-    public async Task 預設_瀏覽器hub協商出不保留字典的壓縮_SignalR交握照常_裝置hub與沒提出的用戶端不壓縮()
+    public async Task 預設_兩個hub都協商出不保留字典的壓縮_SignalR交握照常_沒提出的用戶端不壓縮()
     {
         await using var host = await HubTestHost.StartAsync(kestrel: true);
         var cookie = await LoginAsync(host);
@@ -91,7 +94,32 @@ public sealed class BrowserWebSocketCompressionTests
 
         using var device = await TestDevice.AddAsync(host);
         using (var ws = await ConnectAsync(host, SyncProtocol.DeviceHubPath, deflate: true, ("Authorization", "Bearer " + device.Token)))
-            ExtensionsOf(ws).Should().BeEmpty("裝置 hub 一律不壓縮");
+        {
+            ExtensionsOf(ws).Should().Contain("permessage-deflate").And.Contain("server_no_context_takeover");
+            (await HandshakeAsync(ws)).Should().Be("{}");
+        }
+
+        using (var old = await ConnectAsync(host, SyncProtocol.DeviceHubPath, deflate: false, ("Authorization", "Bearer " + device.Token)))
+        {
+            ExtensionsOf(old).Should().BeEmpty("舊版的桌面沒提出：照舊不壓縮");
+            (await HandshakeAsync(old)).Should().Be("{}");
+        }
+    }
+
+    [Fact]
+    public async Task 裝置hub的壓縮可以單獨關掉()
+    {
+        await using var host = await HubTestHost.StartAsync(kestrel: true, settings: new Dictionary<string, string?> { ["Hub:Sync:WebSocketCompression"] = "off" });
+        using var device = await TestDevice.AddAsync(host);
+        using (var ws = await ConnectAsync(host, SyncProtocol.DeviceHubPath, deflate: true, ("Authorization", "Bearer " + device.Token)))
+        {
+            ExtensionsOf(ws).Should().BeEmpty();
+            (await HandshakeAsync(ws)).Should().Be("{}");
+        }
+
+        var cookie = await LoginAsync(host);
+        using var browser = await ConnectAsync(host, SyncProtocol.BrowserHubPath, deflate: true, ("Origin", HubTestHost.Origin), ("Cookie", cookie));
+        ExtensionsOf(browser).Should().Contain("permessage-deflate", "瀏覽器的照自己的設定");
     }
 
     [Theory]

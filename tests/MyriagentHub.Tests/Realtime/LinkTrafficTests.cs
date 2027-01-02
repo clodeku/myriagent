@@ -193,7 +193,7 @@ public sealed class LinkTrafficTests
         DeviceFlowRules.Check(Updates()[1].Flows).Should().BeNull();
 
         // t=2 秒：在看的那台的連線上真的傳了上一則 StatsUpdate（更早那一則的扣除已經在上一次計算用掉），加上轉送來的 2 MB（另一台 → 它）
-        var own = (long)DeviceStatsFanout.EstimateWireBytes(Updates()[1]);
+        var own = (long)StatsWireSize.Estimate(Updates()[1], compressed: false);
         own.Should().BeGreaterThan(DeviceFlowRules.MinRate, "不扣的話這台會被列出來：這項檢查才有意義");
         linkW.AddDown(own + 2_000_000);
         linkA.AddUp(2_000_000);
@@ -207,7 +207,7 @@ public sealed class LinkTrafficTests
         busy.Peers.Should().Equal(new PeerFlow(other.DeviceId, watcher.DeviceId, 2_000_000, DeviceFlowRules.KindMedia));
 
         // t=3 秒：傳輸停了（連線上只有上一則 StatsUpdate）：發一次空的讓面板停下來
-        linkW.AddDown(DeviceStatsFanout.EstimateWireBytes(Updates()[2]));
+        linkW.AddDown(StatsWireSize.Estimate(Updates()[2], compressed: false));
         clock.Advance(1_000);
         await fanout.RunOnceAsync(CancellationToken.None);
         Updates().Should().HaveCount(4);
@@ -253,20 +253,25 @@ public sealed class LinkTrafficTests
         Updates()[^1].Flows.Should().BeNull();
     }
 
-    [Fact]
-    public async Task 真的連線_電腦傳的量算得到_經伺服器轉送的記成電腦之間_面板自己的回報不算_停了回到沒有()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 真的連線_電腦傳的量算得到_經伺服器轉送的記成電腦之間_面板自己的回報不算_停了回到沒有(bool deflate)
     {
         await using var host = await HubTestHost.StartAsync(kestrel: true);
         using var a = await TestDevice.AddAsync(host, "電腦甲");
         using var b = await TestDevice.AddAsync(host, "電腦乙");
-        var (ca, seenA) = await DeviceHubClient.ConnectKestrelAsync(host, a.Token);
+        var (ca, seenA) = await DeviceHubClient.ConnectKestrelAsync(host, a.Token, deflate);
         await using var closeA = ca;
-        var (cb, seenB) = await DeviceHubClient.ConnectKestrelAsync(host, b.Token);
+        var (cb, seenB) = await DeviceHubClient.ConnectKestrelAsync(host, b.Token, deflate);
         await using var closeB = cb;
         string[] features = [DeviceFeatureRules.Stat1, DeviceFeatureRules.Exec1];
         await ca.HandshakeAsync(a, HandshakeRules.SpkiSha256(seenA), features: features);
         await cb.HandshakeAsync(b, HandshakeRules.SpkiSha256(seenB), features: features);
         host.Services.GetRequiredService<LinkTraffic>().LiveCount.Should().BeGreaterThanOrEqualTo(2, "每條連線都在計數");
+        var registry = host.Services.GetRequiredService<ConnectionRegistry>();
+        foreach (var device in new[] { a, b })
+            registry.ConnectionsOf(device.Id).Should().OnlyContain(c => c.Compressed == deflate, "伺服器知道這條連線有沒有壓縮");
 
         // 乙開著面板；甲有一個乙下的遠端指令在跑（輸出經伺服器轉給乙）
         var cid = SyncIds.NewUlid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -276,7 +281,8 @@ public sealed class LinkTrafficTests
         await cb.WaitForAsync<StatsUpdate>(u => u.Devices.Count == 2, 10_000);
 
         using var stop = new CancellationTokenSource();
-        var text = new string('x', 30_000);
+        // 壓不下去的字：量到的是線上真的傳的量
+        var text = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(22_000));
         var pump = Task.Run(async () =>
         {
             for (var seq = 1L; !stop.IsCancellationRequested; seq++)

@@ -132,21 +132,27 @@ internal sealed class DeviceHubClient : IAsyncDisposable
     }
 
     /// <summary>經真的 Kestrel（wss、自簽憑證）：回傳交握看到的伺服器葉憑證</summary>
-    public static Task<(DeviceHubClient Client, X509Certificate2 Seen)> ConnectKestrelAsync(HubTestHost host, string token) =>
-        ConnectKestrelAsync(host.KestrelAddress!, token);
+    public static Task<(DeviceHubClient Client, X509Certificate2 Seen)> ConnectKestrelAsync(HubTestHost host, string token, bool deflate = false) =>
+        ConnectKestrelAsync(host.KestrelAddress!, token, deflate: deflate);
 
-    /// <summary>經真的 Kestrel（<paramref name="baseAddress"/>＝https://127.0.0.1:埠，例如子程序的 <see cref="HubProcess"/>）</summary>
-    public static async Task<(DeviceHubClient Client, X509Certificate2 Seen)> ConnectKestrelAsync(Uri baseAddress, string token, CancellationToken cancellationToken = default)
+    /// <summary>經真的 Kestrel（<paramref name="baseAddress"/>＝https://127.0.0.1:埠，例如子程序的 <see cref="HubProcess"/>）；<paramref name="deflate"/>＝提出 WebSocket 壓縮（0.2.1244 起的桌面）</summary>
+    public static async Task<(DeviceHubClient Client, X509Certificate2 Seen)> ConnectKestrelAsync(Uri baseAddress, string token, CancellationToken cancellationToken = default,
+        bool deflate = false)
     {
         X509Certificate2? seen = null;
         var uri = new Uri(baseAddress, SyncProtocol.DeviceHubPath);
         var connection = Builder(uri, o =>
         {
             o.AccessTokenProvider = () => Task.FromResult<string?>(token);
-            o.WebSocketConfiguration = ws => ws.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+            o.WebSocketConfiguration = ws =>
             {
-                seen ??= certificate is null ? null : X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
-                return true;
+                if (deflate)
+                    ws.DangerousDeflateOptions = new System.Net.WebSockets.WebSocketDeflateOptions { ClientContextTakeover = false, ServerContextTakeover = false };
+                ws.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                {
+                    seen ??= certificate is null ? null : X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
+                    return true;
+                };
             };
         });
         var client = new DeviceHubClient(connection);

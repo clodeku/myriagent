@@ -89,6 +89,7 @@ internal static unsafe partial class MacNative
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial byte* ms_thumbnail(string path, int size, out long length);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial int ms_image_info(string path, out int width, out int height, out int orientation);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial int ms_image_convert(string path, string? target, int maxEdge, double quality);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial byte* ms_image_web(string? path, byte* data, long dataLength, int maxEdge, long maxPixels, int keepPng, double quality, out long length);
     [LibraryImport(Lib)] public static partial byte* ms_jpeg(byte* bgra, int stride, int x, int y, int w, int h, double quality, out long length);
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial int ms_fd_open(string path, out int missing);

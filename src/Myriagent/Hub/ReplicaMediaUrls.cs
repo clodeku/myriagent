@@ -54,10 +54,10 @@ internal sealed class ReplicaMediaUrls : IMediaUrlBuilder
     {
     }
 
-    /// <summary>這個鍵登記過這個用途（<c>media</c>：原檔的鍵；<c>thumb</c>：縮圖或原檔的鍵；<c>file</c>：桌面遠端操作的 fileRef）</summary>
+    /// <summary>這個鍵登記過這個用途（<c>media</c>、<c>view</c>：原檔的鍵；<c>thumb</c>：縮圖或原檔的鍵；<c>file</c>：桌面遠端操作的 fileRef）</summary>
     public bool IsAllowed(string key, string purpose) => purpose switch
     {
-        MediaPurposes.Media => allowedMedia.Contains(key),
+        MediaPurposes.Media or MediaPurposes.View => allowedMedia.Contains(key),
         MediaPurposes.Thumb => allowedThumbs.Contains(key) || allowedMedia.Contains(key),
         MediaPurposes.File => allowedFiles.Contains(key),
         _ => false,

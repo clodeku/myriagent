@@ -46,6 +46,29 @@ public sealed class ThumbCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task 螢幕尺寸版和縮圖分開放_上限1MB_刪除時一起刪()
+    {
+        var cache = Create();
+        var key = NewKey();
+        var view = MediaBytes.Jpeg(900 * 1024);
+        await cache.WriteAsync(key, null, MediaBytes.Png(500), CancellationToken.None);
+
+        (await cache.WriteViewAsync(key, view, CancellationToken.None)).Should().BeTrue("比縮圖的 512 KB 大也收");
+        (await cache.WriteAsync(key, "17", view, CancellationToken.None)).Should().BeFalse("縮圖照舊 512 KB");
+        (await cache.WriteViewAsync(NewKey(), MediaBytes.Jpeg((1024 * 1024) + 1), CancellationToken.None)).Should().BeFalse();
+        (await cache.WriteViewAsync(NewKey(), MediaBytes.Random(500), CancellationToken.None)).Should().BeFalse("不是 PNG／JPEG");
+        (await cache.WriteViewAsync("../x", view, CancellationToken.None)).Should().BeFalse();
+
+        cache.TryReadView(key).Should().Equal(view);
+        cache.TryRead(key, null).Should().Equal(MediaBytes.Png(500));
+        cache.TryReadView(NewKey()).Should().BeNull();
+
+        cache.Delete(key);
+        cache.TryReadView(key).Should().BeNull();
+        cache.Bytes.Should().Be(0);
+    }
+
+    [Fact]
     public async Task 覆寫同一個檔_合計照新的算()
     {
         var cache = Create();

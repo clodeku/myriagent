@@ -24,6 +24,9 @@ internal interface IDeviceStatsPort
 internal interface ISyncEngineStats
 {
     void StatsWatchChanged();
+
+    /// <summary>這台的狀態有別人在等的改變（傳來的檔收完了）：不等下一次的時間，提早送（任何執行緒；太密的會併成一次）</summary>
+    void StatsChanged();
 }
 
 // 各電腦的即時狀態（sync-protocol 14.8）：協商出 stat1 的連線交握完成就送一次 StatsPublish（這台的 CPU、記憶體、磁碟、網路與上一次量到的往返時間），
@@ -41,6 +44,12 @@ internal sealed partial class SyncEngine : ISyncEngineStats
 
     private bool statsSending;
 
+    /// <summary>上一次開始送的時間（<see cref="TimeProvider.GetTimestamp"/>；提早送的至少和它隔 <see cref="DeviceStatsRules.EarlyPublishGap"/>）</summary>
+    private long statsSentAt;
+
+    /// <summary>送的途中又有改變（<see cref="StatsChanged"/>）：這一次結束後提早送下一次</summary>
+    private bool statsChangedWhileSending;
+
     /// <summary>上一次量到的往返時間（下一次送出帶上；斷線時清掉）</summary>
     private int? statsRtt;
 
@@ -56,6 +65,19 @@ internal sealed partial class SyncEngine : ISyncEngineStats
         if (statsConn is { } conn && IsCurrent(conn) && !statsSending && StatsPort is { Watching: true })
             ScheduleStats(conn, TimeSpan.Zero);
     });
+
+    public void StatsChanged() => thread.Post(() =>
+    {
+        if (statsConn is not { } conn || !IsCurrent(conn))
+            return;
+        if (statsSending)
+            statsChangedWhileSending = true;
+        else
+            ScheduleStats(conn, EarlyStatsDelay());
+    });
+
+    /// <summary>提早送的那一次還要等多久（伺服器不收太密的）</summary>
+    private TimeSpan EarlyStatsDelay() => DeviceStatsRules.EarlyPublishGap - time.GetElapsedTime(statsSentAt);
 
     /// <summary>Hello 的功能：有 port 才宣告 stat1</summary>
     private void ContributeStatsFeatures(List<string> into)
@@ -139,6 +161,8 @@ internal sealed partial class SyncEngine : ISyncEngineStats
         }
 
         statsSending = true;
+        statsChangedWhileSending = false;
+        statsSentAt = time.GetTimestamp();
         var request = new StatsPublish(stats, watching);
         Spawn(async () =>
         {
@@ -178,7 +202,7 @@ internal sealed partial class SyncEngine : ISyncEngineStats
                 }
             }
             // 有人在看（其他電腦、瀏覽器，或這台自己的面板要看延遲）就 2 秒一次
-            ScheduleStats(conn, DeviceStatsRules.PublishInterval(others || port.Watching));
+            ScheduleStats(conn, statsChangedWhileSending ? EarlyStatsDelay() : DeviceStatsRules.PublishInterval(others || port.Watching));
         }, conn);
     }
 

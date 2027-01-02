@@ -46,6 +46,22 @@ public sealed class CliFileRulesTests
     }
 
     [Fact]
+    public void push分組_同一個子資料夾連續的一組_有檔數與大小的上限()
+    {
+        static CliPushFile File(string sub, long size = 1000) => new(@"C:\x", "x", sub, size);
+
+        CliFileRules.PushGroups([], 0).Should().BeEmpty();
+        CliFileRules.PushGroups([File("a"), File("a"), File("a")], 1).Should().Equal((1, 2));
+        CliFileRules.PushGroups([File("a"), File("a"), File("b"), File("a")], 0).Should().Equal((0, 2), (2, 1), (3, 1));
+        CliFileRules.PushGroups([.. Enumerable.Repeat(File("a"), 20)], 0).Should().Equal((0, 8), (8, 8), (16, 4));
+        CliFileRules.PushGroups([File("a", CliFileRules.PushGroupBytes), File("a"), File("a", CliFileRules.PushGroupBytes - 1000), File("a", 1)], 0)
+            .Should().Equal((0, 1), (1, 2), (3, 1));
+        (CliFileRules.PushGroupFiles * CliFileRules.PushUnconfirmedGroups).Should().BeLessThan(Myriagent.Sync.DeviceStatsRules.MaxXfers - 4,
+            "那台只列最近這麼多筆：擠掉還沒看到的就不知道結果了");
+        CliFileRules.PushGroupFiles.Should().BeLessThanOrEqualTo(DeviceTransferRules.MaxPutFiles);
+    }
+
+    [Fact]
     public void 展開本機路徑_不合格的說明原因()
     {
         using var temp = new TempDirectory("cli-files");

@@ -18,6 +18,9 @@ internal static class RemotePolicyRules
 
     public static IReadOnlyList<string> Levels { get; } = [Off, View, Control];
 
+    /// <summary>准不准轉送原檔、螢幕尺寸版與檔案：View、Control 才准（Off、暫停時的 Off、不認得的層級、沒有政策都不准）</summary>
+    public static bool AllowsOriginals(DevicePolicy? policy) => policy?.RemoteControlLevel is View or Control;
+
     /// <summary>null＝允許；否則是 <see cref="RemoteResultCodes.Policy"/>。層級超出 0～2 丟例外</summary>
     public static string? Check(DevicePolicy? policy, int tier, bool fullAccess)
     {

@@ -30,6 +30,9 @@ internal static class ReplicaMediaRules
     /// <summary>縮圖的上限（同伺服器的 <c>Hub:Media:MaxThumbBytes</c> 預設）</summary>
     public const long MaxThumbBytes = 512 * 1024;
 
+    /// <summary>螢幕尺寸版的上限（同伺服器的；型別同縮圖，只收 PNG、JPEG）</summary>
+    public const long MaxViewBytes = MediaViewRules.MaxBytes;
+
     /// <summary>E9 的路徑前綴（<c>GET /api/v1/device/media/{key}</c>）</summary>
     public const string DeviceMediaPrefix = "/api/v1/device/media/";
 
@@ -168,7 +171,8 @@ internal static class ReplicaMediaRules
     }
 
     /// <summary>
-    /// E9 的請求路徑（相對網址）：原檔 <c>?purpose=media</c>（沒有 size）、縮圖 <c>?purpose=thumb&amp;s=160|320</c>；鍵、用途或大小不合格回 null
+    /// E9 的請求路徑（相對網址）：原檔 <c>?purpose=media</c>、對話欄的螢幕尺寸版 <c>?purpose=view</c>（都沒有 size）、縮圖 <c>?purpose=thumb&amp;s=160|320</c>；
+    /// 鍵、用途或大小不合格回 null
     /// </summary>
     public static string? RequestPath(string? key, string? purpose, int? size)
     {
@@ -176,7 +180,7 @@ internal static class ReplicaMediaRules
             return null;
         return purpose switch
         {
-            MediaPurposes.Media when size is null => DeviceMediaPrefix + key + "?purpose=" + MediaPurposes.Media,
+            MediaPurposes.Media or MediaPurposes.View when size is null => DeviceMediaPrefix + key + "?purpose=" + purpose,
             MediaPurposes.Thumb when size is SmallThumb or LargeThumb => DeviceMediaPrefix + key + "?purpose=" + MediaPurposes.Thumb + "&s="
                                                                          + size.Value.ToString(CultureInfo.InvariantCulture),
             _ => null,

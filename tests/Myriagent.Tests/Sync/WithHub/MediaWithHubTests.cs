@@ -53,7 +53,7 @@ public sealed class MediaWithHubTests(ITestOutputHelper output)
     private async Task RelayScenarioAsync(MyriagentHubProcess hub, OwnerClient owner, DeviceHttpRecorder recorder)
     {
         using var files = new TempDirectory("media-e2e");
-        var image = NoisePng(1000, 1000, seed: 4701);
+        var image = PhotoPng(2000, 1500, seed: 4701);
         var imagePath = Path.Combine(files.Root, "e2e-圖片.png");
         await File.WriteAllBytesAsync(imagePath, image);
         var video = new byte[100 * 1024 * 1024];
@@ -88,10 +88,22 @@ public sealed class MediaWithHubTests(ITestOutputHelper output)
         Sha(whole.Body).Should().Be(Sha(image), "圖片經伺服器轉送的位元組等於本機的檔");
         recorder.Relays().Count.Should().BeGreaterThan(relaysBefore, "位元組由桌面以 E7 回");
 
-        // 縮圖：320 px（E8 先傳上去的 thumb_blob，或轉送一次由桌面產生）
+        // 對話欄的螢幕尺寸版（view1）：桌面縮好、伺服器留著，第二次不再轉送
+        var viewUrl = imageUrl.Replace("/m/", "/t/", StringComparison.Ordinal) + "?s=1280";
+        var view = await GetUntilFoundAsync(owner, viewUrl, range: null);
+        view.Status.Should().Be(HttpStatusCode.OK);
+        output.WriteLine($"螢幕尺寸版 {view.Body.Length:N0} 位元組");
+        view.Body.Length.Should().BeLessThan(image.Length / 4);
+        using (var shown = new Bitmap(new MemoryStream(view.Body)))
+            shown.Size.Should().Be(new Size(1280, 960));
+        relaysBefore = recorder.Relays().Count;
+        (await GetUntilFoundAsync(owner, viewUrl, range: null)).Body.Should().Equal(view.Body);
+        recorder.Relays().Count.Should().Be(relaysBefore, "伺服器有快取");
+
+        // 縮圖：320 px（E8 先傳上去的 thumb_blob，或轉送一次由桌面產生），照片類的是 JPEG
         var thumb = await GetUntilFoundAsync(owner, imageTile.Value<string>("thumbUrl")!, range: null);
         thumb.Status.Should().Be(HttpStatusCode.OK);
-        thumb.Body.AsSpan(0, 8).ToArray().Should().Equal(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A);
+        MediaViewRules.ContentType(thumb.Body).Should().Be("image/jpeg");
 
         // 影片：50 個隨機範圍（固定種子；開放式由伺服器縮成 8 MB、後綴先問總長）
         var total = (long)video.Length;
@@ -391,6 +403,18 @@ public sealed class MediaWithHubTests(ITestOutputHelper output)
     private static string Sha(ReadOnlySpan<byte> data) => Convert.ToHexStringLower(SHA256.HashData(data));
 
     /// <summary>固定種子的雜訊 PNG（壓不下來：1000×1000 約 3 MB；真的 PNG，縮圖做得出來）</summary>
+    /// <summary>像照片的圖：小的雜點放大成平滑的色塊（PNG 很大，縮小之後的 JPEG 小很多）</summary>
+    private static byte[] PhotoPng(int width, int height, int seed)
+    {
+        using var dots = new Bitmap(new MemoryStream(NoisePng(width / 20, height / 20, seed)));
+        using var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+        using (var graphics = Graphics.FromImage(bitmap))
+            graphics.DrawImage(dots, 0, 0, width, height);
+        using var stream = new MemoryStream();
+        bitmap.Save(stream, ImageFormat.Png);
+        return stream.ToArray();
+    }
+
     private static byte[] NoisePng(int width, int height, int seed)
     {
         using var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);

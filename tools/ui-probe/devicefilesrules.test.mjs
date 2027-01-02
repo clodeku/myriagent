@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   transferMenu, hubDeskMenu, HUB_DESK_ID, normalizePath, crumbs, isDriveRoot, sortEntries, selectAt, toggleAll, selectedFiles, nextToStart, isFinished,
-  percent, stateText, parseXfers, applyXfer, uploadProblem, locationLabel, NETWORK_ROOT, isNetworkPath, canUploadHere, MAX_ACTIVE_DOWNLOADS, MAX_ACTIVE_UPLOADS, MAX_UPLOAD_BYTES,
+  percent, stateText, parseXfers, applyXfer, uploadProblem, locationLabel, NETWORK_ROOT, isNetworkPath, canUploadHere, MAX_ACTIVE_DOWNLOADS, MAX_ACTIVE_SMALL_DOWNLOADS, SMALL_FILE_BYTES, MAX_ACTIVE_UPLOADS, MAX_UPLOAD_BYTES,
   pickEntries, pickRecent, pickTarget, PICK_NETWORK_TEXT,
   selectedFolders, FETCH_MANY_BATCH, chunk, splitRelative, downloadSubfolder, uploadSubfolder, folderProgress, folderText, browserFolderDownloadProblem, uniqueBrowserName,
 } from '../../src/Myriagent/Web/devicefilesrules.js';
@@ -214,6 +214,18 @@ test('folderProgress、folderText：列清單、進行中、完成、部分失�
   assert.equal(folderProgress(run, [{ state: 'failed', size: 1 }]).state, 'failed');
   assert.equal(folderProgress(run, [{ state: 'cancelled', size: 1 }]).state, 'cancelled');
   assert.equal(folderText({ dir: 'up' }, { state: 'running', files: 2, finished: 0, failed: 0 }), '上傳中 0 / 2 個檔');
+});
+
+test('nextToStart：小檔可以多幾個同時下載，大檔照舊、不被後面的小檔插隊，上傳不變', () => {
+  const file = (size, state = 'queued', dir = 'down') => ({ dir, state, size });
+  const small = Array.from({ length: 9 }, () => file(20_000));
+  assert.equal(nextToStart(small, 'down').length, MAX_ACTIVE_SMALL_DOWNLOADS);
+  assert.equal(nextToStart([...Array.from({ length: 3 }, () => file(5e8, 'running')), ...small], 'down').length, MAX_ACTIVE_SMALL_DOWNLOADS - 3);
+  const big = file(SMALL_FILE_BYTES + 1);
+  assert.deepEqual(nextToStart([...Array.from({ length: 3 }, () => file(10, 'running')), file(10), big, file(10)], 'down'), [{ dir: 'down', state: 'queued', size: 10 }],
+    '輪到大的而沒有名額：停在它前面');
+  assert.equal(nextToStart(Array.from({ length: 9 }, () => file(null)), 'down').length, MAX_ACTIVE_DOWNLOADS, '不知道大小的當成大的');
+  assert.equal(nextToStart(Array.from({ length: 9 }, () => file(10, 'queued', 'up')), 'up').length, MAX_ACTIVE_UPLOADS);
 });
 
 test('nextToStart 不排資料夾本身', () => {

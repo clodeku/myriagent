@@ -6,7 +6,11 @@ using Newtonsoft.Json.Linq;
 namespace Myriagent.Hub;
 
 /// <summary>要上傳的一個本機檔（<see cref="Subfolder"/> 是在那台的資料夾底下要建的子資料夾：上傳整個資料夾時是資料夾名稱加相對路徑）</summary>
-internal sealed record CliPushFile(string Path, string Name, string Subfolder, long Size);
+internal sealed record CliPushFile(string Path, string Name, string Subfolder, long Size)
+{
+    /// <summary>給人看的名稱（含子資料夾）</summary>
+    public string Shown => Subfolder.Length == 0 ? Name : Subfolder + "\\" + Name;
+}
 
 /// <summary>一個檔的結果（myriagent-remote push／pull 的一列）</summary>
 /// <param name="Refused">push：檔已經上傳到伺服器，那台卻不收（資料夾不存在或不給放、沒開「可以操作」…）</param>
@@ -30,6 +34,55 @@ internal static class CliFileRules
 
     /// <summary>那台以同一個原因連續不收這麼多個檔，剩下的就不傳了</summary>
     public const int RefusedStreakLimit = 2;
+
+    /// <summary>
+    /// push 一組最多幾個檔（一次 devicePut 交給那台）。那台的電腦狀態只列最近 <see cref="Sync.DeviceStatsRules.MaxXfers"/> 筆接收，
+    /// 存好了還沒看到就被擠掉的話結果不明：同時最多 <see cref="PushUnconfirmedGroups"/> 組沒確認（24 個），其餘留給檔案傳輸視窗的上傳
+    /// </summary>
+    public const int PushGroupFiles = 8;
+
+    /// <summary>push 一組的合計大小（一個就超過的自己一組）</summary>
+    public const long PushGroupBytes = 64L * 1024 * 1024;
+
+    /// <summary>交給那台、還沒確認存好的組最多幾個</summary>
+    public const int PushUnconfirmedGroups = 3;
+
+    /// <summary>同時進行幾組（比 <see cref="PushUnconfirmedGroups"/> 多一組：先把下一組上傳好等著）</summary>
+    public const int PushWorkers = PushUnconfirmedGroups + 1;
+
+    /// <summary>同時上傳到伺服器幾個檔</summary>
+    public const int PushUploads = 4;
+
+    /// <summary>超過這麼大的一次只上傳一個（一條連線就用得滿頻寬）</summary>
+    public const long PushLargeFile = 16L * 1024 * 1024;
+
+    /// <summary>pull 整個資料夾時同時下載幾個檔</summary>
+    public const int PullDownloads = 4;
+
+    /// <summary>進度最密多久一行（每一行都進到代理的上下文）</summary>
+    public static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>從 <paramref name="start"/> 起分組：連續、同一個子資料夾的檔一組，最多 <see cref="PushGroupFiles"/> 個、合計 <see cref="PushGroupBytes"/></summary>
+    public static List<(int Start, int Count)> PushGroups(IReadOnlyList<CliPushFile> files, int start)
+    {
+        var groups = new List<(int Start, int Count)>();
+        var bytes = 0L;
+        for (var i = start; i < files.Count; i++)
+        {
+            var f = files[i];
+            if (groups.Count > 0 && groups[^1] is var last && last.Count < PushGroupFiles && files[last.Start].Subfolder == f.Subfolder && bytes + f.Size <= PushGroupBytes)
+            {
+                groups[^1] = (last.Start, last.Count + 1);
+                bytes += f.Size;
+                continue;
+            }
+
+            groups.Add((i, 1));
+            bytes = f.Size;
+        }
+
+        return groups;
+    }
 
     /// <summary>
     /// push 該不該停下：最後 <see cref="RefusedStreakLimit"/> 個檔都被那台以同一個原因拒絕（目的資料夾不存在、不給放、沒開「可以操作」——

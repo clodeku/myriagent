@@ -65,6 +65,33 @@ public sealed class StatsEngineTests
         await CommandEngineTests.WaitUntilAsync(() => h.Server.StatsPublishes.Count == 3, "自己的面板開著也 2 秒一次（延遲要新）");
     }
 
+    /// <summary>傳來的檔收完了（myriagent-remote 的 push 在等它）：不等 10 秒，但和上一次至少隔 1.2 秒，一連串的併成一次</summary>
+    [Fact]
+    public async Task 狀態有別人在等的改變_提早送一次_太密的併在一起()
+    {
+        await using var h = new EngineHarness();
+        UseStatsPort(h, serverStat: true);
+        h.Engine.StatsChanged();
+        await h.StartAsync();
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.StatsPublishes.Count == 1, "交握完成就送");
+        await h.IdleAsync();
+
+        h.Engine.StatsChanged();
+        h.Engine.StatsChanged();
+        await h.AdvanceAsync(1);
+        h.Server.StatsPublishes.Should().HaveCount(1, "伺服器不收 1 秒內的第二次");
+        h.Engine.StatsChanged();
+        await h.AdvanceAsync(1);
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.StatsPublishes.Count == 2, "隔 1.2 秒就送");
+        await h.AdvanceAsync(9);
+        h.Server.StatsPublishes.Should().HaveCount(2, "之後照原本的間隔");
+        await h.AdvanceAsync(1);
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.StatsPublishes.Count == 3, "10 秒一次");
+        await h.AdvanceAsync(5);
+        h.Engine.StatsChanged();
+        await CommandEngineTests.WaitUntilAsync(() => h.Server.StatsPublishes.Count == 4, "隔得夠久的馬上送");
+    }
+
     [Fact]
     public async Task StatsUpdate驗過交出_格式不合格略過_斷線交一份空的()
     {

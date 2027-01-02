@@ -8,7 +8,9 @@ namespace MyriagentHub.Media;
 /// 轉送得到的縮圖快取（WP4.7 計畫 D30；設計 4.10:1056）：<c>cache\thumbs\{key}</c>（抽屜的縮圖帶版本 <c>{key}@{v}</c>）。
 /// 只寫完整、魔數正確（PNG／JPEG）、≤<see cref="MediaOptions.MaxThumbBytes"/> 的縮圖；先寫 <c>tmp\thumb-*</c> 再改名（同一個磁碟區）。
 /// 合計超過 <see cref="MediaOptions.ThumbCacheBytes"/> 時刪最舊的（修改時間；讀取不寫，所以是依寫入的先後），磁碟可用空間低於下限時不寫。
-/// 整個資料夾隨時可以刪掉（只是快取）
+/// 整個資料夾隨時可以刪掉（只是快取）。
+/// 對話欄的螢幕尺寸版（2027-01-02）也放在這裡：<c>{key}@view</c>，≤<see cref="MediaViewRules.MaxBytes"/>，其他規則相同——看過一次之後，
+/// 別的裝置、重開頁面都不必再向來源電腦要，來源離線時也還看得到
 /// </summary>
 internal sealed class ThumbCache(HubPaths paths, IOptions<HubOptions> options, IDiskSpaceProbe disk, ILogger<ThumbCache> log)
 {
@@ -16,6 +18,9 @@ internal sealed class ThumbCache(HubPaths paths, IOptions<HubOptions> options, I
     public const string TmpPrefix = "thumb-";
 
     private const char VersionSeparator = '@';
+
+    /// <summary>螢幕尺寸版的檔名後綴（縮圖的版本只有數字，不會撞名；<see cref="Delete"/> 一起刪）</summary>
+    private const string ViewSuffix = "@view";
 
     private readonly Lock gate = new();
     private long? bytes;
@@ -46,15 +51,22 @@ internal sealed class ThumbCache(HubPaths paths, IOptions<HubOptions> options, I
     }
 
     /// <summary>快取裡的縮圖（不合格、太大、魔數不對都當成沒有）</summary>
-    public byte[]? TryRead(string key, string? version)
+    public byte[]? TryRead(string key, string? version) => Read(FileName(key, version), options.Value.Media.MaxThumbBytes);
+
+    /// <summary>快取裡的螢幕尺寸版（同 <see cref="TryRead"/> 的規則）</summary>
+    public byte[]? TryReadView(string key) => Read(ViewName(key), MediaViewRules.MaxBytes);
+
+    private static string? ViewName(string key) => MediaKeyRules.TryParse(key, out _, out _) ? key + ViewSuffix : null;
+
+    private byte[]? Read(string? name, long maxBytes)
     {
-        if (FileName(key, version) is not { } name)
+        if (name is null)
             return null;
         var path = Path.Combine(paths.ThumbCacheDir, name);
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (stream.Length > options.Value.Media.MaxThumbBytes)
+            if (stream.Length > maxBytes)
                 return null;
             var data = new byte[stream.Length];
             stream.ReadExactly(data);
@@ -72,10 +84,17 @@ internal sealed class ThumbCache(HubPaths paths, IOptions<HubOptions> options, I
     }
 
     /// <summary>寫入（完整、魔數正確、≤上限才寫；磁碟可用空間低於下限時不寫）；回傳有沒有寫</summary>
-    public async Task<bool> WriteAsync(string key, string? version, ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+    public Task<bool> WriteAsync(string key, string? version, ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+        => WriteAsync(FileName(key, version), data, options.Value.Media.MaxThumbBytes, cancellationToken);
+
+    /// <summary>寫入螢幕尺寸版（同縮圖的規則）</summary>
+    public Task<bool> WriteViewAsync(string key, ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+        => WriteAsync(ViewName(key), data, MediaViewRules.MaxBytes, cancellationToken);
+
+    private async Task<bool> WriteAsync(string? name, ReadOnlyMemory<byte> data, long maxBytes, CancellationToken cancellationToken)
     {
         var o = options.Value.Media;
-        if (FileName(key, version) is not { } name || data.Length == 0 || data.Length > o.MaxThumbBytes || BlobInspectRules.ThumbnailType(data.Span) is null)
+        if (name is null || data.Length == 0 || data.Length > maxBytes || BlobInspectRules.ThumbnailType(data.Span) is null)
             return false;
         var free = disk.FreeBytes(paths.ThumbCacheDir);
         if (free < 0 || free - data.Length < o.MinFreeBytes)
@@ -106,8 +125,9 @@ internal sealed class ThumbCache(HubPaths paths, IOptions<HubOptions> options, I
             return false;
         }
 
+        // 滿了一次刪到九成：不然之後每寫一張都要把整個資料夾列出來排序一次
         if (Bytes > o.ThumbCacheBytes)
-            Trim(o.ThumbCacheBytes);
+            Trim(o.ThumbCacheBytes / 10 * 9);
         return true;
     }
 

@@ -145,6 +145,9 @@ internal static class MediaServeRules
     /// <summary>E2 的 <c>s</c>：只收 160、320（只能一個值）</summary>
     public static bool IsThumbSize(string? size) => size is "160" or "320";
 
+    /// <summary>E2 的 <c>s=1280</c>：對話欄的螢幕尺寸版（<see cref="MediaViewRules"/>；不是縮圖，照原檔的規則給與不給）</summary>
+    public static bool IsViewSize(string? size) => size is "1280";
+
     /// <summary>E2 的 <c>v</c>（抽屜的修改時間）：沒帶可以；帶了只能是 1～19 位數字</summary>
     public static bool IsThumbVersion(string? version) =>
         version is null || (version.Length is > 0 and <= MaxThumbVersionLength && version.AsSpan().IndexOfAnyExceptInRange('0', '9') < 0);

@@ -155,6 +155,14 @@ public sealed class MediaServeRulesTests
     [InlineData(null, false)]
     public void 縮圖的s(string? size, bool valid) => MediaServeRules.IsThumbSize(size).Should().Be(valid);
 
+    [Fact]
+    public void 螢幕尺寸版的s只有一種_和Protocol的邊長相同()
+    {
+        MediaServeRules.IsViewSize(MediaViewRules.MaxSide.ToString(System.Globalization.CultureInfo.InvariantCulture)).Should().BeTrue();
+        foreach (var size in new[] { null, "", "320", "01280", "1281" })
+            MediaServeRules.IsViewSize(size).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData("1712345678", true)]

@@ -111,6 +111,16 @@ test('原圖一直載入不到：只有經伺服器轉送的原圖有縮圖可�
     assert.equal(MR.thumbFallbackUrl(url), null, String(url));
 });
 
+test('對話欄顯示用的螢幕尺寸版：只有經伺服器轉送的圖片有；它載不到時一樣先放縮圖', () => {
+  assert.equal(MR.viewUrl('https://agent.example.com/m/AbC_1-2'), 'https://agent.example.com/t/AbC_1-2?s=1280');
+  assert.equal(MR.viewUrl('myriagent-agent://myriagent.local/m/k1'), 'myriagent-agent://myriagent.local/t/k1?s=1280');
+  const view = 'https://agent.example.com/t/AbC_1-2?s=1280';
+  assert.equal(MR.viewUrl(view), view);
+  assert.equal(MR.thumbFallbackUrl(view), 'https://agent.example.com/t/AbC_1-2?s=320');
+  for (const url of ['https://myriagent.local/media?path=C%3A%5Ca.png', 'https://a.example/t/k1?s=320', 'https://a.example/t/k1?s=1280&x=1', 'https://a.example/f/k1', null])
+    assert.equal(MR.viewUrl(url), null, String(url));
+});
+
 test('伺服器的回答寫成一句話', () => {
   assert.equal(MR.describeReply(504, 'timeout'), '再問一次：伺服器回 504 timeout');
   assert.equal(MR.describeReply(503, null), '再問一次：伺服器回 503');

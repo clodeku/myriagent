@@ -17,7 +17,8 @@ import { calmMotion } from './theme.js';
 import { zoomRange, tapSlop, pinchStart, pinchMove, snapBackAfterPinch, isDoubleTap, imageInfoLabel,
   canSwipeDismiss, dismissProgress, shouldDismiss, releaseVelocity, flingOffset, viewTransform, viewCrumb, crumbReport, loadView } from './viewerrules.js';
 import { ImageLoads, showsProgress } from './imageload.js';
-import { holdOriginals, isRecentOriginal } from './imagefirst.js';
+import { holdOriginals, loadedView, preloadView } from './imagefirst.js';
+import { VIEW_SIZE } from './mediaretryrules.js';
 import { framedVideo } from './framedvideo.js';
 import { mediaPathCmd as pathCmd, openMediaMenu, canSaveMedia, saveMedia, canShareMedia, shareMediaItem } from './mediamenu.js';
 import { saveViaShare } from './share.js';
@@ -144,11 +145,13 @@ function createLightbox() {
   let drag = null, pinch = null, multi = false, lastTap = null, lastType = 'mouse';
   // 經伺服器轉送的圖片的下載（看著的那張與預先載入的前後張）；cur 是看著的那張正在用的，paintTimer 讓畫面最多每 80 毫秒更新一次
   const loads = new ImageLoads((l) => S.onLoad(l));
-  let cur = null, paintTimer = 0, slowTimer = 0;
+  let cur = null, paintTimer = 0;
+  // 先顯示的螢幕尺寸版（對話欄載過的）：pre 是它的網址（沒有、或原圖已經換上去了是 null）；full 是下載好、等手指放開才換上去的原圖
+  let pre = null, full = null;
 
   const S = {
     el, list: [], index: 0, scale: 1, fitScale: 1, base: 1, tx: 0, ty: 0, nw: 0, nh: 0, prevFocus: null, open: false, closeTimer: 0,
-    origin: null, originIndex: -1, zoomIn: false,
+    origin: null, originIndex: -1, zoomIn: false, upTo: 1, tried: new Set(),
     layer: { dismissable: true, close: () => S.close() },
     /** 掛上燈箱；還在關閉的淡出動畫裡（元素尚未移除）就取消移除，重新放回圖層堆疊 */
     attach() {
@@ -164,6 +167,7 @@ function createLightbox() {
       setBackdropInert(true);
       holdOriginals(true);
       guard.reset();
+      S.tried = new Set();
       pts.clear(); drag = pinch = lastTap = null; multi = false;
       stage.classList.remove('dragging');
     },
@@ -179,49 +183,84 @@ function createLightbox() {
       errEl.hidden = true;
       S.maxScale = 0;
       resEl.textContent = '';
-      cur = null;
-      clearTimeout(slowTimer);
+      cur = pre = full = null;
       loads.focus(it.url, S.near().map((n) => n.url));
       loadingEl.hidden = false;
       el.classList.add('loading');
+      el.classList.remove('preview');
       S.paint();
       img.style.visibility = 'hidden';
+      S.upTo = 1;
       img.onload = () => {
-        clearTimeout(slowTimer);
-        // 快取裡的先好了：旁邊開始的下載不要了
-        if (cur && cur.state !== 'done') { loads.drop(it.url); cur = null; }
-        loadingEl.hidden = true;
-        el.classList.remove('loading');
-        S.nw = img.naturalWidth; S.nh = img.naturalHeight;
-        resEl.textContent = imageInfoLabel(S.nw, S.nh, it.name || it.url, cur ? cur.total : 0);
-        replayClass(stage, 'fx-lb-lock', 640); // 舞台的角框從外面收進來鎖定一次（fx.css）
-        S.fit();
-        img.style.visibility = '';
-        S.crumb();
-        // 剛打開：從縮圖的位置放大到符合視窗（只動 transform；減少動態、縮圖不在畫面上時不做）
-        const r = S.zoomIn ? S.originRect() : null;
-        S.zoomIn = false;
-        if (r) img.animate([{ transform: S.originTransform(r), opacity: 0.4 }, { transform: img.style.transform, opacity: 1 }], { duration: 240, easing: 'cubic-bezier(.2, .8, .2, 1)' });
-        S.preload();
+        // 先顯示的螢幕尺寸版好了：看得到、能放大，載入中的樣子縮到下方，繼續等原圖
+        if (pre && img.currentSrc === pre) { S.reveal(); el.classList.add('preview'); S.paint(); return; }
+        const shown = el.classList.contains('preview');
+        pre = null;
+        if (shown) S.sharpen(); else S.reveal();
+        S.settle(cur ? cur.total : 0);
       };
       img.onerror = () => {
-        // 抓下來的內容顯示不了：改回直接載；快取裡的載不到而旁邊的還在下載：等它
+        // 先顯示的載不到：當作沒有它，照樣等原圖
+        if (pre && !full && img.src === pre) { pre = null; return; }
+        // 下載好的原圖顯示不了：換回先顯示的那一張
+        if (pre && el.classList.contains('preview')) {
+          const back = pre;
+          loads.drop(it.url);
+          cur = pre = null;
+          img.src = back;
+          return;
+        }
+        // 抓下來的內容顯示不了：改回直接載
         if (cur && cur.state === 'done') S.direct(it.url);
-        else if (!cur) { clearTimeout(slowTimer); loadingEl.hidden = true; errEl.hidden = false; }
+        else if (!cur) { loadingEl.hidden = true; el.classList.remove('preview'); img.style.visibility = 'hidden'; errEl.hidden = false; }
       };
       img.alt = it.name || '';
+      img.decoding = 'sync'; // 換上原圖時和畫面同一格解碼，不會閃一下空白
       if (!showsProgress(it.url)) {
         img.src = it.url;
         // 預先載入前後張（這台電腦的檔案）
         for (const n of S.near()) if (!showsProgress(n.url)) { const p = new Image(); p.src = n.url; }
-      } else if (!loads.get(it.url) && isRecentOriginal(it.url)) {
-        // 對話欄剛載過原圖：多半在快取裡、馬上就有；過一會兒還沒好（快取被清掉了）才自己下載，看得到進度
-        img.src = it.url;
-        slowTimer = setTimeout(() => S.track(it.url), 400);
       } else {
         img.removeAttribute('src');
         S.track(it.url);
+        const view = cur && cur.state === 'loading' ? loadedView(it.url) : null;
+        if (view) { pre = view; img.src = view; }
       }
+    },
+    /** 載好了（或原圖載不到、就留著先顯示的那一張）：收起載入中的樣子、寫上解析度與大小，再載前後張 */
+    settle(bytes) {
+      const it = S.list[S.index];
+      loadingEl.hidden = true;
+      el.classList.remove('loading', 'preview');
+      resEl.textContent = imageInfoLabel(S.nw, S.nh, it.name || it.url, bytes);
+      replayClass(stage, 'fx-lb-lock', 640); // 舞台的角框從外面收進來鎖定一次（fx.css）
+      S.crumb();
+      S.preload();
+    },
+    /** 圖片出現：符合視窗；剛打開的從縮圖的位置放大（只動 transform；減少動態、縮圖不在畫面上時不做） */
+    reveal() {
+      S.nw = img.naturalWidth; S.nh = img.naturalHeight;
+      // 螢幕尺寸版是縮過的：原圖比它大，照原圖會有的樣子撐滿視窗（換上去時才不會跳大小）
+      S.upTo = pre && Math.max(S.nw, S.nh) >= VIEW_SIZE ? Infinity : 1;
+      S.fit();
+      img.style.visibility = '';
+      const r = S.zoomIn ? S.originRect() : null;
+      S.zoomIn = false;
+      if (r) img.animate([{ transform: S.originTransform(r), opacity: 0.4 }, { transform: img.style.transform, opacity: 1 }], { duration: 240, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+    },
+    /** 原圖換上去了：正在看的位置與大小不變（倍率是對原始像素的，要換算） */
+    sharpen() {
+      const k = S.nw / img.naturalWidth, zoomed = S.scale > S.fitScale + 0.001;
+      const { scale, tx, ty } = S;
+      S.nw = img.naturalWidth; S.nh = img.naturalHeight;
+      S.upTo = 1;
+      S.fit();
+      if (!zoomed) return;
+      const range = zoomRange(S.fitScale);
+      S.scale = clamp(scale * k, range.min, range.max);
+      S.tx = tx; S.ty = ty;
+      S.constrain();
+      S.apply();
     },
     /** 前後張（下一張在前） */
     near() {
@@ -240,6 +279,12 @@ function createLightbox() {
       S.paint();
       img.src = url;
     },
+    /** 下載好的原圖換上去；手指還按著（拖曳、捏合到一半）就等放開 */
+    swap() {
+      if (!full || pts.size > 0) return;
+      img.src = full;
+      full = null;
+    },
     /** 下載有進展（imageload.js）：看著的那張更新畫面、收完放上去；預先載入的好了就接著載另一張 */
     onLoad(l) {
       if (!S.open) return;
@@ -247,22 +292,30 @@ function createLightbox() {
         if (l.state !== 'loading' && !el.classList.contains('loading')) S.preload();
         return;
       }
-      if (l.state === 'failed') { S.direct(l.url); return; }
+      if (l.state === 'failed') {
+        // 已經看得到螢幕尺寸版：留著它，不換成伺服器的縮圖或佔位圖
+        if (el.classList.contains('preview')) { loads.drop(l.url); cur = null; S.settle(0); } else S.direct(l.url);
+        return;
+      }
       if (l.state === 'done') {
         S.paint();
-        img.src = l.src;
+        full = l.src;
+        S.swap();
       } else if (!paintTimer) {
         paintTimer = setTimeout(() => { paintTimer = 0; if (S.open && cur && cur.state === 'loading') S.paint(); }, 80);
       }
     },
-    /** 預先載入前後張：看著的這張好了才開始、一次一張，不和它搶網路 */
+    /**
+     * 預先載入前後張：看著的這張好了才開始、一次一張，不和它搶網路。只載螢幕尺寸版（翻過去馬上看得到，原圖那時才下載——
+     * 以前每看一張就連前後張的原圖一起下載，手機上一次好幾 MB）；沒有螢幕尺寸版的（/f/ 的檔案）照舊載原圖
+     */
     preload() {
-      if (!S.open) return;
+      if (!S.open || el.classList.contains('loading')) return;
       for (const n of S.near()) {
-        if (!showsProgress(n.url)) continue;
-        const l = loads.get(n.url);
-        if (l ? l.state !== 'loading' : isRecentOriginal(n.url)) continue;
-        if (!l) loads.start(n.url);
+        if (!showsProgress(n.url) || loads.get(n.url) || loadedView(n.url)) continue;
+        if (S.tried.has(n.url)) continue;
+        S.tried.add(n.url);
+        if (!preloadView(n.url, () => S.preload())) loads.start(n.url);
         return;
       }
     },
@@ -277,7 +330,7 @@ function createLightbox() {
         fillEl.style.transform = 'scaleX(' + (v.pct / 100).toFixed(3) + ')';
         barEl.setAttribute('aria-valuenow', String(v.pct));
       }
-      sizeEl.textContent = v.text;
+      sizeEl.textContent = !cur || cur.phase !== 'wait' || !el.classList.contains('preview') ? v.text : '正在取得原圖…';
     },
     go(d) {
       if (S.list.length < 2) return;
@@ -304,7 +357,7 @@ function createLightbox() {
     fit() {
       const st = S.stageSize();
       if (!S.nw || !S.nh) return;
-      S.fitScale = Math.min(1, (st.w - 48) / S.nw, (st.h - 48) / S.nh);
+      S.fitScale = Math.min(S.upTo, (st.w - 48) / S.nw, (st.h - 48) / S.nh);
       if (!(S.fitScale > 0)) S.fitScale = 1;
       // 排版大小＝符合視窗的大小（不會比舞台大；見檔頭）。視窗大小變了、換了一張才會改
       S.base = S.fitScale;
@@ -362,7 +415,7 @@ function createLightbox() {
       if (!isHub) return;
       try {
         if (clear) { S.maxScale = 0; localStorage.removeItem(CRUMB_KEY); return; }
-        if (!S.open || !S.nw) return;
+        if (!S.open || !S.nw || el.classList.contains('loading')) return;
         S.maxScale = Math.max(S.maxScale || 0, S.scale);
         const st = S.stageSize();
         localStorage.setItem(CRUMB_KEY, JSON.stringify(viewCrumb(Date.now(), S.nw, S.nh, S.scale, S.maxScale, st.w, st.h, window.devicePixelRatio, document.hidden)));
@@ -372,7 +425,6 @@ function createLightbox() {
       if (!S.open) return;
       S.open = false;
       S.crumb(true);
-      clearTimeout(slowTimer);
       loads.stop();
       holdOriginals(false);
       removeLayer(S.layer);
@@ -395,7 +447,7 @@ function createLightbox() {
         swipeFade(el, fading, null);
         for (const a of img.getAnimations()) a.cancel();
         img.removeAttribute('src');
-        cur = null;
+        cur = pre = full = null;
         loads.clear();
       }, r || fling ? 210 : 140);
       if (S.prevFocus && S.prevFocus.isConnected) { try { S.prevFocus.focus({ preventScroll: true }); } catch { /* 忽略 */ } }
@@ -498,6 +550,7 @@ function createLightbox() {
     }
     if (pts.size > 0) return;
     stage.classList.remove('dragging');
+    setTimeout(S.swap, 0); // 按著的時候下載好的原圖（這一串手勢處理完才換）
     S.crumb();
     if (drag && drag.dismiss && drag.moved) {
       // 拖曳關閉放開：拖得夠遠或往外甩就關（圖片沿著拖的方向飛出去），否則放回原位

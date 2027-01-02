@@ -58,6 +58,8 @@ public sealed class MediaServerRulesTests
         MediaServerRules.Decide(true, true, Off, MediaPurposes.Media).Should().Be(new MediaVerdict(403, MediaErrorCodes.Policy));
         MediaServerRules.Decide(true, true, Off, MediaPurposes.File).Should().Be(new MediaVerdict(403, MediaErrorCodes.Policy));
         MediaServerRules.Decide(true, true, Off, MediaPurposes.Thumb).Should().BeNull("Q1-A：縮圖照常");
+        MediaServerRules.Decide(true, true, Off, MediaPurposes.View).Should().Be(new MediaVerdict(403, MediaErrorCodes.Policy), "螢幕尺寸版看得清楚內容：和原檔同一條規則");
+        MediaServerRules.Decide(true, true, Control, MediaPurposes.View).Should().BeNull();
         MediaServerRules.Decide(true, true, new DevicePolicy("none", false), MediaPurposes.Media).Should().Be(new MediaVerdict(403, MediaErrorCodes.Policy),
             "不認得的層級當成 Off");
     }
@@ -124,6 +126,8 @@ public sealed class MediaServerRulesTests
     [InlineData(MediaPurposes.Thumb, "@list", true)]
     [InlineData(MediaPurposes.Media, "@file", false)]
     [InlineData(MediaPurposes.Thumb, "@file", false)]
+    [InlineData(MediaPurposes.View, "item-1", true)]
+    [InlineData(MediaPurposes.View, "@file", false)]
     [InlineData(MediaPurposes.File, "@file", true)]
     [InlineData(MediaPurposes.File, "@list", false)]
     [InlineData(MediaPurposes.File, "item-1", false)]

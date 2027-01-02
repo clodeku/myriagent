@@ -41,6 +41,8 @@ public sealed class ReplicaMediaUrlsTests
         urls.IsAllowed(image, MediaPurposes.Thumb).Should().BeTrue("原檔登記過的縮圖也可以");
         urls.IsAllowed(video, MediaPurposes.Thumb).Should().BeTrue();
         urls.IsAllowed(video, MediaPurposes.Media).Should().BeFalse("只登記了縮圖");
+        urls.IsAllowed(image, MediaPurposes.View).Should().BeTrue("原檔登記過的，螢幕尺寸版也可以");
+        urls.IsAllowed(video, MediaPurposes.View).Should().BeFalse();
         urls.IsAllowed(document, MediaPurposes.Media).Should().BeFalse();
         urls.IsAllowed(image, "file").Should().BeFalse();
 

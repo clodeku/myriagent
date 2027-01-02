@@ -2,7 +2,7 @@ namespace Myriagent.Hub;
 
 /// <summary>
 /// 其他電腦的對話（唯讀複本）在這台顯示時，圖片、影片與縮圖的來源（WP4.7 計畫步 12，D38）：經伺服器的 E9
-/// （<c>GET /api/v1/device/media/{key}?purpose=media|thumb[&amp;s=]</c>）向擁有者電腦要位元組。
+/// （<c>GET /api/v1/device/media/{key}?purpose=media|thumb|view[&amp;s=]</c>）向擁有者電腦要位元組。
 /// 介面只用 BCL 與中樞的型別（中樞與 AgentWebView 在未配對的路徑上也看得到它，S6）；實作是同步引擎的 <c>ReplicaMediaSource</c>，
 /// 經 <see cref="IReplicaMediaSourceProvider"/>（對話發布者）交給中樞。任何執行緒都可以呼叫
 /// </summary>
@@ -13,8 +13,8 @@ internal interface IReplicaMediaSource
     /// 鍵、用途或縮圖大小不合格、沒有存取權杖、伺服器拒絕或連不上、逾時一律回 null（AgentWebView 回 404）
     /// </summary>
     /// <param name="key">媒體鍵 <c>{deviceId}-{ref}</c>（<c>MediaKeyRules</c>）</param>
-    /// <param name="purpose"><c>media</c> 或 <c>thumb</c>（<c>MediaPurposes</c>）</param>
-    /// <param name="size">縮圖的邊長（160 或 320）；原檔是 null</param>
+    /// <param name="purpose"><c>media</c>、<c>thumb</c> 或 <c>view</c>（對話欄的螢幕尺寸版；給不出來時是原檔）（<c>MediaPurposes</c>）</param>
+    /// <param name="size">縮圖的邊長（160 或 320）；其他是 null</param>
     /// <param name="rangeHeader">網頁送來的 Range 標頭（只用在原檔；不合格的當成沒帶）</param>
     Task<ReplicaMediaReply?> FetchAsync(string key, string purpose, int? size, string? rangeHeader, CancellationToken ct);
 }

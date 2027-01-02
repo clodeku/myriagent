@@ -88,7 +88,7 @@ public sealed class SyncEngineMediaTests
         await using var rig = new Rig();
         await rig.StartAsync();
 
-        rig.H.Server.Hellos.Single().Features.Should().Equal(DeviceFeatureRules.Conv1, DeviceFeatureRules.Live1, DeviceFeatureRules.Live2, DeviceFeatureRules.Prov1, DeviceFeatureRules.Media1);
+        rig.H.Server.Hellos.Single().Features.Should().Equal(DeviceFeatureRules.Conv1, DeviceFeatureRules.Live1, DeviceFeatureRules.Live2, DeviceFeatureRules.Prov1, DeviceFeatureRules.Media1, DeviceFeatureRules.View1);
         (await rig.H.Inspect(v => v.Features)).Should().Equal(AllFeatures);
         rig.H.Engine.AccessTokenForTest.Should().Be("cha_test", "Prove 回的權杖");
     }
@@ -106,7 +106,7 @@ public sealed class SyncEngineMediaTests
                 ((List<string>)arg!).Add(DeviceFeatureRules.Cmd1);
         });
 
-        rig.H.Server.Hellos.Single().Features.Should().Equal(DeviceFeatureRules.Conv1, DeviceFeatureRules.Live1, DeviceFeatureRules.Live2, DeviceFeatureRules.Prov1, DeviceFeatureRules.Cmd1, DeviceFeatureRules.Media1);
+        rig.H.Server.Hellos.Single().Features.Should().Equal(DeviceFeatureRules.Conv1, DeviceFeatureRules.Live1, DeviceFeatureRules.Live2, DeviceFeatureRules.Prov1, DeviceFeatureRules.Cmd1, DeviceFeatureRules.Media1, DeviceFeatureRules.View1);
     }
 
     [Fact]

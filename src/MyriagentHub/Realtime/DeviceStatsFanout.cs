@@ -29,9 +29,6 @@ internal sealed class DeviceStatsFanout(
     /// <summary>有人在看時多久算一次資料流</summary>
     internal static readonly TimeSpan FlowInterval = TimeSpan.FromMilliseconds(DeviceFlowRules.SampleIntervalMs);
 
-    /// <summary>SignalR 訊息外面那一層 JSON（type、target、arguments）大約多少位元組</summary>
-    private const int InvocationEnvelopeBytes = 48;
-
     /// <summary>沒有變動時多久醒來清一次太久沒送的</summary>
     internal static readonly TimeSpan ExpireInterval = TimeSpan.FromSeconds(5);
 
@@ -133,7 +130,8 @@ internal sealed class DeviceStatsFanout(
             return;
 
         var update = new StatsUpdate(snapshot.Entries, snapshot.Hub, snapshot.Flows);
-        long? updateBytes = null;
+        long? plainBytes = null;
+        long? compressedBytes = null;
         var watching = board.WatchingConnections();
         foreach (var gone in sent.Keys.Except(watching, StringComparer.Ordinal).ToList())
             sent.Remove(gone);
@@ -147,8 +145,10 @@ internal sealed class DeviceStatsFanout(
             try
             {
                 await sender.SendAsync(connectionId, DeviceHubMethods.StatsUpdate, update, cancellationToken);
-                // 這一則自己的位元組不算那台的流量（每一份只量一次大小）
-                traffic?.Discount(connection.DeviceId, 0, updateBytes ??= WireBytes(update));
+                // 這一則自己的位元組不算那台的流量（每一份只量一次大小；連線有沒有壓縮各量各的）
+                traffic?.Discount(connection.DeviceId, 0, connection.Compressed
+                    ? compressedBytes ??= WireBytes(update, compressed: true)
+                    : plainBytes ??= WireBytes(update, compressed: false));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -188,11 +188,11 @@ internal sealed class DeviceStatsFanout(
     }
 
     /// <summary>一則 <c>StatsUpdate</c> 在線上大約多少位元組（JSON＋SignalR 的外層＋框）；量不出來當 0（不扣）</summary>
-    private int WireBytes(StatsUpdate update)
+    private int WireBytes(StatsUpdate update, bool compressed)
     {
         try
         {
-            return EstimateWireBytes(update);
+            return StatsWireSize.Estimate(update, compressed);
         }
         catch (Exception ex)
         {
@@ -200,10 +200,6 @@ internal sealed class DeviceStatsFanout(
             return 0;
         }
     }
-
-    /// <summary>估計的算法（測試也用它：連線上真的傳了這麼多時，扣完剛好是 0）</summary>
-    internal static int EstimateWireBytes(StatsUpdate update) =>
-        System.Text.Encoding.UTF8.GetByteCount(SyncJson.Serialize(update)) + InvocationEnvelopeBytes + DeviceFlowRules.FrameOverheadBytes;
 
     /// <summary>有人在看時醒來的時間是主機下一次取樣與下一次算資料流裡比較早的，否則是清太久沒送的</summary>
     private TimeSpan NextWake()

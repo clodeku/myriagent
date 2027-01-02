@@ -46,6 +46,7 @@ internal sealed partial class SyncEngine
         if (Conversations is null || store is not { ConversationTablesReady: true } || !into.Contains(DeviceFeatureRules.Conv1))
             return;
         into.Add(DeviceFeatureRules.Media1);
+        into.Add(DeviceFeatureRules.View1);
     }
 
     partial void OnProvenForMedia(SyncConnection conn, ProveResponse prove)
@@ -72,7 +73,7 @@ internal sealed partial class SyncEngine
         // 步 11：中樞的遠端檔案指令（抽屜與 fileFetch 的參照、上傳的下載）
         OpenRemoteFiles();
         // 步 12：複本的圖片、影片與縮圖經 E9 取（中樞與 AgentWebView 經發布者拿到）
-        OpenReplicaMedia();
+        OpenReplicaMedia(conn);
     }
 
     /// <summary>這條連線保存、換新存取權杖：媒體轉送（media1）與下載新版（app 自我更新 U3 的 update1，含只更新的連線）共用</summary>

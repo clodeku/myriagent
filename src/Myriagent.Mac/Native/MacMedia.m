@@ -101,6 +101,61 @@ int32_t ms_image_convert(const char *path, const char *target, int32_t maxEdge, 
   }
 }
 
+void *ms_image_web(const char *path, const void *data, int64_t dataLength, int32_t maxEdge, int64_t maxPixels, int32_t keepPng, double quality, int64_t *length) {
+  @autoreleasepool {
+    *length = 0;
+    CGImageSourceRef s = data ? CGImageSourceCreateWithData((__bridge CFDataRef)[NSData dataWithBytes:data length:(NSUInteger)dataLength], NULL)
+                              : CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:[NSString stringWithUTF8String:path] ?: @""], NULL);
+    if (!s) return NULL;
+    NSDictionary *p = CGImageSourceGetCount(s) ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(s, 0, NULL)) : nil;
+    int64_t pw = [p[(__bridge NSString *)kCGImagePropertyPixelWidth] longLongValue], ph = [p[(__bridge NSString *)kCGImagePropertyPixelHeight] longLongValue];
+    BOOL cmyk = [p[(__bridge NSString *)kCGImagePropertyColorModel] isEqual:(__bridge NSString *)kCGImagePropertyColorModelCMYK];
+    BOOL isJpeg = [(__bridge NSString *)CGImageSourceGetType(s) isEqual:UTTypeJPEG.identifier];
+    if (pw <= 0 || ph <= 0 || pw * ph > maxPixels || cmyk) {
+      CFRelease(s);
+      return NULL;
+    }
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(s, 0, (__bridge CFDictionaryRef) @{
+      (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+      (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform : @YES,   // 依 EXIF 轉正
+      (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize : @(maxEdge > 0 ? (int64_t)maxEdge : MAX(pw, ph)),
+    });
+    CFRelease(s);
+    if (!image) return NULL;
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(NULL, w, h, 8, w * 4, rgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(rgb);
+    NSData *best = nil;
+    if (c) {
+      CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+      CGContextSetBlendMode(c, kCGBlendModeCopy);
+      CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
+      const uint8_t *px = CGBitmapContextGetData(c);
+      // 最外面兩圈不看：縮圖的來源四周常有一圈淡淡的半透明（同 WebImages 的 HasTransparency）；很窄的圖整張都看
+      size_t edge = MIN(w, h) > 8 ? 2 : 0;
+      BOOL clear = NO;
+      for (size_t y = edge; y < h - edge && !clear; y++)
+        for (size_t x = edge; x < w - edge; x++)
+          if (px[(y * w + x) * 4 + 3] < 250) { clear = YES; break; }
+      CGImageRef flat = CGBitmapContextCreateImage(c);
+      if (flat) {
+        NSData *png = isJpeg ? nil : Encode(flat, UTTypePNG, 1);
+        if (png && (clear || png.length <= (NSUInteger)keepPng)) {
+          best = png;
+        } else {
+          NSData *jpeg = Encode(flat, UTTypeJPEG, quality);
+          best = png && (!jpeg || png.length <= jpeg.length) ? png : jpeg;
+        }
+        CGImageRelease(flat);
+      }
+      CGContextRelease(c);
+    }
+    CGImageRelease(image);
+    return DupData(best, length);
+  }
+}
+
 void *ms_jpeg(const void *bgra, int32_t stride, int32_t x, int32_t y, int32_t w, int32_t h, double quality, int64_t *length) {
   @autoreleasepool {
     *length = 0;

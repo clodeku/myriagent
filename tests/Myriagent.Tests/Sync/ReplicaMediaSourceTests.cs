@@ -276,12 +276,85 @@ public sealed class ReplicaMediaSourceTests : IDisposable
         (await source.FetchAsync(key, MediaPurposes.Thumb, 160, null, CancellationToken.None)).Should().BeNull();
     }
 
+    // ── 對話欄的螢幕尺寸版（view1） ──
+
+    private Task<ReplicaMediaReply?> ViewAsync() => source.FetchAsync(key, MediaPurposes.View, null, "bytes=0-1", CancellationToken.None);
+
+    [Fact]
+    public async Task 螢幕尺寸版_整份要_30分鐘內從快取()
+    {
+        source.ViewSupported = true;
+        var jpeg = Bytes(700 * 1024);
+        relay.Responder = _ => Response(HttpStatusCode.OK, jpeg, "image/jpeg");
+
+        (await ViewAsync()).Should().BeEquivalentTo(new ReplicaMediaReply(200, "image/jpeg", jpeg, null));
+        var request = relay.Requests.Single();
+        request.Query.Should().Be("?purpose=view");
+        request.Header("Range").Should().BeNull();
+
+        time.Advance(ReplicaThumbCache.ViewTtl - TimeSpan.FromSeconds(1));
+        (await ViewAsync())!.Body.Should().Equal(jpeg);
+        relay.Requests.Should().HaveCount(1);
+        time.Advance(TimeSpan.FromSeconds(1));
+        await ViewAsync();
+        relay.Requests.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task 螢幕尺寸版_伺服器回413_改要原檔_其他錯誤不改()
+    {
+        source.ViewSupported = true;
+        var gif = Bytes(1000);
+        relay.Responder = request => request.Query == "?purpose=view"
+            ? new HttpResponseMessage(HttpStatusCode.RequestEntityTooLarge)
+            : Response(HttpStatusCode.PartialContent, gif, "image/gif", "bytes 0-999/1000");
+
+        (await ViewAsync()).Should().BeEquivalentTo(new ReplicaMediaReply(200, "image/gif", gif, null));
+        relay.Requests.Select(r => r.Query).Should().Equal("?purpose=view", "?purpose=media");
+        source.Thumbs.Bytes.Should().Be(0, "原檔不快取");
+
+        relay.Responder = _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        (await ViewAsync()).Should().BeNull("忙碌由網頁重試，不改要更大的原檔");
+        relay.Requests.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task 螢幕尺寸版_連線沒有view1時直接要原檔_離線退回的縮圖不放進快取()
+    {
+        var png = Bytes(100);
+        relay.Responder = _ => Response(HttpStatusCode.OK, png, "image/png");
+        (await ViewAsync())!.Body.Should().Equal(png);
+        relay.Requests.Single().Query.Should().Be("?purpose=media");
+
+        source.ViewSupported = true;
+        relay.Responder = _ =>
+        {
+            var response = Response(HttpStatusCode.OK, png, "image/png");
+            response.Headers.Add(MediaRelayHeaders.Fallback, "thumb");
+            return response;
+        };
+        (await ViewAsync())!.Body.Should().Equal(png, "先看得到縮圖");
+        source.Thumbs.Bytes.Should().Be(0, "那台回來之後要看得到清楚的");
+    }
+
+    [Theory]
+    [InlineData("image/gif", 100)]
+    [InlineData("image/png", (1024 * 1024) + 1)]
+    public async Task 螢幕尺寸版_不是PNG或JPEG或太大_回null(string contentType, int length)
+    {
+        source.ViewSupported = true;
+        relay.Responder = _ => Response(HttpStatusCode.OK, Bytes(length), contentType);
+
+        (await ViewAsync()).Should().BeNull();
+    }
+
     // ── 不送 ──
 
     [Theory]
     [InlineData("d_x-y", MediaPurposes.Media, null)]
     [InlineData("{key}", MediaPurposes.Thumb, 240)]
     [InlineData("{key}", MediaPurposes.Media, 160)]
+    [InlineData("{key}", MediaPurposes.View, 320)]
     [InlineData("{key}", "file", null)]
     public async Task 鍵或用途不合格_不送(string candidate, string purpose, int? size)
     {

@@ -88,7 +88,7 @@ internal static class MediaServerRules
     /// </summary>
     public static bool PurposeMatches(string? purpose, string itemId) => purpose switch
     {
-        MediaPurposes.Media or MediaPurposes.Thumb => itemId is not (FileItemId or TransferItemId),
+        MediaPurposes.Media or MediaPurposes.Thumb or MediaPurposes.View => itemId is not (FileItemId or TransferItemId),
         MediaPurposes.File => string.Equals(itemId, FileItemId, StringComparison.Ordinal),
         MediaPurposes.Transfer => string.Equals(itemId, TransferItemId, StringComparison.Ordinal),
         _ => false,
@@ -97,7 +97,7 @@ internal static class MediaServerRules
     /// <summary>守門員的用途</summary>
     public static RemoteFilePurpose GuardPurpose(string purpose) => purpose switch
     {
-        MediaPurposes.Media => RemoteFilePurpose.Media,
+        MediaPurposes.Media or MediaPurposes.View => RemoteFilePurpose.Media,
         MediaPurposes.Thumb => RemoteFilePurpose.Thumb,
         MediaPurposes.File or MediaPurposes.Transfer => RemoteFilePurpose.File,
         _ => throw new ArgumentOutOfRangeException(nameof(purpose), purpose, "不認得的媒體用途"),
@@ -109,12 +109,12 @@ internal static class MediaServerRules
     public static long MaxBytes(string purpose) => purpose switch
     {
         MediaPurposes.File => MaxBinaryFileBytes,
-        MediaPurposes.Media or MediaPurposes.Thumb or MediaPurposes.Transfer => long.MaxValue,
+        MediaPurposes.Media or MediaPurposes.Thumb or MediaPurposes.View or MediaPurposes.Transfer => long.MaxValue,
         _ => throw new ArgumentOutOfRangeException(nameof(purpose), purpose, "不認得的媒體用途"),
     };
 
-    /// <summary>遠端政策准不准轉送原檔與檔案：View、Control 才准（Off、暫停時的 Off、不認得的層級都不准）</summary>
-    public static bool AllowsOriginals(DevicePolicy policy) => policy.RemoteControlLevel is SyncSettings.LevelView or SyncSettings.LevelControl;
+    /// <summary>遠端政策准不准轉送原檔與檔案（<see cref="Remote.RemotePolicyRules.AllowsOriginals"/>，伺服器給快取裡的螢幕尺寸版也看它）</summary>
+    public static bool AllowsOriginals(DevicePolicy policy) => Remote.RemotePolicyRules.AllowsOriginals(policy);
 
     /// <summary>
     /// 開檔前的判斷：null＝繼續（開檔）；否則照回這個狀態。<paramref name="known"/>＝<c>media_refs_local</c> 有這個參照而且用途相符，
@@ -125,8 +125,8 @@ internal static class MediaServerRules
         ArgumentNullException.ThrowIfNull(policy);
         if (!known || !visible)
             return new MediaVerdict(404, MediaErrorCodes.NotFound);
-        // Q1-A：Off 或暫停時原檔與檔案不給、縮圖照常（伺服器對圖片改回縮圖，D29）
-        if (purpose is MediaPurposes.Media or MediaPurposes.File && !AllowsOriginals(policy))
+        // Q1-A：Off 或暫停時原檔與檔案不給、縮圖照常（伺服器對圖片改回縮圖，D29）；螢幕尺寸版和原檔同一條規則
+        if (purpose is MediaPurposes.Media or MediaPurposes.View or MediaPurposes.File && !AllowsOriginals(policy))
             return new MediaVerdict(403, MediaErrorCodes.Policy);
         // 電腦狀態面板的檔案傳輸：整台的本機磁碟，只給「可以操作」（同 deviceFetch 的閘門）
         if (purpose == MediaPurposes.Transfer && policy.RemoteControlLevel != SyncSettings.LevelControl)

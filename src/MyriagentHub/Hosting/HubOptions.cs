@@ -275,6 +275,12 @@ internal sealed class SyncSettings
 {
     /// <summary>可以連線的最低桌面 app 版本（HelloResponse 的 minAppVersion；更舊的回 protocol、桌面提示更新）</summary>
     public string MinAppVersion { get; set; } = "0.1.0";
+
+    /// <summary>
+    /// 裝置 hub 的 WebSocket 壓縮（2027-01-02；值與不認得時的處理同 <see cref="BrowserSettings.WebSocketCompression"/>）：桌面自己提出才壓，
+    /// 舊版的桌面照舊不壓。出問題時改成 off、重啟服務即可
+    /// </summary>
+    public string WebSocketCompression { get; set; } = Realtime.WebSocketCompressionRules.NoContextTakeover;
 }
 
 /// <summary>

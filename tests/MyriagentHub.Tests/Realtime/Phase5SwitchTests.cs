@@ -14,7 +14,7 @@ public sealed class Phase5SwitchTests
     private static readonly string[] Before =
     [
         DeviceFeatureRules.Conv1, DeviceFeatureRules.Prov1, DeviceFeatureRules.Live1, DeviceFeatureRules.Live2, DeviceFeatureRules.Update1, DeviceFeatureRules.Cmd1,
-        DeviceFeatureRules.Peer1, DeviceFeatureRules.Exec1, DeviceFeatureRules.Media1, DeviceFeatureRules.Stat1, DeviceFeatureRules.Tok1, DeviceFeatureRules.Tok2,
+        DeviceFeatureRules.Peer1, DeviceFeatureRules.Exec1, DeviceFeatureRules.Media1, DeviceFeatureRules.View1, DeviceFeatureRules.Stat1, DeviceFeatureRules.Tok1, DeviceFeatureRules.Tok2,
         DeviceFeatureRules.Sched1, DeviceFeatureRules.Timed1, DeviceFeatureRules.Draft1, DeviceFeatureRules.Quick1, DeviceFeatureRules.Att1, DeviceFeatureRules.Collab1, DeviceFeatureRules.Xfer1, DeviceFeatureRules.Xfer2, DeviceFeatureRules.Ctl1, DeviceFeatureRules.Lay1, DeviceFeatureRules.Desk1, DeviceFeatureRules.DeskE2e1, DeviceFeatureRules.Mac1, DeviceFeatureRules.Read1,
     ];
 

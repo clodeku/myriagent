@@ -179,8 +179,9 @@ export async function runHistoryScroll(H, o = {}) {
     },
   });
   // 圖片晚一點才回（真的網路）：後登記的路由先比對
-  await app.context.route(HP.ORIGIN + '/m/**', async (route) => {
-    const p = new URL(route.request().url()).pathname;
+  // （對話欄載的是螢幕尺寸版 /t/…?s=1280；舊版的網頁載 /m/，做比較時兩種都要回）
+  await app.context.route((u) => u.origin === HP.ORIGIN && (u.pathname.startsWith('/m/') || u.search === '?s=1280'), async (route) => {
+    const p = new URL(route.request().url()).pathname.replace(/^\/t\//, '/m/');
     await HP.sleep(IMG_MS);
     await route.fulfill({ status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=3600' }, body: p.startsWith('/m/wide') ? WIDE_IMAGE : PROBE_IMAGE }).catch(() => {});
   });

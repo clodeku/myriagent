@@ -3,7 +3,7 @@
 //   1. 「外面的訊號」：頁面回到前景（visibilitychange、pageshow、focus）、瀏覽器重新連上伺服器（hub-live）、電腦上下線（remote-changed）。
 //      整頁只掛一組監聽，等著的影片與圖片登記在這裡（awaitSignal），平常沒有東西在等、訊號來了什麼都不做。
 //   2. 對話欄裡的圖片（errorreport.js 在 window 的捕獲階段收到 img 的 error 時交過來）。影片在 framedvideo.js（它在 iframe 裡，error 到不了 window）。
-//      經伺服器轉送的原圖重試都失敗時先換成縮圖（破圖什麼都看不到），之後再試到原圖才換回來；點開還是原圖。
+//      經伺服器轉送的圖重試都失敗時先換成縮圖（破圖什麼都看不到），之後再試到才換回來；點開還是原圖。
 import { on } from './store.js';
 import { askMediaStatus } from './hubapi.js';
 import * as MR from './mediaretryrules.js';

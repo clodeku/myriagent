@@ -13,8 +13,8 @@ namespace Myriagent.Hub;
 // xferPickFolder 開這台的資料夾選擇視窗（回 xferFolder）。只在 UI 執行緒改狀態
 internal sealed partial class AgentHub
 {
-    /// <summary>同時最多幾個下載（網頁一次送 3 個；多的直接回失敗）</summary>
-    internal const int MaxPeerXfers = 6;
+    /// <summary>同時最多幾個下載（網頁一次最多 6 個小檔、myriagent-remote 的 pull 合計 4 個，另留兩個；多的直接回失敗）</summary>
+    internal const int MaxPeerXfers = 12;
 
     /// <summary>進度最密多久回一次</summary>
     private const long PeerXferProgressMs = 300;

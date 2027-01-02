@@ -31,7 +31,7 @@ internal enum ThumbOutcome
 /// （E10 列出的、伺服器換實例或對話改回 full 之後照常再排：<see cref="ForgetUploaded"/>、<see cref="ForgetAllUploaded"/>）。
 /// 推：項目定稿（不是 Running）時；拉：每次協商出 media1 進 Live 時以 E10 取缺漏清單（由新到舊）。何時取工作由引擎決定（outbox 沒有未完成的列時）。</item>
 /// <item>上傳（背景，<see cref="PublishAsync"/>）：經 <see cref="LocalMediaResolver"/> 問中樞、解析路徑（Codex 產生的圖片換成複本）→
-/// <see cref="RemoteFileGuard.OpenAsync"/>（縮圖）→ 自己的 <see cref="ThumbnailService"/> 產 320 px PNG（F33：它同步碰檔案系統，所以要先過守門員）→ E8。
+/// <see cref="RemoteFileGuard.OpenAsync"/>（縮圖）→ 自己的 <see cref="ThumbnailService"/> 產 320 px 的圖、照片類的換成 JPEG（<see cref="WebImages.CompactThumb"/>；F33：它同步碰檔案系統，所以要先過守門員）→ E8。
 /// 遠端政策不影響縮圖（Q1-A）。</item>
 /// </list>
 /// 所有例外都在這裡記錄、不往外丟（取消除外）
@@ -277,7 +277,7 @@ internal sealed class ThumbnailPublisher : IDisposable
     private static HttpRequestMessage Put(LocalMediaRefRow row, byte[] png)
     {
         var content = new ByteArrayContent(png);
-        content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        content.Headers.ContentType = new MediaTypeHeaderValue(MediaViewRules.ContentType(png) ?? "image/png");
         var message = new HttpRequestMessage(HttpMethod.Put, ThumbnailPublishRules.PutPath(row.Ref)) { Content = content };
         message.Headers.TryAddWithoutValidation(MediaRelayHeaders.Conversation, row.ConversationId);
         return message;
@@ -290,5 +290,5 @@ internal sealed class ThumbnailPublisher : IDisposable
     }
 
     private async Task<byte[]?> DefaultThumbnailAsync(string path, int size, CancellationToken ct)
-        => await OwnThumbnails().GetAsync(path, size).WaitAsync(ct).ConfigureAwait(false);
+        => await OwnThumbnails().GetAsync(path, size).WaitAsync(ct).ConfigureAwait(false) is { } png ? WebImages.CompactThumb(png) : null;
 }

@@ -25,19 +25,19 @@ internal sealed partial class DeviceHub
         }
         var outcome = board.Publish(connection.ConnectionId, connection.DeviceId, request.Stats, request.Watch);
         // 這一則回報與它的回應不算這台的流量（資料流：面板自己造成的不算）
-        traffic.Discount(connection.DeviceId, StatsPublishBytes(request), StatsResultBytes);
+        traffic.Discount(connection.DeviceId, StatsPublishBytes(request, connection.Compressed), StatsResultBytes);
         return new Myriagent.Sync.StatsPublishResult(outcome.Watched);
     }
 
     /// <summary><c>StatsPublish</c> 的回應在線上大約多少位元組</summary>
-    private const int StatsResultBytes = 64 + DeviceFlowRules.FrameOverheadBytes;
+    private const int StatsResultBytes = StatsWireSize.EnvelopeBytes + DeviceFlowRules.FrameOverheadBytes;
 
     /// <summary>一則 <c>StatsPublish</c> 在線上大約多少位元組（JSON＋SignalR 的外層＋框）；量不出來當 0（不扣）</summary>
-    private static int StatsPublishBytes(Myriagent.Sync.StatsPublish request)
+    private static int StatsPublishBytes(Myriagent.Sync.StatsPublish request, bool compressed)
     {
         try
         {
-            return System.Text.Encoding.UTF8.GetByteCount(SyncJson.Serialize(request)) + 64 + DeviceFlowRules.FrameOverheadBytes;
+            return StatsWireSize.Estimate(request, compressed);
         }
         catch (Exception)
         {

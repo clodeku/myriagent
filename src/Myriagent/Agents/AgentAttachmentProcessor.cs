@@ -277,7 +277,7 @@ internal static partial class AgentAttachmentProcessor
     }
 
 #if !MACOS
-    private static int GetExifOrientation(Image image)
+    internal static int GetExifOrientation(Image image)
     {
         const int OrientationId = 0x0112;
         try
@@ -295,7 +295,7 @@ internal static partial class AgentAttachmentProcessor
         return 1;
     }
 
-    private static void ApplyExifOrientation(Image image, int orientation)
+    internal static void ApplyExifOrientation(Image image, int orientation)
     {
         var flip = orientation switch
         {

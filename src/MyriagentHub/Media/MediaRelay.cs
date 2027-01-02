@@ -200,6 +200,9 @@ internal sealed class MediaRelay : IDisposable
         return new RelayOutcome(RelayFailure.None, result.Reply, result.Reply!.HasBody ? slot.Pipe.Reader.AsStream() : null, () => Finish(slot));
     }
 
+    /// <summary>這台目前的連線（會收到 <c>MediaRequest</c> 的那一條）有沒有協商出這項功能；離線是 false</summary>
+    public bool Supports(string deviceId, string feature) => ConnectionOf(deviceId) is { } connection && DeviceFeatureRules.Has(connection.Features, feature);
+
     /// <summary>這台最新、已證明、協商出 media1 的連線（沒有回 null）</summary>
     private DeviceConnection? ConnectionOf(string deviceId)
         => connections.ConnectionsOf(deviceId).Where(c => c.IsProven && c.Allows(DeviceHubMethods.MediaRequest)).MaxBy(c => c.Order);

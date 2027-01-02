@@ -37,6 +37,8 @@ public sealed class AgentWebViewRouteTests
         ReplicaMediaRouteRules.Match(Url("/m/" + key)).Should().Be(new ReplicaRoute(ReplicaRouteKind.Valid, key, MediaPurposes.Media));
         ReplicaMediaRouteRules.Match(Url("/t/" + key + "?s=160")).Should().Be(new ReplicaRoute(ReplicaRouteKind.Valid, key, MediaPurposes.Thumb, 160));
         ReplicaMediaRouteRules.Match(Url("/t/" + key + "?s=320")).Should().Be(new ReplicaRoute(ReplicaRouteKind.Valid, key, MediaPurposes.Thumb, 320));
+        ReplicaMediaRouteRules.Match(Url("/t/" + key + "?s=1280")).Should().Be(new ReplicaRoute(ReplicaRouteKind.Valid, key, MediaPurposes.View), "對話欄的螢幕尺寸版");
+        ReplicaMediaRouteRules.ViewSize.Should().Be(MediaViewRules.MaxSide.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     [Theory]
@@ -122,6 +124,19 @@ public sealed class AgentWebViewRouteTests
             ["Cache-Control"] = "no-store",
             ["X-Content-Type-Options"] = "nosniff",
         });
+    }
+
+    [Fact]
+    public async Task 螢幕尺寸版不帶Range_改給原檔而且只有前一段時照回206()
+    {
+        var key = Key();
+        var source = new FakeReplicaMediaSource { Reply = _ => new ReplicaMediaReply(206, "image/gif", [1, 2], "bytes 0-1/9") };
+
+        var response = await AgentWebView.RouteReplica(ReplicaMediaRouteRules.Match(Url("/t/" + key + "?s=1280")), "bytes=0-1", (_, _) => source)!();
+
+        source.Calls.Should().Equal(new ReplicaMediaCall(key, MediaPurposes.View, null, null));
+        response!.StatusCode.Should().Be(206);
+        HeadersOf(response.Headers)["Content-Range"].Should().Be("bytes 0-1/9");
     }
 
     [Theory]

@@ -26,13 +26,14 @@ internal sealed partial class SyncEngine
     /// <summary>測試接縫：每頁取回的 blob 合計上限（預設 <see cref="ReplicaBlobRules.MaxPageBytes"/>；測試用小的內容量出分頁）。啟動前設定</summary>
     internal long ReplicaBlobMaxPageBytesForTest { get; set; } = ReplicaBlobRules.MaxPageBytes;
 
-    /// <summary>協商出 media1（OnProvenForMedia）：建 E9 的代理、掛到盒子上</summary>
-    private void OpenReplicaMedia()
+    /// <summary>協商出 media1（OnProvenForMedia）：建 E9 的代理、掛到盒子上，並告訴它這條連線有沒有螢幕尺寸版（view1）</summary>
+    private void OpenReplicaMedia(SyncConnection conn)
     {
         if (Conversations is not { } box || stopping)
             return;
         replicaMedia ??= new ReplicaMediaSource(
             new DeviceHttpClient(server, pairedServer, args.DevTrustEnv, accessTokens, RefreshAccessTokenForHttpAsync, time, MediaHttpHandlerForTest), time);
+        replicaMedia.ViewSupported = DeviceFeatureRules.Has(conn.Features, DeviceFeatureRules.View1);
         box.ReplicaMedia = replicaMedia;
         // 中樞把先前沒有來源時畫出去的複本項目補上媒體網址（app 剛啟動時，分頁常在協商完成之前就先畫好了）；每次協商出來都叫，
         // 中樞只處理記下「畫的時候沒有來源」的對話

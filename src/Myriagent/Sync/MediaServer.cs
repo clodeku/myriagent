@@ -26,7 +26,7 @@ internal sealed record MediaJob(int Generation, MediaRequest Request, LocalMedia
 /// <item>引擎執行緒（<see cref="HandleAsync"/>）：依到達的順序登記名額（同時 20 個，滿了排隊、最多等 <see cref="MediaServerRules.SlotWait"/>，排不到回 503），之後全部在背景（不卡引擎執行緒）。</item>
 /// <item>背景：參照不明或用途不符 404 → 經 RunOnUiAsync 取中樞的快照，對話不可見 404 → 解析路徑（<see cref="LocalMediaResolver"/>：附件由 <c>attachment_id</c>；
 /// 項目沒載入時唯讀讀 items.json）→ 遠端政策（Q1-A）→ Codex 產生的圖片換成複本（Q2-A）→ <see cref="RemoteFileGuard.OpenAsync"/>
-/// → 依用途回原檔的一段、縮圖（自己的 <see cref="ThumbnailService"/>，320 px PNG）
+/// → 依用途回原檔的一段、螢幕尺寸版（<see cref="WebImages.View"/>）、縮圖（自己的 <see cref="ThumbnailService"/>，320 px PNG 或 JPEG）
 /// 或檔案（開頭就證明是二進位的依範圍串流；其他整份讀進記憶體、文字跑 DLP，命中 403 <c>dlp</c>）。</item>
 /// </list>
 /// 連線丟掉時 <see cref="CancelConnection"/> 取消那條連線上的轉送（另一條連線上的不受影響）；所有例外都在這裡記錄、不往外丟
@@ -34,6 +34,11 @@ internal sealed record MediaJob(int Generation, MediaRequest Request, LocalMedia
 internal sealed class MediaServer : IDisposable
 {
     private const int CopyBufferBytes = 64 * 1024;
+
+    /// <summary>同時最多做幾張螢幕尺寸版（解碼一張上千萬像素的圖要幾十 MB 記憶體、約 0.1～0.2 秒的 CPU）</summary>
+    private const int MaxViewEncoders = 2;
+
+    private readonly SemaphoreSlim viewGate = new(MaxViewEncoders, MaxViewEncoders);
 
     private readonly DeviceHttpClient http;
     private readonly LocalMediaResolver resolver;
@@ -229,7 +234,7 @@ internal sealed class MediaServer : IDisposable
         {
             Refused(request, row, $"這台的遠端政策不給原檔（{refused.Error}）", target.Path);
             // 政策擋下的原檔帶型別（不碰檔案系統）：伺服器據此把圖片改回縮圖（D29）
-            return Rejected(refused, request.Purpose == MediaPurposes.Media ? AgentAttachmentRules.GetMediaContentType(target.Path) : null);
+            return Rejected(refused, request.Purpose is MediaPurposes.Media or MediaPurposes.View ? AgentAttachmentRules.GetMediaContentType(target.Path) : null);
         }
 
         // 電腦狀態面板的檔案傳輸（@xfer）：範圍是整台的本機磁碟，原檔依範圍串流（不做文字 DLP、沒有 20 MB 的上限）
@@ -264,6 +269,7 @@ internal sealed class MediaServer : IDisposable
         {
             MediaPurposes.Thumb => await ThumbAsync(job, file, ct).ConfigureAwait(false),
             MediaPurposes.Media => Original(file, fileName, request.Range),
+            MediaPurposes.View => await ViewAsync(file, ct).ConfigureAwait(false),
             MediaPurposes.File => await FileAsync(file, fileName, request.Range, ct).ConfigureAwait(false),
             _ => throw new ArgumentOutOfRangeException(nameof(job), request.Purpose, "不認得的媒體用途"),
         };
@@ -328,7 +334,7 @@ internal sealed class MediaServer : IDisposable
         };
     }
 
-    /// <summary>縮圖：自己的 ThumbnailService 產 320 px PNG（守門員已經放行），超過 512 KB 回 413、產不出來 404</summary>
+    /// <summary>縮圖：自己的 ThumbnailService 產 320 px 的圖、照片類的換成 JPEG（守門員已經放行），超過 512 KB 回 413、產不出來 404</summary>
     private async Task<Reply> ThumbAsync(MediaJob job, GuardedFile file, CancellationToken ct)
     {
         var png = await thumbnail(file.FinalPath, MediaServerRules.ThumbPixels, ct).ConfigureAwait(false);
@@ -343,7 +349,31 @@ internal sealed class MediaServer : IDisposable
             Refused(job.Request, job.Row, "縮圖超過 512 KB", file.FinalPath, warn: true);
             return Rejected(new MediaVerdict(413, MediaErrorCodes.TooLarge));
         }
-        return new Reply(200, Total: png.Length, ContentType: "image/png", Body: () => new ByteArrayContent(png));
+        return Image(png);
+    }
+
+    /// <summary>縮圖與螢幕尺寸版：整份，型別照內容（看不出來的當成 PNG，伺服器會再驗一次）</summary>
+    private static Reply Image(byte[] data)
+        => new(200, Total: data.Length, ContentType: MediaViewRules.ContentType(data) ?? "image/png", Body: () => new ByteArrayContent(data));
+
+    /// <summary>
+    /// 對話欄的螢幕尺寸版（<see cref="WebImages.View"/>；守門員已經放行，和原檔同一個範圍）：在背景解碼縮小，同時最多 <see cref="MaxViewEncoders"/> 張。
+    /// 做不出來（動態圖、WebP、太大、解不開）回 413，要的一方改要原檔——平常的事，不記錄
+    /// </summary>
+    private async Task<Reply> ViewAsync(GuardedFile file, CancellationToken ct)
+    {
+        await viewGate.WaitAsync(ct).ConfigureAwait(false);
+        byte[]? view;
+        try
+        {
+            view = WebImages.View(file.Stream, file.FinalPath);
+        }
+        finally
+        {
+            viewGate.Release();
+        }
+
+        return view is null ? Rejected(new MediaVerdict(413, MediaErrorCodes.TooLarge)) : Image(view);
     }
 
     /// <summary>
@@ -454,7 +484,7 @@ internal sealed class MediaServer : IDisposable
             service = thumbnails ??= new ThumbnailService();
         }
 
-        return await service.GetAsync(path, size).WaitAsync(ct).ConfigureAwait(false);
+        return await service.GetAsync(path, size).WaitAsync(ct).ConfigureAwait(false) is { } png ? WebImages.CompactThumb(png) : null;
     }
 
     /// <summary>

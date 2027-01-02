@@ -9,6 +9,7 @@ namespace Myriagent.Hub;
 
 // 代理經 myriagent-remote 在電腦之間傳檔案（2026-11-15 使用者要求「也要讓對話框 agent 可以直接上傳或下載檔案到另一台電腦」）：
 // - push：這台的檔或資料夾 → 上傳到伺服器（E4，同電腦狀態面板的上傳）→ 型錄的 devicePut 交給那台 → 等那台的電腦狀態回報存好（xfers 的 saved）。
+//   很多個檔時分組同時進行（2027-01-02；以前一個存好才傳下一個，200 個 20 KB 的檔要六分多鐘，時間幾乎都在等那台下一次回報狀態）。
 // - pull：那台的檔（deviceFetch → fileRef）或資料夾（deviceTree → deviceFetchMany → fileRefs）→ 以電腦狀態面板的下載（PeerXferJob）存進這台的資料夾。
 // 那台照舊驗信封、看「可以操作」的政策與閘門（同在面板上傳檔案）。整個流程在背景執行緒，碰到中樞狀態的一律經 UiAsync 回 UI 執行緒
 internal sealed partial class AgentHub
@@ -19,8 +20,14 @@ internal sealed partial class AgentHub
     /// <summary>pull 的下載在等結果（transferId → 結果；ReplyPeerXfer 交給它，不送給檢視）</summary>
     private readonly Dictionary<string, TaskCompletionSource<(string State, string? Path, string? Error)>> cliXferWaiters = new(StringComparer.Ordinal);
 
+    /// <summary>pull 同時下載的檔（這台所有的 myriagent-remote 合計，留名額給檔案傳輸視窗的下載）</summary>
+    private readonly SemaphoreSlim cliPulls = new(CliFileRules.PullDownloads);
+
     /// <summary>push 在等那台回報存好：期間這台算「有人在看電腦狀態」，伺服器才把其他電腦的狀態（含 xfers）轉過來</summary>
     private int cliStatsDemand;
+
+    /// <summary>每一台：交給它、還沒確認存好的組（這台所有的 push 合計；兩個對話同時傳到同一台時，合計也不能超過它的狀態列得下的筆數）。UI 執行緒</summary>
+    private readonly Dictionary<string, SemaphoreSlim> cliUnconfirmed = new(StringComparer.Ordinal);
 
     /// <summary>有沒有 myriagent-remote 的 push、pull 在進行（任何執行緒讀）</summary>
     internal bool CliFileTransferActive => Volatile.Read(ref cliFileOps) > 0;
@@ -75,25 +82,38 @@ internal sealed partial class AgentHub
         if (await UiAsync(() => PeerUploaderForTest ?? CurrentReplicaMediaSource() as IPeerUploader) is not { } uploader)
             return new CliFilesResult([], "這台目前沒有連上伺服器，沒有傳檔案", RemoteExecPipeRules.ErrorOffline);
 
-        await UiAsync(() => SetCliStatsDemand(+1));
-        var items = new List<CliFileOutcome>();
+        var unconfirmed = await UiAsync(() =>
+        {
+            SetCliStatsDemand(+1);
+            return cliUnconfirmed.TryGetValue(device.Id, out var slots) ? slots : cliUnconfirmed[device.Id] = new SemaphoreSlim(CliFileRules.PushUnconfirmedGroups);
+        });
+        var push = new CliPush(device, request.To!, files, uploader, unconfirmed, status);
         try
         {
-            for (var i = 0; i < files.Count; i++)
+            // 先一個一個送，到有一個被收下為止：資料夾不對、沒開「可以操作」時，其他的檔不必白白上傳到伺服器才被拒
+            var saving = new List<Task>();
+            var next = 0;
+            while (next < files.Count && push.StopReason is null)
             {
                 ct.ThrowIfCancellationRequested();
-                var f = files[i];
-                var shown = f.Subfolder.Length == 0 ? f.Name : f.Subfolder + "\\" + f.Name;
-                status($"上傳 {i + 1}/{files.Count}：{shown}（{CliFileRules.Size(f.Size)}）");
-                items.Add(await PushOneAsync(device, request.To!, f, uploader, status, ct));
-                if (i + 1 < files.Count && CliFileRules.PushStopReason(items) is { } reason)
-                {
-                    // 那台以同一個原因連續不收：剩下的不必再一個一個上傳到伺服器才被拒
-                    var rest = files.Count - i - 1;
-                    Log.Info($"myriagent-remote push「{device.Name}」：連續 {CliFileRules.RefusedStreakLimit} 個檔被拒（{reason}），其餘 {rest} 個不傳");
-                    items.Add(new CliFileOutcome($"（其餘 {rest} 個檔）", null,
-                        $"沒有傳：「{device.Name}」以同一個原因連續拒絕了 {CliFileRules.RefusedStreakLimit} 個檔（{reason}）"));
+                push.Say($"上傳 {next + 1}/{files.Count}：{files[next].Shown}（{CliFileRules.Size(files[next].Size)}）");
+                var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                saving.Add(PushGroupAsync(push, next++, 1, accepted, ct));
+                if (await accepted.Task)
                     break;
+            }
+
+            // 收下了一個：其餘的分組同時送
+            var groups = push.StopReason is null ? CliFileRules.PushGroups(files, next) : [];
+            var cursor = -1;
+            await Task.WhenAll([.. saving, .. Enumerable.Range(0, Math.Min(groups.Count, CliFileRules.PushWorkers)).Select(_ => WorkAsync())]);
+
+            async Task WorkAsync()
+            {
+                while (push.StopReason is null && Interlocked.Increment(ref cursor) is var g && g < groups.Count)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    await PushGroupAsync(push, groups[g].Start, groups[g].Count, null, ct);
                 }
             }
         }
@@ -102,76 +122,245 @@ internal sealed partial class AgentHub
             await UiAsync(() => SetCliStatsDemand(-1));
         }
 
+        var items = push.Results.OfType<CliFileOutcome>().ToList();
+        if (push.StopReason is { } reason && files.Count - items.Count is > 0 and var rest)
+        {
+            // 那台以同一個原因連續不收：剩下的不必再一個一個上傳到伺服器才被拒
+            Log.Info($"myriagent-remote push「{device.Name}」：連續 {CliFileRules.RefusedStreakLimit} 個檔被拒（{reason}），其餘 {rest} 個不傳");
+            items.Add(new CliFileOutcome($"（其餘 {rest} 個檔）", null,
+                $"沒有傳：「{device.Name}」以同一個原因連續拒絕了 {CliFileRules.RefusedStreakLimit} 個檔（{reason}）"));
+        }
+
         return new CliFilesResult(items);
     }
 
-    private async Task<CliFileOutcome> PushOneAsync(RemoteExecDevice device, string folder, CliPushFile f, IPeerUploader uploader, Action<string> status, CancellationToken ct)
+    /// <summary>一次 push 的狀態（幾組同時進行，任何執行緒）</summary>
+    private sealed class CliPush(RemoteExecDevice device, string folder, List<CliPushFile> files, IPeerUploader uploader, SemaphoreSlim unconfirmed, Action<string> status)
     {
-        var uploadId = SyncIds.NewUlid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        var uploaded = await uploader.UploadAsync(uploadId, f.Path, null, ct);
-        var (entry, problem) = CliFileRules.UploadEntry(uploaded.Status, uploaded.Json, uploadId, f.Name);
-        if (entry is null)
-            return new CliFileOutcome(f.Path, null, problem);
+        private readonly object gate = new();
 
+        /// <summary>有結果的，依完成的先後（看那台是不是一直以同一個原因不收）</summary>
+        private readonly List<CliFileOutcome> finished = [];
+
+        private volatile string? stopReason;
+
+        private long saidAt;
+
+        public RemoteExecDevice Device { get; } = device;
+
+        public string Folder { get; } = folder;
+
+        public List<CliPushFile> Files { get; } = files;
+
+        public IPeerUploader Uploader { get; } = uploader;
+
+        /// <summary>每個檔的結果（照檔案的順序；沒有傳的是 null）</summary>
+        public CliFileOutcome?[] Results { get; } = new CliFileOutcome?[files.Count];
+
+        /// <summary>同時上傳到伺服器的檔</summary>
+        public SemaphoreSlim Uploads { get; } = new(CliFileRules.PushUploads);
+
+        /// <summary>大的檔一次只傳一個（一個就用得滿頻寬，同時傳只是大家都慢）</summary>
+        public SemaphoreSlim LargeUploads { get; } = new(1);
+
+        /// <summary>交給那台、還沒確認存好的組（同一台的 push 共用）</summary>
+        public SemaphoreSlim Unconfirmed { get; } = unconfirmed;
+
+        /// <summary>那台一直以同一個原因不收：之後的不傳</summary>
+        public string? StopReason => stopReason;
+
+        public void Finish(int index, CliFileOutcome outcome)
+        {
+            lock (gate)
+            {
+                Results[index] = outcome;
+                finished.Add(outcome);
+                stopReason ??= CliFileRules.PushStopReason(finished);
+                if (finished.Count < Files.Count)
+                    Progress(() => $"傳好 {finished.Count(o => o.Error is null)}/{Files.Count} 個檔");
+            }
+        }
+
+        public void Say(string text)
+        {
+            lock (gate)
+            {
+                saidAt = Environment.TickCount64;
+                status(text);
+            }
+        }
+
+        /// <summary>進度（隔 <see cref="CliFileRules.ProgressInterval"/> 才送一行：每一行都進到代理的上下文）</summary>
+        public void Progress(Func<string> text)
+        {
+            lock (gate)
+            {
+                if (Environment.TickCount64 - saidAt >= (long)CliFileRules.ProgressInterval.TotalMilliseconds)
+                    Say(text());
+            }
+        }
+    }
+
+    /// <summary>
+    /// 一組檔（同一個子資料夾）：上傳到伺服器、一次交給那台、等它存好，每個檔的結果記進 <paramref name="push"/>。
+    /// <paramref name="accepted"/>：那台收下了給 true，沒有收下（上傳失敗、被拒）給 false
+    /// </summary>
+    private async Task PushGroupAsync(CliPush push, int start, int count, TaskCompletionSource<bool>? accepted, CancellationToken ct)
+    {
+        try
+        {
+            var uploads = await Task.WhenAll(Enumerable.Range(start, count).Select(i => PushUploadAsync(push, i, ct)));
+            var waiting = new Dictionary<string, int>(StringComparer.Ordinal);
+            var entries = new JArray();
+            for (var i = 0; i < count; i++)
+            {
+                if (uploads[i] is not { } entry)
+                    continue;
+                entries.Add(entry);
+                waiting[entry.Value<string>("uploadId")!] = start + i;
+            }
+
+            if (waiting.Count == 0)
+                return;
+            await push.Unconfirmed.WaitAsync(ct);
+            try
+            {
+                if (push.StopReason is not null || !await PushHandOverAsync(push, push.Files[start].Subfolder, entries, waiting))
+                    return;
+                accepted?.TrySetResult(true);
+                await PushWaitSavedAsync(push, waiting, ct);
+            }
+            finally
+            {
+                push.Unconfirmed.Release();
+            }
+        }
+        finally
+        {
+            accepted?.TrySetResult(false);
+        }
+    }
+
+    /// <summary>一個檔上傳到伺服器；成功回 devicePut 的一筆，失敗記下結果、回 null</summary>
+    private static async Task<JObject?> PushUploadAsync(CliPush push, int index, CancellationToken ct)
+    {
+        var f = push.Files[index];
+        var large = f.Size > CliFileRules.PushLargeFile ? push.LargeUploads : null;
+        if (large is not null)
+            await large.WaitAsync(ct);
+        try
+        {
+            await push.Uploads.WaitAsync(ct);
+            try
+            {
+                var uploadId = SyncIds.NewUlid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                var uploaded = await push.Uploader.UploadAsync(uploadId, f.Path, null, ct);
+                var (entry, problem) = CliFileRules.UploadEntry(uploaded.Status, uploaded.Json, uploadId, f.Name);
+                if (entry is null)
+                    push.Finish(index, new CliFileOutcome(f.Path, null, problem));
+                return entry;
+            }
+            finally
+            {
+                push.Uploads.Release();
+            }
+        }
+        finally
+        {
+            large?.Release();
+        }
+    }
+
+    /// <summary>上傳好的一組交給那台（devicePut）；收下回 true，沒有收下就記下每個檔的結果</summary>
+    private async Task<bool> PushHandOverAsync(CliPush push, string subfolder, JArray entries, Dictionary<string, int> waiting)
+    {
+        var device = push.Device;
         var put = new JObject
         {
             ["cmd"] = RemoteCommandCatalog.DevicePut,
             ["deviceId"] = device.Id,
-            ["requestId"] = "cp-" + uploadId,
-            ["folder"] = folder,
-            ["uploads"] = new JArray(entry),
+            ["requestId"] = "cp-" + waiting.Keys.First(),
+            ["folder"] = push.Folder,
+            ["uploads"] = entries,
         };
-        if (f.Subfolder.Length > 0)
-            put[RemoteCommandCatalog.DevicePutSubfolder] = f.Subfolder;
+        if (subfolder.Length > 0)
+            put[RemoteCommandCatalog.DevicePutSubfolder] = subfolder;
         var replies = await PeerExchangeAsync(put, m => m.Value<string>("type") == "commandResult", TimeSpan.FromMilliseconds(PeerHubRules.PendingMs));
-        if (replies?.LastOrDefault() is not { } result)
-            return new CliFileOutcome(f.Path, null, $"等不到「{device.Name}」的結果，不知道檔案有沒有收下");
-        if (result.Value<string>("state") != RemoteResultStates.Done)
-        {
-            return new CliFileOutcome(f.Path, null,
-                result.Value<string>("message") ?? $"「{device.Name}」拒絕了（{result.Value<string>("code") ?? "沒有原因"}；那台要開「可以操作」）", Refused: true);
-        }
+        var result = replies?.LastOrDefault();
+        if (result?.Value<string>("state") == RemoteResultStates.Done)
+            return true;
+        var problem = result is null
+            ? $"等不到「{device.Name}」的結果，不知道檔案有沒有收下"
+            : result.Value<string>("message") ?? $"「{device.Name}」拒絕了（{result.Value<string>("code") ?? "沒有原因"}；那台要開「可以操作」）";
+        foreach (var index in waiting.Values)
+            push.Finish(index, new CliFileOutcome(push.Files[index].Path, null, problem, Refused: result is not null));
+        return false;
+    }
 
-        // 那台接下了：在背景從伺服器下載、存檔，進度與結果在它的電腦狀態（xfers）
-        var lastDone = -1L;
-        var lastChange = DateTime.UtcNow;
-        var lastReport = DateTime.UtcNow;
+    /// <summary>
+    /// 那台接下了：在背景從伺服器下載、存檔，進度與結果在它的電腦狀態（xfers）。每收到新的一份狀態就看一次；
+    /// 整組 <see cref="CliFileRules.SaveStallLimit"/> 都沒有進展就放棄（同一組是依序存的，後面的會等前面的）
+    /// </summary>
+    private async Task PushWaitSavedAsync(CliPush push, Dictionary<string, int> waiting, CancellationToken ct)
+    {
+        var (device, folder) = (push.Device, push.Folder);
+        var total = waiting.Values.Sum(i => push.Files[i].Size);
+        long stored = 0, lastDone = -1;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var lastChange = Environment.TickCount64;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var x = await UiAsync(() => RemoteXfer(device.Id, uploadId));
-            if (x is { State: "saved" })
+            var (arrived, xfers) = await UiAsync(() => (remoteStatsArrived.Task, RemoteXfers(device.Id)));
+            var left = waiting.Count;
+            var done = 0L;
+            foreach (var x in xfers ?? [])
             {
+                if (!waiting.TryGetValue(x.Id, out var index))
+                    continue;
+                var f = push.Files[index];
+                seen.Add(x.Id);
+                if (x.State is not ("saved" or "failed"))
+                {
+                    done += x.Done;
+                    continue;
+                }
+
+                waiting.Remove(x.Id);
+                stored += f.Size;
                 var name = x.Saved ?? x.Name;
-                return new CliFileOutcome(f.Path, LocalPathRules.JoinRelative(folder, f.Subfolder.Length == 0 ? name : f.Subfolder + "\\" + name), null);
+                push.Finish(index, x.State == "saved"
+                    ? new CliFileOutcome(f.Path, LocalPathRules.JoinRelative(folder, f.Subfolder.Length == 0 ? name : f.Subfolder + "\\" + name), null)
+                    : new CliFileOutcome(f.Path, null, $"「{device.Name}」存檔失敗（下載或寫入出錯）"));
             }
 
-            if (x is { State: "failed" })
-                return new CliFileOutcome(f.Path, null, $"「{device.Name}」存檔失敗（下載或寫入出錯）");
-            var done = x?.Done ?? 0;
-            if (done != lastDone)
+            if (waiting.Count == 0)
+                return;
+            done += stored;
+            if (done != lastDone || waiting.Count != left)
             {
                 lastDone = done;
-                lastChange = DateTime.UtcNow;
+                lastChange = Environment.TickCount64;
             }
-            else if (DateTime.UtcNow - lastChange > CliFileRules.SaveStallLimit)
+            else if (Environment.TickCount64 - lastChange > (long)CliFileRules.SaveStallLimit.TotalMilliseconds)
             {
-                return new CliFileOutcome(f.Path, null, $"「{device.Name}」{(x is null ? "一直沒有回報接收的進度" : "存檔的進度停住了")}，不知道檔案有沒有存好");
+                foreach (var (id, index) in waiting)
+                {
+                    push.Finish(index, new CliFileOutcome(push.Files[index].Path, null,
+                        $"「{device.Name}」{(seen.Contains(id) ? "存檔的進度停住了" : "一直沒有回報接收的進度")}，不知道檔案有沒有存好"));
+                }
+
+                return;
             }
 
-            if (DateTime.UtcNow - lastReport > TimeSpan.FromSeconds(15))
-            {
-                lastReport = DateTime.UtcNow;
-                status($"「{device.Name}」接收中：{CliFileRules.Size(done)}／{CliFileRules.Size(f.Size)}");
-            }
-
-            await Task.Delay(1000, ct);
+            if (push.Files.Count == 1)
+                push.Progress(() => $"「{device.Name}」接收中：{CliFileRules.Size(done)}／{CliFileRules.Size(total)}");
+            await Task.WhenAny(arrived, Task.Delay(1000, ct));
         }
     }
 
-    /// <summary>其他電腦最近一次回報的這個上傳的接收狀態（UI 執行緒）</summary>
-    private XferStats? RemoteXfer(string deviceId, string uploadId)
-        => remoteStats.FirstOrDefault(e => e.DeviceId == deviceId)?.Stats.Xfers?.FirstOrDefault(x => x.Id == uploadId);
+    /// <summary>其他電腦最近一次回報的接收狀態（UI 執行緒）</summary>
+    private IReadOnlyList<XferStats>? RemoteXfers(string deviceId) => remoteStats.FirstOrDefault(e => e.DeviceId == deviceId)?.Stats.Xfers;
 
     /// <summary>push 等結果期間算「有人在看電腦狀態」（UI 執行緒）</summary>
     private bool SetCliStatsDemand(int delta)
@@ -238,7 +427,7 @@ internal sealed partial class AgentHub
         return new CliFilesResult(items);
     }
 
-    /// <summary>整個資料夾：列檔、每 200 個要一次下載參照、逐一下載（結果加進 <paramref name="items"/>）；列不出來回原因</summary>
+    /// <summary>整個資料夾：列檔、每 200 個要一次下載參照、幾個同時下載（結果加進 <paramref name="items"/>）；列不出來回原因</summary>
     private async Task<string?> PullFolderAsync(RemoteExecDevice device, string path, string to, Action<string> status, List<CliFileOutcome> items, CancellationToken ct)
     {
         var rid = "ct-" + SyncIds.NewUlid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -264,6 +453,7 @@ internal sealed partial class AgentHub
 
         status($"資料夾「{name}」有 {files.Count} 個檔");
         var index = 0;
+        var saidAt = Environment.TickCount64;
         foreach (var batch in files.Chunk(200))
         {
             ct.ThrowIfCancellationRequested();
@@ -280,15 +470,23 @@ internal sealed partial class AgentHub
                 continue;
             }
 
-            foreach (var r in (refs["refs"] as JArray ?? []).OfType<JObject>())
-            {
-                var rel = r.Value<string>("path") ?? string.Empty;
-                var source = LocalPathRules.JoinRelative(root, rel);
-                status($"下載 {++index}/{files.Count}：{name}\\{rel}");
-                items.Add(r.Value<string>("url") is { Length: > 0 } url
-                    ? await PullOneAsync(source, url, r.Value<string>("name"), to, DeviceFolderRules.CleanSubfolder(CliFileRules.PullSubfolder(name, rel)) ?? name, status, ct)
-                    : new CliFileOutcome(source, null, r.Value<string>("error") ?? "那台不給這個檔"));
-            }
+            var wanted = (refs["refs"] as JArray ?? []).OfType<JObject>().ToList();
+            var outcomes = new CliFileOutcome[wanted.Count];
+            await Parallel.ForEachAsync(Enumerable.Range(0, wanted.Count), new ParallelOptions { MaxDegreeOfParallelism = CliFileRules.PullDownloads, CancellationToken = ct },
+                async (i, token) =>
+                {
+                    var rel = wanted[i].Value<string>("path") ?? string.Empty;
+                    var source = LocalPathRules.JoinRelative(root, rel);
+                    var n = Interlocked.Increment(ref index);
+                    var said = Interlocked.Read(ref saidAt);
+                    if (Environment.TickCount64 - said >= (long)CliFileRules.ProgressInterval.TotalMilliseconds
+                        && Interlocked.CompareExchange(ref saidAt, Environment.TickCount64, said) == said)
+                        status($"下載 {n}/{files.Count}：{name}\\{rel}");
+                    outcomes[i] = wanted[i].Value<string>("url") is { Length: > 0 } url
+                        ? await PullOneAsync(source, url, wanted[i].Value<string>("name"), to, DeviceFolderRules.CleanSubfolder(CliFileRules.PullSubfolder(name, rel)) ?? name, status, token)
+                        : new CliFileOutcome(source, null, wanted[i].Value<string>("error") ?? "那台不給這個檔");
+                });
+            items.AddRange(outcomes);
         }
 
         return null;
@@ -299,19 +497,42 @@ internal sealed partial class AgentHub
     {
         if (ReplicaMediaRules.KeyOfRelativeUrl(url) is not { Purpose: MediaPurposes.File } file)
             return new CliFileOutcome(source, null, "那台給的下載連結不對");
+        await cliPulls.WaitAsync(ct);
+        try
+        {
+            return await PullSaveAsync(source, file.Key, name, to, subfolder, status, ct);
+        }
+        finally
+        {
+            cliPulls.Release();
+        }
+    }
+
+    private async Task<CliFileOutcome> PullSaveAsync(string source, string key, string? name, string to, string subfolder, Action<string> status, CancellationToken ct)
+    {
+        const string Full = "同時下載的檔案太多，請稍候再試";
         var transferId = SyncIds.NewUlid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var done = new TaskCompletionSource<(string State, string? Path, string? Error)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var started = await UiAsync(() =>
+        string? Start()
         {
             if (disposed || PeerXferSource() is null)
                 return "這台目前沒有連上伺服器";
             if (peerXfers.Count >= MaxPeerXfers)
-                return "同時下載的檔案太多，請稍候再試";
+                return Full;
             var target = subfolder.Length == 0 ? to : LocalPathRules.JoinRelative(to, subfolder);
             cliXferWaiters[transferId] = done;
-            RunPeerXfer(new PeerXferJob(transferId, file.Key, name, to, target, CreateBase: false, DeviceTransferRules.PartPath(target, transferId)), resume: false);
+            RunPeerXfer(new PeerXferJob(transferId, key, name, to, target, CreateBase: false, DeviceTransferRules.PartPath(target, transferId)), resume: false);
             return null;
-        });
+        }
+
+        var started = await UiAsync(Start);
+        // 檔案傳輸視窗的下載占滿了：等它空出來（以前直接算失敗）
+        for (var tries = 0; started == Full && tries < 120; tries++)
+        {
+            await Task.Delay(500, ct);
+            started = await UiAsync(Start);
+        }
+
         if (started != null)
             return new CliFileOutcome(source, null, started);
 

@@ -1,4 +1,5 @@
 using System.Text;
+using Myriagent.Media;
 using MyriagentHub.Sync;
 
 namespace MyriagentHub.Media;
@@ -38,12 +39,5 @@ internal static class BlobInspectRules
     /// 縮圖的內容型別（D15：縮圖只驗魔數）：PNG（<c>89 50 4E 47 0D 0A 1A 0A</c>）回 <c>image/png</c>、JPEG（<c>FF D8 FF</c>）回 <c>image/jpeg</c>，
     /// 其他（含空的）回 null
     /// </summary>
-    public static string? ThumbnailType(ReadOnlySpan<byte> data)
-    {
-        if (data.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
-            return "image/png";
-        if (data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF]))
-            return "image/jpeg";
-        return null;
-    }
+    public static string? ThumbnailType(ReadOnlySpan<byte> data) => MediaViewRules.ContentType(data);
 }

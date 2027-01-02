@@ -62,6 +62,8 @@ internal static class MediaRegistration
         services.AddSingleton<MediaRelay>();
         services.AddSingleton<MediaResponder>();
         services.AddDeviceHubFeature(DeviceFeatureRules.Media1);
+        // 對話欄的圖片改送螢幕尺寸版（2027-01-02）：只向協商出它的電腦要，其他的照舊要原檔
+        services.AddDeviceHubFeature(DeviceFeatureRules.View1);
 
         // 參照索引、每日清理與 ops/status（步 5）：索引在 ApplicationStarted 之後才開始（重建不擋部署的健康閘門）
         services.AddSingleton<MediaRefIndexer>();

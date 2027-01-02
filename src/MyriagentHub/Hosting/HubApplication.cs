@@ -177,9 +177,9 @@ internal static class HubApplication
             OnPrepareResponse = context => context.Context.Response.Headers.CacheControl =
                 SecurityHeaderRules.CacheControlFor(context.Context.Request.Path.Value ?? context.File.Name, isStaticFile: true),
         });
-        // 瀏覽器 hub 的 WebSocket 壓縮（丙）：外層先掛 WebSocket 功能，再把瀏覽器 hub 的換成會壓縮的；SignalR 端點裡那一層看到已經有就不另建
+        // 兩個 hub 的 WebSocket 壓縮：外層先掛 WebSocket 功能，再把 hub 的換成會壓縮的；SignalR 端點裡那一層看到已經有就不另建
         app.UseWebSockets();
-        app.UseMiddleware<BrowserWebSocketCompressionMiddleware>();
+        app.UseMiddleware<WebSocketCompressionMiddleware>();
         app.UseRouting();
         app.UseMiddleware<OriginGuardMiddleware>(publicOrigin);
         app.UseMiddleware<SessionRotation.Middleware>();

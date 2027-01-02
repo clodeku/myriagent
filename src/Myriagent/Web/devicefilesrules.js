@@ -6,6 +6,9 @@ import { isPosixPath } from './platform.js';
 /** 同時跑幾個下載、幾個上傳 */
 export const MAX_ACTIVE_DOWNLOADS = 3;
 export const MAX_ACTIVE_UPLOADS = 2;
+/** 小檔（不超過 SMALL_FILE_BYTES、知道大小的）同時下載的上限 */
+export const MAX_ACTIVE_SMALL_DOWNLOADS = 6;
+export const SMALL_FILE_BYTES = 2 * 1024 * 1024;
 
 /** 單檔上傳上限（伺服器 E4 的 1 GB） */
 export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
@@ -200,15 +203,25 @@ export function selectedFiles(entries, selected) {
 
 /**
  * 下一批要開始的傳輸：同一個方向（'down'／'up'）還在跑的不到上限時，依加入的順序挑 queued 的。
- * 跑著的狀態：down 的 'fetching'、'running'；up 的 'uploading'、'sending'
+ * 跑著的狀態：down 的 'fetching'、'running'；up 的 'uploading'、'sending'。
+ * 小檔的時間幾乎都花在來回、不是頻寬：下載的小檔可以跑到 MAX_ACTIVE_SMALL_DOWNLOADS 個（大的照舊，輪到大的又沒有名額就停在它前面、不插隊）
  */
 export function nextToStart(transfers, dir) {
   const list = (Array.isArray(transfers) ? transfers : []).filter((t) => t && t.kind !== 'folder');
   const activeStates = dir === 'down' ? ['fetching', 'running'] : ['uploading', 'sending'];
-  const max = dir === 'down' ? MAX_ACTIVE_DOWNLOADS : MAX_ACTIVE_UPLOADS;
-  const active = list.filter((t) => t.dir === dir && activeStates.includes(t.state)).length;
-  return list.filter((t) => t.dir === dir && t.state === 'queued').slice(0, Math.max(0, max - active));
+  const max = (t) => dir !== 'down' ? MAX_ACTIVE_UPLOADS : isSmall(t) ? MAX_ACTIVE_SMALL_DOWNLOADS : MAX_ACTIVE_DOWNLOADS;
+  let active = list.filter((t) => t.dir === dir && activeStates.includes(t.state)).length;
+  const next = [];
+  for (const t of list) {
+    if (t.dir !== dir || t.state !== 'queued') continue;
+    if (active >= max(t)) break;
+    next.push(t);
+    active++;
+  }
+  return next;
 }
+
+const isSmall = (t) => typeof t.size === 'number' && t.size >= 0 && t.size <= SMALL_FILE_BYTES;
 
 /** 已經結束的狀態（清單可以清掉） */
 export const isFinished = (t) => isObj(t) && ['done', 'saved', 'failed', 'cancelled'].includes(t.state);

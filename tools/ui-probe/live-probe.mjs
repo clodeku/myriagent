@@ -1565,7 +1565,8 @@ const lbView = (app) => app.page.evaluate(() => {
   const lb = document.querySelector('.lb:not(.leaving)');
   const img = lb && lb.querySelector('.lb-img');
   const stage = lb && lb.querySelector('.lb-stage');
-  if (!img || !stage || !img.naturalWidth || img.style.visibility === 'hidden' || img.getAnimations().some((a) => a.playState === 'running')) return null;
+  // 還在下載原圖（先顯示著螢幕尺寸版）不算好
+  if (!img || !stage || lb.classList.contains('loading') || !img.naturalWidth || img.style.visibility === 'hidden' || img.getAnimations().some((a) => a.playState === 'running')) return null;
   const r = img.getBoundingClientRect(), s = stage.getBoundingClientRect();
   return {
     left: r.left - s.left, top: r.top - s.top, width: r.width, height: r.height, scale: r.width / img.naturalWidth, nw: img.naturalWidth,
@@ -1575,8 +1576,8 @@ const lbView = (app) => app.page.evaluate(() => {
   };
 });
 
-/** 燈箱的大圖換成 SVG 的媒體回應（want 是要換的路徑） */
-const bigImageAt = (want) => (p) => (p === want ? { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }, body: BIG_IMAGE } : null);
+/** 燈箱的大圖換成 SVG 的媒體回應（want 是要換的原圖路徑；對話欄載的螢幕尺寸版也換） */
+const bigImageAt = (want) => (p, u) => (p === want || (p === want.replace('/m/', '/t/') && u.search === '?s=1280') ? { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }, body: BIG_IMAGE } : null);
 
 /**
  * 觸控螢幕上的燈箱（手機、平板、觸控筆電上的桌面 app 都是同一份 viewer.js，不看螢幕寬度）：點 thumb 打開，兩指捏合以兩指中點為中心放大、
@@ -1828,7 +1829,8 @@ const lbLoading = (page) => page.evaluate(() => {
 /**
  * 圖片載入時顯示下載進度與檔案大小（imageload.js）。手機：還沒收到時轉圈、收到之後百分比＋進度條＋
  * 「已收到 / 檔案大小」、上一張的縮放倍率不留在畫面上（看起來像進度）；斷線從斷掉的位置接著要；看著的好了才預先載下一張、一次一張；
- * 換到正在預先載的那張接著它的進度、不重新要；開著時對話欄的原圖先停下、關掉再接著載，在途的下載停下
+ * 開著時對話欄的圖先停下、關掉再接著載，在途的下載停下。預先載的只有螢幕尺寸版（2027-01-02：以前連前後張的原圖一起下載）；
+ * 換到那一張馬上看得到它、進度縮到下方，原圖好了就地換上去（位置與大小不動）
  */
 async function runLightboxProgress() {
   const id = LF.CONV.idle;
@@ -1837,24 +1839,25 @@ async function runLightboxProgress() {
   const body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"><rect width="1600" height="1200" fill="#3a6"/></svg>');
   const shots = [0, 1, 2, 3].map((k) => ({ url: '/m/d_A-shot' + k, kind: 'image', name: '示範圖片_' + (k + 1) + '.jpg' }));
   let release = null;
-  const hang = new Promise((r) => { release = r; }); // 對話欄的原圖一直載不完
+  const hang = new Promise((r) => { release = r; }); // 對話欄的螢幕尺寸版一直載不完
+  const view = png(1280, 960);
   let asked = 0, cancelled = 0;
   const app = await openWithLayout('lightbox-progress', layoutOf([[[id], id]]), {
     open: {
       vp: { w: 390, h: 844 }, hasTouch: true, userAgent: IPHONE_UA, initScript: DOWNLOAD_STUB,
       hub: (hub) => hub.onCmd('open', (cmd) => ({ push: [LF.conversationMessage(NOW, cmd.conversationId, TITLE_OF[cmd.conversationId] || '對話',
         { items: [{ id: 'g1', kind: 'Assistant', status: 'Done', time: NOW - 1000, seq: 1, html: '<p>四張示範圖片：</p>', media: shots }] })] })),
-      media: async (p) => {
-        if (/^\/t\/d_A-shot/.test(p)) return { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=300' }, body };
-        if (!/^\/m\/d_A-shot/.test(p)) return null;
+      media: async (p, u) => {
+        if (!/^\/t\/d_A-shot/.test(p)) return null;
+        if (u.search !== '?s=1280') return { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=300' }, body };
         asked++;
         await hang;
-        return { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }, body };
+        return { status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=300' }, body: view };
       },
     },
   });
   const { page } = app;
-  page.on('requestfailed', (q) => { if (/\/m\/d_A-shot/.test(q.url())) cancelled++; });
+  page.on('requestfailed', (q) => { if (/\/t\/d_A-shot\d\?s=1280/.test(q.url())) cancelled++; });
   await waitLoaded(app, [id]);
   if (await page.evaluate(() => { const b = document.querySelector('#btnSidebar'); return b && b.getAttribute('aria-expanded') !== 'false' && !!document.querySelector('.sidebar')?.getClientRects().length; })) await page.click('#btnSidebar');
   await page.evaluate(({ b, n }) => window.__dl.fill(b, n), { b: image, n: TOTAL });
@@ -1882,27 +1885,47 @@ async function runLightboxProgress() {
   await dl('push', 1, 4.5 * MB);
   r.later = await st((v) => v.loading && v.loading.pct === '75%');
   const before = await dl('list');
+  const behind = asked;
   await dl('push', 1, TOTAL);
   r.done = await st((v) => v.img);
-  // 4. 好了才預先載下一張，一次一張
-  await until(async () => ((await dl('list')).length > 2 ? true : null), 3000);
-  await sleep(200);
+  // 4. 好了才預先載前後張的螢幕尺寸版（一次一張），不下載它們的原圖
+  await until(async () => (asked > behind ? true : null), 3000);
+  await sleep(250);
+  r.preloadedFirst = asked - behind;
+  release();
+  await until(async () => (asked > behind + 1 ? true : null), 3000);
+  await sleep(150);
   r.calls2 = await dl('list');
+  // 5. 換到下一張：馬上看得到螢幕尺寸版，進度在下方，原圖好了就地換上去
+  await page.tap('.lb .lb-nav.next');
+  r.nextView = await st((v) => v.img && v.loading);
+  await until(async () => ((await dl('list')).length > 2 ? true : null), 2000);
   await dl('head', 2);
   await dl('push', 2, 3 * MB);
-  // 5. 換到它：接著它的進度
+  r.next = await st((v) => v.img && v.loading && v.loading.pct === '50%');
+  const box = () => page.evaluate(() => { const q = (s) => { const b = document.querySelector('.lb ' + s).getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
+    return { img: q('.lb-img'), bar: q('.lb-loading'), stage: q('.lb-stage') }; });
+  await sleep(250);
+  r.nextBox = await box();
+  await shot(app, 'hub-mobile-lightbox-preview');
+  // 放大到一半原圖才好：換上去之後位置與大小不變，按「0」回到符合視窗也和換之前一樣大
+  for (let i = 0; i < 3; i++) await page.keyboard.press('+');
+  r.zoomBox = await box();
+  await dl('push', 2, TOTAL);
+  r.nextDone = await st((v) => v.img && !v.loading);
+  r.zoomDoneBox = await box();
+  await page.keyboard.press('0');
+  r.nextDoneBox = await box();
+  // 6. 再換一張、下載到一半就關掉：在途的停下，對話欄的圖接著載
   await page.tap('.lb .lb-nav.next');
-  r.next = await st((v) => v.loading && v.loading.pct === '50%');
-  await sleep(150);
-  r.calls3 = await dl('list');
-  // 6. 關掉：在途的停下，對話欄的原圖接著載
+  await until(async () => ((await dl('list')).length > 3 ? true : null), 2000);
   const askedBefore = asked;
   await page.tap('.lb .lb-close');
   await until(async () => ((await lbLoading(page)).open ? null : true), 2000);
   r.calls4 = await dl('list');
   r.resumedBehind = ((await until(async () => (asked > askedBefore ? asked - askedBefore : null), 3000)) || 0);
-  release();
   const path = (k) => '/m/d_A-shot' + k;
+  const same = (a, b) => Object.keys(a).every((k) => Math.abs(a[k] - b[k]) < 1);
   check('hubMobileLightboxProgress', r.askedBehind === 4 && r.cancelledBehind >= 4
     && r.wait.loading.spin && r.wait.loading.pct === null && r.wait.loading.size === '正在取得圖片…' && r.wait.zoom === null
     && r.calls1.length === 1 && r.calls1[0].path === path(1) && r.calls1[0].range === null
@@ -1910,9 +1933,13 @@ async function runLightboxProgress() {
     && r.broken.loading.size === '1.5 / 6.0 MB・連線中斷，接著下載…' && r.broken.loading.pct === '25%'
     && before.length === 2 && before[1].range === 'bytes=' + 1.5 * MB + '-' && r.later.loading.size === '4.5 / 6.0 MB'
     && !!r.done.img && r.done.img.w === 1600 && r.done.img.src === 'blob:' && r.done.loading === null && /^\d+%$/.test(r.done.zoom || '') && !r.done.error
-    && r.calls2.length === 3 && r.calls2[2].path === path(2)
-    && !!r.next.loading && r.next.loading.size === '3.0 / 6.0 MB' && r.next.zoom === null && r.calls3.length === 3
-    && r.calls4[2].aborted && r.calls4.length === 3 && r.resumedBehind > 0, r);
+    && r.preloadedFirst === 1 && r.calls2.length === 2
+    && !!r.nextView.img && r.nextView.img.w === 1280 && r.nextView.loading.spin && r.nextView.loading.size === '正在取得原圖…'
+    && !!r.next.loading && r.next.loading.size === '3.0 / 6.0 MB' && r.next.zoom === null && r.next.img.w === 1280
+    && r.nextBox.bar.h < 50 && r.nextBox.bar.y > r.nextBox.stage.y + r.nextBox.stage.h - 90
+    && !!r.nextDone.img && r.nextDone.img.w === 1600 && r.nextDone.img.src === 'blob:' && /^\d+%$/.test(r.nextDone.zoom || '')
+    && r.zoomBox.img.w > r.nextBox.img.w * 1.5 && same(r.zoomBox.img, r.zoomDoneBox.img) && same(r.nextBox.img, r.nextDoneBox.img)
+    && r.calls4.length === 4 && r.calls4[2].path === path(2) && r.calls4[3].path === path(3) && r.calls4[3].aborted && r.resumedBehind > 0, r);
   await HP.closePage(app);
 }
 
@@ -5957,7 +5984,8 @@ async function runVideoPolicyOff() {
 
 /**
  * 手機打開圖很多的對話（一次要幾十張原圖，來源電腦的 20 個名額占滿，排在後面的回 503，整頁破圖）：
- * 縮圖馬上都有、原圖只載看得到的而且同時最多 4 張、捲過去的不必載完；停下來之後看得到的都換成原圖，換上去時下面的內容不動
+ * 縮圖馬上都有、清楚的（螢幕尺寸版 ?s=1280，2027-01-02 起；以前是原圖）只載看得到的而且同時最多 4 張、捲過去的不必載完；
+ * 停下來之後看得到的都換成清楚的，換上去時下面的內容不動；對話欄從頭到尾不下載原圖（/m/）
  */
 async function runImageThumbFirst() {
   const id = LF.CONV.idle;
@@ -5965,8 +5993,9 @@ async function runImageThumbFirst() {
   const body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"><rect width="1600" height="1200" fill="#3a6"/></svg>');
   let now = 0;
   let max = 0;
-  const originals = new Set();
+  const views = new Set();
   const thumbs = new Set();
+  let originals = 0;
   const items = [];
   for (let i = 0; i < N / 4; i++) {
     items.push({ id: 'g' + i, kind: 'Assistant', status: 'Done', time: NOW - (N - i) * 1000, seq: 100 + i, html: '<p>第 ' + (i + 1) + ' 組圖片：</p>',
@@ -5976,12 +6005,13 @@ async function runImageThumbFirst() {
     open: {
       hub: (hub) => hub.onCmd('open', (cmd) => ({ push: [LF.conversationMessage(NOW, cmd.conversationId, TITLE_OF[cmd.conversationId] || '對話', { items })] })),
       vp: { w: 390, h: 844 }, hasTouch: true, userAgent: IPHONE_UA,
-      media: async (p) => {
+      media: async (p, u) => {
         const m = /^\/(m|t)\/d_A-shot(\d+)$/.exec(p);
         if (!m) return null;
         const ok = { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=300' }, body };
-        if (m[1] === 't') { thumbs.add(m[2]); return ok; }
-        originals.add(m[2]);
+        if (m[1] === 'm') { originals++; return ok; }
+        if (u.searchParams.get('s') !== '1280') { thumbs.add(m[2]); return ok; }
+        views.add(m[2]);
         now++;
         max = Math.max(max, now);
         await sleep(400);
@@ -5997,15 +6027,15 @@ async function runImageThumbFirst() {
     const box = document.querySelector('.conv .scroller').getBoundingClientRect(); // 標題列、輸入區後面的不算看得到
     const vis = all.filter((i) => { const r = i.getBoundingClientRect(); return r.bottom > box.top + 1 && r.top < box.bottom - 1 && r.height > 0; });
     return { total: all.length, broken: all.filter((i) => i.complete && i.naturalWidth === 0).length, visible: vis.length,
-      visibleOriginal: vis.filter((i) => new URL(i.src).pathname.startsWith('/m/')).length, any: all.filter((i) => i.complete && i.naturalWidth > 0).length };
+      visibleClear: vis.filter((i) => new URL(i.src).search === '?s=1280').length, any: all.filter((i) => i.complete && i.naturalWidth > 0).length };
   });
   const early = await until(async () => { const s = await seen(); return s.total >= 12 && s.any === s.total ? s : null; }, 6000);
-  const settled = await until(async () => { const s = await seen(); return s.visible > 0 && s.visibleOriginal === s.visible ? s : null; }, 8000);
+  const settled = await until(async () => { const s = await seen(); return s.visible > 0 && s.visibleClear === s.visible ? s : null; }, 8000);
   await sleep(600);
-  const asked = originals.size;
+  const asked = views.size;
   await shot(app, 'hub-image-thumb-first-390');
-  check('hubImageThumbFirst', !!early && early.broken === 0 && !!settled && settled.broken === 0 && max > 0 && max <= 4 && asked < settled.total && asked >= settled.visible,
-    { early, settled, maxAtOnce: max, originalsAsked: asked, thumbsAsked: thumbs.size });
+  check('hubImageThumbFirst', !!early && early.broken === 0 && !!settled && settled.broken === 0 && max > 0 && max <= 4 && asked < settled.total && asked >= settled.visible && originals === 0,
+    { early, settled, maxAtOnce: max, viewsAsked: asked, thumbsAsked: thumbs.size, originals });
   await HP.closePage(app);
 }
 
@@ -6019,19 +6049,20 @@ async function runImageThumbFallback() {
   const id = LF.CONV.idle;
   const key = 'd_A-slowimg';
   const media = '/m/' + key;
+  const view = '/t/' + key + '?s=1280';
   const thumb = '/t/' + key + '?s=320';
   let ready = false;
   let asked = 0;
   const app = await openWithLayout('image-thumb-fallback', layoutOf([[[id], id]]), {
     open: {
-      media: (p) => {
-        if (p !== media) return null;
+      media: (p, u) => {
+        if (p + u.search !== view) return null;
         asked++;
         return ready ? null : { status: 504, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body: '{"error":"timeout"}' };
       },
     },
   });
-  app.expect((m) => /Failed to load resource/.test(m.text) && /status of 504/.test(m.text) && m.url.includes(media), '原圖刻意回 504');
+  app.expect((m) => /Failed to load resource/.test(m.text) && /status of 504/.test(m.text) && m.url.includes(view), '螢幕尺寸版刻意回 504');
   const { page, hub } = app;
   await waitLoaded(app, [id]);
   await page.clock.install();
@@ -6072,7 +6103,7 @@ async function runImageThumbFallback() {
   ready = true;
   await advance(9000);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  const restored = await until(async () => { const i = await img(); return i && i.src === media && i.ok ? i : null; }, 5000);
+  const restored = await until(async () => { const i = await img(); return i && i.src === view && i.ok ? i : null; }, 5000);
   check('hubImageThumbFallback', !!first && tries.every(Boolean) && !!fallback && !!final && JSON.stringify(final).includes('伺服器回 504 timeout') && !!again
     && !!kept && kept.src === thumb && kept.ok && !!restored, { tries, fallback, final, again, kept, restored, asked });
   await HP.closePage(app);
@@ -6091,10 +6122,10 @@ async function runDesktopReplicaMedia() {
   const { page } = app;
   const imgs = await until(() => page.evaluate((sel) => {
     const list = [...document.querySelectorAll(sel + ' .items img')];
-    // 先放縮圖、看得到才換原圖（imagefirst.js）：等代理產出的那張換好
-    return list.length === 2 && list.every((i) => i.complete && i.naturalWidth > 0) && list.some((i) => i.getAttribute('src').includes('/m/')) ? list.map((i) => i.getAttribute('src')) : null;
+    // 先放縮圖、看得到才換螢幕尺寸版（imagefirst.js）：等代理產出的那張換好
+    return list.length === 2 && list.every((i) => i.complete && i.naturalWidth > 0) && list.some((i) => i.getAttribute('src').includes('?s=1280')) ? list.map((i) => i.getAttribute('src')) : null;
   }, convSel(id)), 5000);
-  check('desktopReplicaMedia', !!imgs && imgs.includes('https://myriagent.local/t/' + key + '?s=320') && imgs.includes('https://myriagent.local/m/' + key) && app.csp.length === 0,
+  check('desktopReplicaMedia', !!imgs && imgs.includes('https://myriagent.local/t/' + key + '?s=320') && imgs.includes('https://myriagent.local/t/' + key + '?s=1280') && app.csp.length === 0,
     { imgs, csp: app.csp });
   await HP.closePage(app);
 }
@@ -6121,9 +6152,9 @@ async function runDesktopReplicaMediaLate() {
   app.host.send({ type: 'item', conversationId: id, item: Object.assign({}, m1, { attachments: [{ id: 'x1', name: 'screen.png', kind: 'Image', size: '1 KB',
     url: 'https://myriagent.local/m/' + key, thumbUrl: 'https://myriagent.local/t/' + key + '?s=320', path: '' }] }) });
   app.host.send({ type: 'item', conversationId: id, item: Object.assign({}, m2, { media: [{ url: 'https://myriagent.local/m/' + key, kind: 'image', name: 'screen.png', path: null }] }) });
-  const after = await until(async () => { const st = await state(); return st.imgs.length === 2 && st.imgs.every((i) => i.ok) && st.imgs.some((i) => i.src.includes('/m/')) ? st : null; }, 5000);
+  const after = await until(async () => { const st = await state(); return st.imgs.length === 2 && st.imgs.every((i) => i.ok) && st.imgs.some((i) => i.src.includes('?s=1280')) ? st : null; }, 5000);
   check('desktopReplicaMediaLate', before.imgs.length === 0 && !!after && after.order.join() === 'm1,m2'
-    && after.imgs.some((i) => i.src === 'https://myriagent.local/t/' + key + '?s=320') && after.imgs.some((i) => i.src === 'https://myriagent.local/m/' + key) && app.csp.length === 0,
+    && after.imgs.some((i) => i.src === 'https://myriagent.local/t/' + key + '?s=320') && after.imgs.some((i) => i.src === 'https://myriagent.local/t/' + key + '?s=1280') && app.csp.length === 0,
   { before, after, csp: app.csp });
   await HP.closePage(app);
 }

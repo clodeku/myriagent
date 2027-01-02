@@ -19,6 +19,8 @@ internal sealed partial class SyncCoordinator
         (engine as ISyncEngineStats)?.StatsWatchChanged();
     }
 
+    void ISyncBridge.OnDeviceXfersFinished() => (engine as ISyncEngineStats)?.StatsChanged();
+
     /// <summary>引擎送回的其他電腦的狀態（任何執行緒）：回 UI 執行緒交給中樞（舊一代、已釋放的丟掉）</summary>
     private void OnStatsUpdate(int gen, StatsUpdate update) => host.BeginInvoke(() =>
     {

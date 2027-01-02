@@ -243,6 +243,58 @@ public sealed class MediaServerTests : IDisposable
         ShouldBeBodyless(big);
     }
 
+    // ── 對話欄的螢幕尺寸版（view1） ──
+
+    [Fact]
+    public async Task 螢幕尺寸版_大圖縮過再送_動態圖413改要原檔_政策Off回403()
+    {
+        // 像照片的圖：小的雜點放大成平滑的色塊（PNG 很大、縮小之後的 JPEG 很小）
+        using var dots = new System.Drawing.Bitmap(120, 80);
+        var random = new Random(7);
+        for (var y = 0; y < dots.Height; y++)
+            for (var x = 0; x < dots.Width; x++)
+                dots.SetPixel(x, y, System.Drawing.Color.FromArgb(random.Next(256), random.Next(256), random.Next(256)));
+        using var picture = new System.Drawing.Bitmap(2400, 1600, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+        using (var graphics = System.Drawing.Graphics.FromImage(picture))
+            graphics.DrawImage(dots, 0, 0, picture.Width, picture.Height);
+        using var png = new MemoryStream();
+        picture.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+        var photo = files.Write(Path.Combine("repo", "shot.png"), png.ToArray());
+        var gif = files.Write(Path.Combine("repo", "anim.gif"), [.. Encoding.ASCII.GetBytes("GIF89a"), .. new byte[300 * 1024]]);
+        answer = q => files.Snapshot(resolved: q.AttachmentId == "gif" ? (gif, "anim.gif") : (photo, "shot.png"));
+
+        var view = await RunAsync(Job(Attachment(), MediaPurposes.View));
+        var anim = await RunAsync(Job(Attachment("gif"), MediaPurposes.View));
+        var off = await RunAsync(Job(Attachment(), MediaPurposes.View, policy: Off));
+
+        view.Status.Should().Be(200);
+        view.Header("Content-Type").Should().Be(MediaViewRules.ContentType(view.Body)).And.NotBeNull();
+        view.Header(MediaRelayHeaders.TotalLength).Should().Be(view.Body.Length.ToString());
+        view.Header("Content-Range").Should().BeNull("整份 200");
+        ((long)view.Body.Length).Should().BeLessThan(png.Length / 2).And.BeLessThanOrEqualTo(MediaViewRules.MaxBytes);
+        using (var shown = System.Drawing.Image.FromStream(new MemoryStream(view.Body)))
+            shown.Size.Should().Be(new System.Drawing.Size(1280, 853));
+        anim.Status.Should().Be(413);
+        ShouldBeBodyless(anim);
+        off.Status.Should().Be(403);
+        off.Header("Content-Type").Should().Be("image/png", "伺服器據此改回縮圖（同原檔）");
+        ShouldBeBodyless(off);
+    }
+
+    [Fact]
+    public async Task 縮圖是JPEG時型別照內容()
+    {
+        var path = Photo();
+        answer = _ => files.Snapshot(resolved: (path, "photo.png"));
+        byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        thumbnail = (_, _, _) => Task.FromResult<byte[]?>(jpeg);
+
+        var thumb = await RunAsync(Job(Attachment(), MediaPurposes.Thumb));
+
+        thumb.Header("Content-Type").Should().Be("image/jpeg");
+        thumb.Body.Should().Equal(jpeg);
+    }
+
     // ── 檔案下載（D36） ──
 
     [Fact]

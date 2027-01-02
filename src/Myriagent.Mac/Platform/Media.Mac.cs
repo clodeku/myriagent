@@ -1,4 +1,5 @@
 using Myriagent.Agents;
+using Myriagent.Media;
 using Myriagent.RemoteDesk;
 using Myriagent.Remote;
 using Myriagent.Speech;
@@ -12,6 +13,18 @@ namespace Myriagent.Files
     internal sealed partial class ThumbnailService
     {
         private static unsafe byte[]? Render(string path, int size) => MacNative.TakeBytes(MacNative.ms_thumbnail(path, size, out var length), length);
+    }
+
+    internal static partial class WebImages
+    {
+        private static unsafe byte[]? Recode(byte[] image, int keepPng, int quality)
+        {
+            fixed (byte* data = image)
+                return MacNative.TakeBytes(MacNative.ms_image_web(null, data, image.Length, 0, MediaViewRules.MaxPixels, keepPng, quality / 100.0, out var length), length);
+        }
+
+        private static unsafe byte[]? Scale(Stream stream, string path, int maxSide, int keepPng, int quality)
+            => MacNative.TakeBytes(MacNative.ms_image_web(path, null, 0, maxSide, MediaViewRules.MaxPixels, keepPng, quality / 100.0, out var length), length);
     }
 }
 

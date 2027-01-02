@@ -137,6 +137,11 @@
 .lb-prog { width: min(220px, 56vw); height: 4px; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, .16); }
 .lb-prog > i { display: block; height: 100%; border-radius: 2px; background: #f2f2f2; transform: scaleX(0); transform-origin: 0 50%; }
 .lb-size { min-height: 18px; font-size: 13px; line-height: 18px; color: #c9c9c9; font-variant-numeric: tabular-nums; }
+/* 已經先顯示螢幕尺寸版、正在下載原圖：進度縮成下方的一小條，不蓋住圖片 */
+.lb.preview .lb-loading { inset: auto auto calc(18px + env(safe-area-inset-bottom)) 50%; transform: translateX(-50%); flex-direction: row; gap: 10px; padding: 7px 14px; border-radius: 999px; background: rgba(0, 0, 0, .68); white-space: nowrap; }
+.lb.preview .lb-loading .spin { width: 14px; height: 14px; }
+.lb.preview .lb-pct { font-size: 13px; line-height: 18px; }
+.lb.preview .lb-prog { width: 88px; }
 /* 還沒載好時工具列的縮放倍率是上一張的（看起來像下載的百分比），先藏起來、位置留著 */
 .lb.loading :is(.lb-zoom, .lb-zbtn, .lb-div) { visibility: hidden; }
 .vp-stage { touch-action: none; position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px 32px 32px; }

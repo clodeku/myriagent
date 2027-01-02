@@ -1,4 +1,6 @@
 using Myriagent.Media;
+using Myriagent.Remote;
+using Myriagent.Sync;
 using MyriagentHub.Data;
 using MyriagentHub.Sync;
 
@@ -48,6 +50,28 @@ internal sealed class MediaLookup(SyncWriter writer, IConversationDirectory dire
         if (Read(key, deviceId, mediaRef) is { } found)
             return found;
         return await indexer.CatchUpAsync(IndexerWait, cancellationToken) ? Read(key, deviceId, mediaRef) : null;
+    }
+
+    /// <summary>
+    /// 這台最後一次連上時的遠端政策准不准給原檔（<c>device_streams.policy_json</c>，<see cref="RemotePolicyRules.AllowsOriginals"/>）：伺服器快取裡的
+    /// 螢幕尺寸版給出去之前看它——關掉遠端之後，之前看過的圖也不再給。沒有記錄、讀不懂、不認得的層級都當成不准
+    /// </summary>
+    public bool AllowsOriginals(string deviceId)
+    {
+        using var connection = writer.OpenRead();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT policy_json FROM device_streams WHERE device_id = $d";
+        cmd.Parameters.AddWithValue("$d", deviceId);
+        if (cmd.ExecuteScalar() is not string json)
+            return false;
+        try
+        {
+            return RemotePolicyRules.AllowsOriginals(SyncJson.Deserialize<DevicePolicy>(json));
+        }
+        catch (Newtonsoft.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     private MediaTarget? Read(string key, string deviceId, string mediaRef)

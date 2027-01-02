@@ -148,6 +148,9 @@ void *ms_thumbnail(const char *path, int32_t size, int64_t *length);
 int32_t ms_image_info(const char *path, int32_t *width, int32_t *height, int32_t *orientation);
 /// 解碼、轉正、縮到長邊 maxEdge 以內、鋪白底，存成 JPEG（quality 0～1）；成功回 1。maxEdge 0＝只確認整張解得開（不寫檔）
 int32_t ms_image_convert(const char *path, const char *target, int32_t maxEdge, double quality);
+// 送給別的裝置的圖：縮到長邊 maxEdge（0＝不縮）、轉正、sRGB；有透明的或不超過 keepPng 的用 PNG，其他用 JPEG（取小的）。data 不是 NULL 時讀它、否則讀 path；
+// 解不開、CMYK、超過 maxPixels 回 NULL
+void *ms_image_web(const char *path, const void *data, int64_t dataLength, int32_t maxEdge, int64_t maxPixels, int32_t keepPng, double quality, int64_t *length);
 /// BGRA 畫面的一塊壓成 JPEG（遠端桌面的格子）
 void *ms_jpeg(const void *bgra, int32_t stride, int32_t x, int32_t y, int32_t w, int32_t h, double quality, int64_t *length);
 

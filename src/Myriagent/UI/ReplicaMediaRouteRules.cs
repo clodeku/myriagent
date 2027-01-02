@@ -30,7 +30,7 @@ internal readonly record struct ReplicaRoute(ReplicaRouteKind Kind, string? Key 
 /// <summary>
 /// AgentWebView 的複本媒體路由（WP4.7 計畫步 12，D38）的純函式：
 /// <list type="bullet">
-/// <item><c>/m/{鍵}</c>（原檔，可帶 Range）與 <c>/t/{鍵}?s=160|320</c>（縮圖），網址由 <see cref="ReplicaMediaUrls"/> 產生；比對大小寫有別、
+/// <item><c>/m/{鍵}</c>（原檔，可帶 Range）、<c>/t/{鍵}?s=160|320</c>（縮圖）與 <c>/t/{鍵}?s=1280</c>（對話欄的螢幕尺寸版），網址由 <see cref="ReplicaMediaUrls"/> 產生；比對大小寫有別、
 /// 路徑後面不能再有字，鍵要完全合格（<see cref="MediaKeyRules.TryParse"/>）。</item>
 /// <item>來源回的內容變成 WebView2 的回應（<see cref="Headers"/>）：只收 200、206、416，一律 <c>no-store</c> 與 <c>nosniff</c>；
 /// Content-Type 與 Content-Range 有換行就不收（標頭注入）。</item>
@@ -42,6 +42,9 @@ internal static class ReplicaMediaRouteRules
     public const string MediaRoute = "/m/";
 
     public const string ThumbRoute = "/t/";
+
+    /// <summary>對話欄的螢幕尺寸版：<c>/t/{鍵}?s=1280</c>（網頁的 imagefirst.js；<see cref="MediaViewRules.MaxSide"/>）</summary>
+    public const string ViewSize = "1280";
 
     /// <summary>比對網址（只看路徑與 <c>s</c>；主機由呼叫端先確認是本頁來源）</summary>
     public static ReplicaRoute Match(Uri uri)
@@ -60,6 +63,7 @@ internal static class ReplicaMediaRouteRules
         {
             "160" => new ReplicaRoute(ReplicaRouteKind.Valid, key, MediaPurposes.Thumb, ReplicaMediaRules.SmallThumb),
             "320" => new ReplicaRoute(ReplicaRouteKind.Valid, key, MediaPurposes.Thumb, ReplicaMediaRules.LargeThumb),
+            ViewSize => new ReplicaRoute(ReplicaRouteKind.Valid, key, MediaPurposes.View),
             _ => ReplicaRoute.Invalid,
         };
     }

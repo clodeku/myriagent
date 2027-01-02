@@ -14,6 +14,7 @@ namespace Myriagent.Sync;
 /// <item>原檔一次最多 8 MB：網頁的 Range 縮到 8 MB 之內（<see cref="ReplicaMediaRules.RequestRange"/>），沒帶 Range 時要前 8 MB、正好是整份時改回 200；
 /// 伺服器回的比 8 MB 多時只留前 8 MB、回 206 與實際的 Content-Range。</item>
 /// <item>縮圖只收 PNG、JPEG、≤512 KB；收到的放進記憶體快取 5 分鐘（<see cref="ReplicaThumbCache"/>），重畫、切換分頁不再重抓。</item>
+/// <item>螢幕尺寸版（<c>view</c>；2027-01-02）：只收 PNG、JPEG、≤1 MB，快取 30 分鐘；伺服器沒有 <c>view1</c>、或回 413（不縮的格式、來源是舊版）時改要原檔。</item>
 /// <item>逾時 <see cref="FetchTimeout"/>（20 秒）；鍵不合格、沒有權杖、伺服器拒絕、內容長度不符、連不上一律回 null（網頁 404）。</item>
 /// </list>
 /// 引擎在第一次協商出 media1 時建立、掛到對話的盒子上（<see cref="ConversationChangeBox.ReplicaMedia"/>），停止時 Dispose。任何執行緒都可以呼叫
@@ -37,6 +38,7 @@ internal sealed class ReplicaMediaSource : IReplicaMediaSource, IPeerUploader, I
     private readonly ReplicaThumbCache thumbs;
     private readonly CancellationTokenSource stopping = new();
     private int disposed;
+    private volatile bool viewSupported;
 
     /// <param name="http">自己的 HTTP 用戶端（Dispose 時一起關）</param>
     public ReplicaMediaSource(DeviceHttpClient http, TimeProvider time)
@@ -51,13 +53,38 @@ internal sealed class ReplicaMediaSource : IReplicaMediaSource, IPeerUploader, I
     /// <summary>測試：縮圖快取</summary>
     internal ReplicaThumbCache Thumbs => thumbs;
 
+    /// <summary>目前的連線協商出 <c>view1</c>（引擎每次協商完設定）：才以 <c>purpose=view</c> 要</summary>
+    public bool ViewSupported
+    {
+        get => viewSupported;
+        set => viewSupported = value;
+    }
+
     public async Task<ReplicaMediaReply?> FetchAsync(string key, string purpose, int? size, string? rangeHeader, CancellationToken ct)
     {
-        if (Volatile.Read(ref disposed) != 0 || ReplicaMediaRules.RequestPath(key, purpose, size) is not { } path)
+        if (purpose != MediaPurposes.View)
+            return (await FetchOnceAsync(key, purpose, size, rangeHeader, ct).ConfigureAwait(false)).Reply;
+        if (size is not null)
             return null;
+        if (viewSupported)
+        {
+            var (reply, status) = await FetchOnceAsync(key, purpose, null, null, ct).ConfigureAwait(false);
+            if (reply is not null || status != (int)HttpStatusCode.RequestEntityTooLarge)
+                return reply;
+        }
+
+        return (await FetchOnceAsync(key, MediaPurposes.Media, null, null, ct).ConfigureAwait(false)).Reply;
+    }
+
+    /// <summary>要一次；<c>Status</c> 是伺服器的狀態碼（沒有回應、從快取是 0）</summary>
+    private async Task<(ReplicaMediaReply? Reply, int Status)> FetchOnceAsync(string key, string purpose, int? size, string? rangeHeader, CancellationToken ct)
+    {
+        if (Volatile.Read(ref disposed) != 0 || ReplicaMediaRules.RequestPath(key, purpose, size) is not { } path)
+            return default;
         var isMedia = purpose == MediaPurposes.Media;
+        var isView = purpose == MediaPurposes.View;
         if (!isMedia && thumbs.TryGet(path, out var cached, out var cachedType))
-            return new ReplicaMediaReply(200, cachedType, cached, null);
+            return (new ReplicaMediaReply(200, cachedType, cached, null), 0);
         var (range, whole) = isMedia ? ReplicaMediaRules.RequestRange(rangeHeader) : (null, false);
 
         using var timeout = new CancellationTokenSource(FetchTimeout, time);
@@ -73,24 +100,26 @@ internal sealed class ReplicaMediaSource : IReplicaMediaSource, IPeerUploader, I
                 return request;
             }, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if (response is null)
-                return null;
+                return default;
+            var status = (int)response.StatusCode;
             if (isMedia)
-                return await ReadMediaAsync(response, whole, token).ConfigureAwait(false);
-            var thumb = await ReadThumbAsync(response, token).ConfigureAwait(false);
-            if (thumb is not null)
-                thumbs.Put(path, thumb.Body, thumb.ContentType);
-            return thumb;
+                return (await ReadMediaAsync(response, whole, token).ConfigureAwait(false), status);
+            var image = await ReadImageAsync(response, isView ? ReplicaMediaRules.MaxViewBytes : ReplicaMediaRules.MaxThumbBytes, token).ConfigureAwait(false);
+            // 來源離線時伺服器以縮圖代替螢幕尺寸版（帶 X-Myriagent-Fallback）：不放進快取，那台回來就看得到清楚的
+            if (image is not null && !(isView && response.Headers.Contains(MediaRelayHeaders.Fallback)))
+                thumbs.Put(path, image.Body, image.ContentType, isView ? ReplicaThumbCache.ViewTtl : ReplicaThumbCache.Ttl);
+            return (image, status);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             if (timeout.IsCancellationRequested)
                 Log.Info($"取複本的媒體逾時（{FetchTimeout.TotalSeconds:0} 秒）：{key}");
-            return null;
+            return default;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException)
         {
             Log.Info($"取複本的媒體失敗：{ex.Message}");
-            return null;
+            return default;
         }
     }
 
@@ -458,8 +487,8 @@ internal sealed class ReplicaMediaSource : IReplicaMediaSource, IPeerUploader, I
         }
     }
 
-    /// <summary>縮圖：200、PNG 或 JPEG、≤512 KB 才收</summary>
-    private static async Task<ReplicaMediaReply?> ReadThumbAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>縮圖與螢幕尺寸版：200、PNG 或 JPEG、不超過 <paramref name="max"/> 才收</summary>
+    private static async Task<ReplicaMediaReply?> ReadImageAsync(HttpResponseMessage response, long max, CancellationToken ct)
     {
         if (response.StatusCode != HttpStatusCode.OK)
             return null;
@@ -467,9 +496,9 @@ internal sealed class ReplicaMediaSource : IReplicaMediaSource, IPeerUploader, I
         if (contentType is not ("image/png" or "image/jpeg"))
             return null;
         var declared = response.Content.Headers.ContentLength;
-        if (declared > ReplicaMediaRules.MaxThumbBytes)
+        if (declared > max)
             return null;
-        var (body, more) = await ReadUpToAsync(response, ReplicaMediaRules.MaxThumbBytes, ct).ConfigureAwait(false);
+        var (body, more) = await ReadUpToAsync(response, max, ct).ConfigureAwait(false);
         if (more || (declared is { } length && length != body.LongLength))
             return null;
         return new ReplicaMediaReply(200, contentType, body, null);

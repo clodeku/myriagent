@@ -43,6 +43,9 @@ internal sealed class DeviceConnection(string connectionId, string deviceId, Act
     /// <summary>Hello 時版本閘門判成只更新（app 太舊而宣告了 update1，sync-protocol 1.4）：算在線、撤銷時一起中斷，但不是用量查詢的候選</summary>
     public bool UpdateOnly { get; } = updateOnly;
 
+    /// <summary>這條連線的 WebSocket 談成了壓縮（面板自己的流量要照壓縮後的大小扣，<see cref="StatsWireSize"/>）</summary>
+    public bool Compressed { get; init; }
+
     /// <summary>
     /// 能不能對這條連線簽信封（sync-protocol 14.4）：要有 <see cref="EnvelopeConn"/>，而且 Hello 時的身分公鑰等於目前的
     /// （<paramref name="currentHubSpki"/>）。身分金鑰輪換之後，裝置還釘著舊公鑰，送出的信封必然驗章失敗、被算成竄改；不簽，改中斷這條連線

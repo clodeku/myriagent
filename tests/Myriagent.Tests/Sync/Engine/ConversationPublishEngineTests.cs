@@ -156,7 +156,7 @@ public sealed class ConversationPublishEngineTests
         await rig.StartAsync();
 
         // WP4.7 起有盒子的引擎也宣告 media1、即時增量起也宣告 live2（這個伺服器沒有，協商出的照舊）
-        rig.H.Server.Hellos.Single().Features.Should().Equal(DeviceFeatureRules.Conv1, DeviceFeatureRules.Live1, DeviceFeatureRules.Live2, DeviceFeatureRules.Prov1, DeviceFeatureRules.Media1);
+        rig.H.Server.Hellos.Single().Features.Should().Equal(DeviceFeatureRules.Conv1, DeviceFeatureRules.Live1, DeviceFeatureRules.Live2, DeviceFeatureRules.Prov1, DeviceFeatureRules.Media1, DeviceFeatureRules.View1);
         (await rig.H.Inspect(v => v.Features)).Should().Equal(DeviceFeatureRules.Conv1, DeviceFeatureRules.Live1);
         (await rig.H.StateAsync()).Should().Be(SyncEngineState.Live);
         (await rig.H.Inspect(v => v.Store!.GetKv(SyncStoreSchema.ConvArmed))).Should().Be("1", "進 Live 的連線有 conv1");

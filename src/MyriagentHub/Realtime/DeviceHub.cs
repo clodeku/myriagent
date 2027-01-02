@@ -179,7 +179,10 @@ internal sealed partial class DeviceHub(
         // 信封的 conn 是這條連線 Hello 回應的 nonceS（sync-protocol 14.4：裝置略過 negotiate，拿不到 SignalR 的連線 id）。
         // 只更新的連線（sync-protocol 1.4）也登記：算在線、撤銷時一起中斷，但不是用量查詢的候選（ConnectionRegistry.IsSyncing）
         var connection = new DeviceConnection(Context.ConnectionId, hello.DeviceId, Context.Abort, new UpstreamContext(hello.DeviceId, null, hello.Outbox), hello.Features,
-            envelopeConn: hello.NonceS, helloHubSpki: hello.HubSpki, updateOnly: hello.UpdateOnly);
+            envelopeConn: hello.NonceS, helloHubSpki: hello.HubSpki, updateOnly: hello.UpdateOnly)
+        {
+            Compressed = WebSocketCompressionRules.IsNegotiated(Context.GetHttpContext()),
+        };
         connections.Add(connection, now);
         try
         {

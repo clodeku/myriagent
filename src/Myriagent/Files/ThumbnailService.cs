@@ -181,7 +181,10 @@ internal sealed partial class ThumbnailService : IDisposable
         using var g = Graphics.FromImage(result);
         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-        g.DrawImage(source, 0, 0, w, h);
+        // 邊緣取樣到圖外面時用鏡射的像素：不然四周一圈會變成半透明（看起來像有一圈淡邊，也會被當成有透明的圖、換不成 JPEG）
+        using var attributes = new ImageAttributes();
+        attributes.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+        g.DrawImage(source, new Rectangle(0, 0, w, h), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
         return result;
     }
 #endif

@@ -187,6 +187,8 @@ public sealed class ReplicaMediaRulesTests
         ReplicaMediaRules.RequestPath(key, MediaPurposes.Media, null).Should().Be("/api/v1/device/media/" + key + "?purpose=media");
         ReplicaMediaRules.RequestPath(key, MediaPurposes.Thumb, 160).Should().Be("/api/v1/device/media/" + key + "?purpose=thumb&s=160");
         ReplicaMediaRules.RequestPath(key, MediaPurposes.Thumb, 320).Should().Be("/api/v1/device/media/" + key + "?purpose=thumb&s=320");
+        ReplicaMediaRules.RequestPath(key, MediaPurposes.View, null).Should().Be("/api/v1/device/media/" + key + "?purpose=view");
+        ReplicaMediaRules.RequestPath(key, MediaPurposes.View, 1280).Should().BeNull();
         ReplicaMediaRules.RequestPath(key, MediaPurposes.Media, 160).Should().BeNull();
         ReplicaMediaRules.RequestPath(key, MediaPurposes.Thumb, null).Should().BeNull();
         ReplicaMediaRules.RequestPath(key, MediaPurposes.Thumb, 240).Should().BeNull();

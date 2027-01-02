@@ -164,8 +164,14 @@ internal static class DeviceFeatureRules
     /// </summary>
     public const string Mac1 = "mac1";
 
+    /// <summary>
+    /// 對話欄的圖片改送螢幕尺寸版（docs/sync-protocol.md 14.3；2027-01-02）：協商出它的連線收 <c>purpose</c> 是 <c>view</c> 的 <c>MediaRequest</c>
+    /// （舊版的桌面不認得這個用途，伺服器對它照舊要原檔），桌面也才以 <c>purpose=view</c> 向伺服器要其他電腦的圖。不對應任何 hub 方法
+    /// </summary>
+    public const string View1 = "view1";
+
     /// <summary>這版認得的功能（不認得的名稱照收、不啟用：交集裡不會有它）</summary>
-    public static IReadOnlyList<string> Known { get; } = [Conv1, Live1, Live2, Cmd1, Media1, Update1, Peer1, Prov1, Stat1, Tok1, Tok2, Log1, Hand1, Exec1, Sched1, Collab1, Xfer1, Xfer2, Desk1, Draft1, Quick1, Att1, Timed1, DeskE2e1, Ctl1, Lay1, Read1, Mac1];
+    public static IReadOnlyList<string> Known { get; } = [Conv1, Live1, Live2, Cmd1, Media1, Update1, Peer1, Prov1, Stat1, Tok1, Tok2, Log1, Hand1, Exec1, Sched1, Collab1, Xfer1, Xfer2, Desk1, Draft1, Quick1, Att1, Timed1, DeskE2e1, Ctl1, Lay1, Read1, Mac1, View1];
 
     public const int MaxFeatures = 32;
 

@@ -326,5 +326,8 @@ internal static class MediaPurposes
     /// <summary>電腦狀態面板的檔案傳輸（deviceFetch 的 xfer 參照；2026-11-09）：原檔依範圍串流，不做文字 DLP、沒有 20 MB 的上限</summary>
     public const string Transfer = "xfer";
 
-    public static IReadOnlyList<string> All { get; } = [Media, Thumb, File, Transfer];
+    /// <summary>圖片的螢幕尺寸版（<c>view1</c>；<see cref="Myriagent.Media.MediaViewRules"/>）：對話欄顯示用，一律整份、PNG 或 JPEG</summary>
+    public const string View = "view";
+
+    public static IReadOnlyList<string> All { get; } = [Media, Thumb, File, Transfer, View];
 }

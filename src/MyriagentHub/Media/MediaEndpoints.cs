@@ -15,6 +15,7 @@ namespace MyriagentHub.Media;
 /// 媒體轉送的端點（WP4.7 計畫 3.1）：
 /// <list type="bullet">
 /// <item>E1 <c>GET /m/{key}</c>、E3 <c>GET /f/{key}</c>、E2 <c>GET /t/{key}?s=160|320[&amp;v=]</c>：擁有者 cookie（GET 不改狀態，不必 CSRF 標頭）。</item>
+/// <item>E2 另收 <c>s=1280</c>、E9 另收 <c>purpose=view</c>：對話欄的螢幕尺寸版（<see cref="MediaResponder.ServeViewAsync"/>；2027-01-02）。</item>
 /// <item>E7 <c>PUT /api/v1/device/relay/{relayId}</c>：裝置回覆轉送（只收存取權杖 <c>cha_</c>，不用 cookie，所以豁免 CSRF 標頭）。</item>
 /// <item>E9 <c>GET /api/v1/device/media/{key}?purpose=media|thumb[&amp;s=]</c>：桌面複本的代理（存取權杖），邏輯同 E1／E2、一律 no-store。</item>
 /// </list>
@@ -30,7 +31,9 @@ internal static class MediaEndpoints
     {
         app.MapGet("/m/{key}", (string key, HttpContext http, MediaResponder responder) => responder.ServeOriginalAsync(http, MediaEndpointKind.Media, key))
             .RequireAuthorization(HubPolicies.Browser);
-        app.MapGet("/t/{key}", (string key, HttpContext http, MediaResponder responder) => responder.ServeThumbAsync(http, MediaEndpointKind.Thumb, key))
+        app.MapGet("/t/{key}", (string key, HttpContext http, MediaResponder responder) => http.Request.Query["s"] is { Count: 1 } size && MediaServeRules.IsViewSize(size[0])
+                ? responder.ServeViewAsync(http, MediaEndpointKind.Media, key)
+                : responder.ServeThumbAsync(http, MediaEndpointKind.Thumb, key))
             .RequireAuthorization(HubPolicies.Browser);
         app.MapGet("/f/{key}", (string key, HttpContext http, MediaResponder responder) => responder.ServeOriginalAsync(http, MediaEndpointKind.File, key))
             .RequireAuthorization(HubPolicies.Browser);
@@ -52,6 +55,7 @@ internal static class MediaEndpoints
         {
             MediaPurposes.Media => responder.ServeOriginalAsync(http, MediaEndpointKind.ReplicaMedia, key),
             MediaPurposes.Thumb => responder.ServeThumbAsync(http, MediaEndpointKind.ReplicaThumb, key),
+            MediaPurposes.View => responder.ServeViewAsync(http, MediaEndpointKind.ReplicaMedia, key),
             // 桌面遠端操作（sync-protocol 14.7）：fileFetch 的 fileRef（同 /f/）
             MediaPurposes.File => responder.ServeOriginalAsync(http, MediaEndpointKind.ReplicaFile, key),
             _ => MediaResults.Error(http, StatusCodes.Status400BadRequest, MediaApiErrors.Invalid).ExecuteAsync(http),
@@ -99,26 +103,93 @@ internal sealed class MediaResponder(MediaLookup lookup, MediaRelay relay, Thumb
                 return;
             }
 
-            var purpose = MediaLookupRules.RequestPurpose(endpoint, target.Purpose);
-            var (kind, range, suffix) = HttpRangeRules.Parse(Single(http.Request.Headers.Range), length: null);
-            switch (kind)
-            {
-                case RangeKind.Satisfiable:
-                    await ServeRangeAsync(http, endpoint, target, purpose, range.Start, range.IsOpenEnded ? null : range.End);
-                    break;
-                case RangeKind.Suffix:
-                    await ServeSuffixAsync(http, endpoint, target, purpose, suffix);
-                    break;
-                default:
-                    if (http.Request.Headers.IfNoneMatch.Count > 0 && await TryRevalidateAsync(http, endpoint, target, purpose))
-                        break;
-                    await ServeWholeAsync(http, endpoint, target, purpose);
-                    break;
-            }
+            await ServeOriginalAsync(http, endpoint, target);
         }
         catch (Exception ex) when (MediaResults.ClientGone(http, ex))
         {
             // 瀏覽器離開：轉送已在 Dispose 時收掉（裝置的 PUT 收到 410）
+        }
+    }
+
+    private async Task ServeOriginalAsync(HttpContext http, MediaEndpointKind endpoint, MediaTarget target)
+    {
+        var purpose = MediaLookupRules.RequestPurpose(endpoint, target.Purpose);
+        var (kind, range, suffix) = HttpRangeRules.Parse(Single(http.Request.Headers.Range), length: null);
+        switch (kind)
+        {
+            case RangeKind.Satisfiable:
+                await ServeRangeAsync(http, endpoint, target, purpose, range.Start, range.IsOpenEnded ? null : range.End);
+                break;
+            case RangeKind.Suffix:
+                await ServeSuffixAsync(http, endpoint, target, purpose, suffix);
+                break;
+            default:
+                if (http.Request.Headers.IfNoneMatch.Count > 0 && await TryRevalidateAsync(http, endpoint, target, purpose))
+                    break;
+                await ServeWholeAsync(http, endpoint, target, purpose);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 對話欄的螢幕尺寸版（E2 的 <c>s=1280</c>、E9 的 <c>view</c>；<see cref="MediaViewRules"/>）：快取 → 向協商出 <c>view1</c> 的來源電腦要（完整、魔數正確才寫進快取）。
+    /// 來源是舊版、離線、或回 413（動態圖、WebP 這類不縮的）時：瀏覽器照原檔給（離線、被拒時照原檔的規則退回縮圖），
+    /// 桌面複本回 413，由它自己改要原檔（它的原檔有 8 MB 一段的規則）。
+    /// 政策同原檔（Q1-A）：快取裡有也要那台最後的遠端政策准許才給
+    /// </summary>
+    public async Task ServeViewAsync(HttpContext http, MediaEndpointKind endpoint, string key)
+    {
+        try
+        {
+            if (await FindAsync(http, endpoint, key) is not { } target)
+            {
+                await NotFoundAsync(http);
+                return;
+            }
+
+            // 抽屜的參照是同一個路徑、內容會變：不快取（縮圖靠網址裡的修改時間分辨，這裡沒有）
+            var cacheable = MediaRefPurposes.IsItem(target.Purpose);
+            if (cacheable && cache.TryReadView(target.Key) is { } cached && lookup.AllowsOriginals(target.DeviceId))
+            {
+                await WriteThumbAsync(http, endpoint, cached, BlobInspectRules.ThumbnailType(cached)!);
+                return;
+            }
+
+            if (relay.Supports(target.DeviceId, DeviceFeatureRules.View1))
+            {
+                using var outcome = await relay.StartAsync(target.DeviceId, target.Ref, MediaPurposes.View, range: null, MediaViewRules.MaxBytes, http.RequestAborted);
+                if (outcome is { Failure: RelayFailure.None, Reply: { Status: StatusCodes.Status200OK } reply })
+                {
+                    var data = await ReadAllAsync(outcome.Body!, reply.BodyLength, http.RequestAborted);
+                    if (data is null || BlobInspectRules.ThumbnailType(data) is not { } type)
+                    {
+                        log.LogWarning("來源電腦的螢幕尺寸版不完整或不是 PNG／JPEG：{Key}", target.Key);
+                        await MediaResults.Error(http, StatusCodes.Status502BadGateway, MediaApiErrors.BadGateway).ExecuteAsync(http);
+                        return;
+                    }
+
+                    if (peerFlows is not null && http.User.FindFirst(HubClaims.DeviceId)?.Value is { } requester)
+                        peerFlows.Add(target.DeviceId, requester, DeviceFlowRules.KindMedia, data.Length);
+                    if (cacheable)
+                        await cache.WriteViewAsync(target.Key, data, CancellationToken.None);
+                    await WriteThumbAsync(http, endpoint, data, type);
+                    return;
+                }
+
+                if (outcome is not { Failure: RelayFailure.None, Reply.Status: StatusCodes.Status413PayloadTooLarge })
+                {
+                    await FailAsync(http, endpoint, target, outcome);
+                    return;
+                }
+            }
+
+            if (endpoint == MediaEndpointKind.ReplicaMedia)
+                await MediaResults.Error(http, StatusCodes.Status413PayloadTooLarge, MediaApiErrors.TooLarge).ExecuteAsync(http);
+            else
+                await ServeOriginalAsync(http, endpoint, target);
+        }
+        catch (Exception ex) when (MediaResults.ClientGone(http, ex))
+        {
         }
     }
 

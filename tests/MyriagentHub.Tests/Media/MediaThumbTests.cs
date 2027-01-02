@@ -1,6 +1,7 @@
 using System.Net;
 using Myriagent.Media;
 using Myriagent.Sync;
+using MyriagentHub.Data;
 using MyriagentHub.Media;
 using MyriagentHub.Realtime;
 
@@ -30,10 +31,11 @@ public sealed class MediaThumbTests
 
         public string Conversation { get; }
 
-        public static async Task<Scene> StartAsync(bool serve = true)
+        /// <param name="view">假電腦會做對話欄的螢幕尺寸版（宣告 view1）</param>
+        public static async Task<Scene> StartAsync(bool serve = true, bool view = false)
         {
             var host = await MediaHost.StartAsync();
-            var device = await FakeMediaDevice.ConnectAsync(host);
+            var device = await FakeMediaDevice.ConnectAsync(host, features: view ? [DeviceFeatureRules.Conv1, DeviceFeatureRules.Media1, DeviceFeatureRules.View1] : null);
             if (serve)
                 device.Serve();
             var owner = await host.OwnerAsync();
@@ -355,6 +357,97 @@ public sealed class MediaThumbTests
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await MediaHost.ErrorAsync(response)).Should().Be("policy");
+    }
+
+    // ── 對話欄的螢幕尺寸版（2027-01-02；/t/{key}?s=1280、E9 的 purpose=view） ──
+
+    /// <summary>假電腦的回覆：view 給 <paramref name="view"/>（null＝413，不能縮的格式），其他照檔案</summary>
+    private static void ServeWithView(Scene scene, byte[]? view) => scene.ServeWithThumbs(request => request.Purpose != MediaPurposes.View ? null
+        : view is null ? new FakeReply(413, Error: MediaErrorCodes.TooLarge)
+        : FakeReply.For(new FakeMediaFile(view, "image/png"), request));
+
+    private static string[] PurposesOf(Scene scene) => scene.Device.Seen.Select(r => r.Purpose).ToArray();
+
+    [Fact]
+    public async Task 螢幕尺寸版_要一次之後從快取_那台離線也給_政策關掉就不給()
+    {
+        await using var scene = await Scene.StartAsync(serve: false, view: true);
+        var view = MediaBytes.Jpeg(700 * 1024);
+        var sha = await scene.StoreThumbAsync(MediaBytes.Png(800));
+        var key = await scene.AddAsync(new FakeMediaFile(MediaBytes.Random(5000), "image/png"), thumbBlob: sha);
+        ServeWithView(scene, view);
+
+        using (var first = await scene.Owner.SendAsync(MediaBrowser.Get("/t/" + key + "?s=1280", "bytes=0-0", fetchDest: "image")))
+        {
+            first.StatusCode.Should().Be(HttpStatusCode.OK, "一律整份，不看 Range");
+            MediaBrowser.Header(first, "Content-Type").Should().Be("image/jpeg", "型別照內容的魔數，不照電腦宣告的");
+            MediaBrowser.Header(first, "Cache-Control").Should().Be("private, max-age=300");
+            MediaBrowser.Header(first, "Content-Security-Policy").Should().Be(MediaHeaderRules.MediaCsp);
+            (await first.Content.ReadAsByteArrayAsync()).Should().Equal(view);
+        }
+
+        PurposesOf(scene).Should().Equal(MediaPurposes.View);
+        scene.Device.Seen.Single().Range.Should().BeNull();
+        await scene.GoOfflineAsync();
+        using (var second = await scene.Owner.SendAsync(MediaBrowser.Get("/t/" + key + "?s=1280")))
+            (await second.Content.ReadAsByteArrayAsync()).Should().Equal(view, "看過一次之後不必再問那台");
+
+        await scene.Host.Services.GetRequiredService<SyncWriter>().WriteAsync(tx =>
+        {
+            tx.Execute("UPDATE device_streams SET policy_json = '{\"remoteControlLevel\":\"Off\",\"allowRemoteFullAccess\":false}' WHERE device_id = $d", ("$d", scene.Device.Id));
+            return 0;
+        });
+        using var off = await scene.Owner.SendAsync(MediaBrowser.Get("/t/" + key + "?s=1280", fetchDest: "image"));
+        MediaBrowser.Header(off, MediaRelayHeaders.Fallback).Should().Be("thumb", "那台關掉遠端之後，之前看過的清楚版本也不給，只剩縮圖");
+        scene.Device.Seen.Should().HaveCount(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task 螢幕尺寸版_不能縮的或那台是舊版_瀏覽器在同一個網址拿到原檔(bool view1)
+    {
+        await using var scene = await Scene.StartAsync(serve: false, view: view1);
+        var gif = MediaBytes.Random(5000);
+        var key = await scene.AddAsync(new FakeMediaFile(gif, "image/gif"));
+        ServeWithView(scene, null);
+
+        using var response = await scene.Owner.SendAsync(MediaBrowser.Get("/t/" + key + "?s=1280", fetchDest: "image"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        MediaBrowser.Header(response, "Content-Type").Should().Be("image/gif");
+        (await response.Content.ReadAsByteArrayAsync()).Should().Equal(gif);
+        PurposesOf(scene).Should().StartWith(view1 ? [MediaPurposes.View, MediaPurposes.Media] : [MediaPurposes.Media], "舊版的電腦不認得 view，不送給它");
+        scene.Host.Services.GetRequiredService<ThumbCache>().TryReadView(key).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task 螢幕尺寸版_複本代理_不能縮的回413由桌面自己要原檔_不是圖片的回502()
+    {
+        await using var scene = await Scene.StartAsync(serve: false, view: true);
+        var png = MediaBytes.Png(2000);
+        var good = await scene.AddAsync(new FakeMediaFile(MediaBytes.Random(100), "image/png"));
+        var gif = await scene.AddAsync(new FakeMediaFile(MediaBytes.Random(100), "image/gif"));
+        var bad = await scene.AddAsync(new FakeMediaFile(MediaBytes.Random(100), "image/png"));
+        scene.ServeWithThumbs(request => request.Purpose != MediaPurposes.View ? null
+            : gif.EndsWith(request.Ref, StringComparison.Ordinal) ? new FakeReply(413, Error: MediaErrorCodes.TooLarge)
+            : FakeReply.For(new FakeMediaFile(good.EndsWith(request.Ref, StringComparison.Ordinal) ? png : MediaBytes.Text(300), "image/png"), request));
+        await using var replica = await FakeMediaDevice.ConnectAsync(scene.Host);
+        using var client = scene.Host.Client();
+
+        async Task<(HttpStatusCode Status, byte[] Body, string Cache)> GetAsync(string key)
+        {
+            using var response = await client.SendAsync(MediaHost.Device(HttpMethod.Get, "/api/v1/device/media/" + key + "?purpose=view", replica.AccessToken));
+            return (response.StatusCode, await response.Content.ReadAsByteArrayAsync(), MediaBrowser.Header(response, "Cache-Control"));
+        }
+
+        var ok = await GetAsync(good);
+        (ok.Status, ok.Cache).Should().Be((HttpStatusCode.OK, "no-store"));
+        ok.Body.Should().Equal(png);
+        (await GetAsync(gif)).Status.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        (await GetAsync(bad)).Status.Should().Be(HttpStatusCode.BadGateway);
+        PurposesOf(scene).Should().OnlyContain(p => p == MediaPurposes.View);
+        scene.Host.Services.GetRequiredService<ThumbCache>().TryReadView(bad).Should().BeNull();
     }
 
     [Fact]

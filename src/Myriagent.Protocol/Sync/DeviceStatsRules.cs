@@ -70,6 +70,9 @@ internal static class DeviceStatsRules
     /// <summary>伺服器：同一條連線兩次至少隔多久（比 2 秒短，容許計時誤差與網路抖動）；更密的不採用、照樣回 watched</summary>
     public const long MinPublishGapMs = 1_000;
 
+    /// <summary>有別人在等的改變（傳來的檔收完了）提早送時，和上一次至少隔這麼久：比 <see cref="MinPublishGapMs"/> 多一點，網路的快慢不一時才不會被當成太密而丟掉</summary>
+    public static readonly TimeSpan EarlyPublishGap = TimeSpan.FromMilliseconds(1_200);
+
     /// <summary>伺服器：一台多久沒送就從看板拿掉（沒人看時 10 秒一次，留兩次的餘裕）</summary>
     public const long StaleAfterMs = 35_000;
 

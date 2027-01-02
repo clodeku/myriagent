@@ -20,6 +20,7 @@ namespace Myriagent.Sync;
 /// <item>每次連線 new 一個 HubConnection，不用自動重連與 stateful reconnect（重連狀態機在引擎）；KeepAlive／ServerTimeout 用預設值（15／30 秒，配合伺服器）。</item>
 /// <item>只用 WebSockets、略過 negotiate；自訂 WebSocketFactory：權杖只放 Authorization 標頭（不設 AccessTokenProvider，不進查詢字串）、
 /// 不送 Origin、HTTP/1.1、收集升級失敗的 HTTP 狀態（401／403），TLS 交握時記下葉憑證算 SPKI 雜湊（Hello 的 observedSpkiSha256）。</item>
+/// <item>提出 WebSocket 壓縮（2027-01-02；<see cref="Deflate"/>）：新的伺服器接受，舊的不理、照舊不壓。</item>
 /// <item>憑證：正式環境照 WebPKI 驗；驗不過的只有開發信任（<see cref="DevTrustRules.AcceptCertificate"/>）時接受。</item>
 /// <item>伺服器→裝置的處理常式在 StartAsync 之前登記，只把訊息交給這條連線的 <see cref="ISyncSessionEvents"/>。</item>
 /// <item>hub 方法的錯誤以 <see cref="SyncFailureRules"/> 分類成 <see cref="SyncTransportException"/>。</item>
@@ -78,6 +79,12 @@ internal sealed class SignalRSyncTransport(TimeSpan? connectTimeout = null) : IS
         }
     }
 
+    /// <summary>
+    /// permessage-deflate，兩個方向都不保留前後訊息的字典：每則訊息各自壓縮，能從長度推敲的只有同一則裡的東西（裝置權杖在升級的標頭，短效的存取權杖自己一則），
+    /// 連線閒著時也不必留著壓縮的狀態。選項每條連線一份（<see cref="ClientWebSocketOptions"/> 會握著它）
+    /// </summary>
+    internal static WebSocketDeflateOptions Deflate() => new() { ClientContextTakeover = false, ServerContextTakeover = false };
+
     /// <summary>一條連線的 WebSocket 工廠：擷取到的憑證 SPKI 與升級的 HTTP 狀態存在它身上</summary>
     private sealed class SocketFactory(SyncConnectRequest request)
     {
@@ -101,6 +108,7 @@ internal sealed class SignalRSyncTransport(TimeSpan? connectTimeout = null) : IS
             socket.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
             socket.Options.SetRequestHeader("Authorization", "Bearer " + request.DeviceToken);
             socket.Options.RemoteCertificateValidationCallback = Validate;
+            socket.Options.DangerousDeflateOptions = Deflate();
             try
             {
                 await socket.ConnectAsync(context.Uri, ct);
