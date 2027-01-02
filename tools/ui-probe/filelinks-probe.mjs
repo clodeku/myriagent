@@ -31,17 +31,14 @@ try {
     onPost: (m, host) => { if (m.cmd === 'open') host.send(LF.localMessage(now, m.conversationId, '下載與預覽', { items: items(false) })); },
   });
   await desktop.page.getByRole('link', { name: '下載完整 PowerPoint' }).click();
-  await desktop.page.locator('.dlg-local-file').waitFor();
-  await desktop.page.screenshot({ path: new URL('desktop-powerpoint.png', out).pathname.replace(/^\/(\w:)/, '$1'), animations: 'disabled' });
-  await desktop.page.locator('[data-field="localFileSave"]').click();
-  assert.ok(await HP.until(() => desktop.host.posted.find((m) => m.cmd === 'saveFile' && m.path === pptx && m.conversationId === 'c1')));
-  checks.push('桌面 PowerPoint 另存新檔保留完整中文路徑與對話');
-  await desktop.page.locator('.dlg-local-file').waitFor({ state: 'detached' });
+  // Word、Excel、PowerPoint、PDF 直接交給預設程式，不問另存或開啟（2026-11-05）
+  const opens = () => desktop.host.posted.filter((m) => m.cmd === 'openPath' && m.path === pptx && m.conversationId === 'c1').length;
+  assert.ok(await HP.until(() => opens() === 1));
+  assert.equal(await desktop.page.locator('.dlg-local-file').count(), 0);
+  checks.push('桌面 PowerPoint 直接用預設程式開啟，保留完整中文路徑與對話');
   await desktop.page.getByRole('link', { name: '下載完整 PowerPoint' }).click({ button: 'middle' });
-  await desktop.page.locator('[data-field="localFileOpen"]').click();
-  assert.ok(await HP.until(() => desktop.host.posted.find((m) => m.cmd === 'openPath' && m.path === pptx && m.conversationId === 'c1')));
-  checks.push('桌面中鍵與預設程式開啟使用相同檔案');
-  await desktop.page.locator('.dlg-local-file').waitFor({ state: 'detached' });
+  assert.ok(await HP.until(() => opens() === 2));
+  checks.push('桌面中鍵與一般點擊開啟相同檔案');
   await desktop.page.route(HP.DESKTOP_ORIGIN + '/media?*', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: renderImage('預覽範例', 1280, 720) }));
   await desktop.page.getByRole('link', { name: '查看整體視覺預覽' }).click();
   await desktop.page.waitForFunction(() => document.querySelector('.lb-img')?.naturalWidth > 0);
@@ -86,23 +83,26 @@ try {
     },
   });
   // 伺服器對二進位檔回 attachment；<img> 照樣顯示
+  const fetched = [];
+  web.page.on('request', (q) => { if (new URL(q.url()).pathname === '/f/artifact-jpg') fetched.push(q.resourceType()); });
   await web.page.route(HP.ORIGIN + '/f/artifact-jpg', (route) => route.fulfill({ status: 200, headers: { 'Content-Type': 'image/png',
     'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('水彩書法版_整體預覽.jpg'), 'Cache-Control': 'no-store' }, body: renderImage('網頁預覽', 1280, 720) }));
-  await web.page.getByRole('link', { name: '下載完整 PowerPoint' }).click();
-  await web.page.locator('[data-field="fileRefOpen"]').waitFor();
+  // 瀏覽器版在電腦上：拿到短效網址就直接下載，不問（2026-11-05）
+  await web.page.route(HP.ORIGIN + '/f/artifact-1', (route) => route.fulfill({ status: 200, headers: { 'Content-Type': 'application/octet-stream',
+    'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('繽紛水彩書法版.pptx'), 'Cache-Control': 'no-store' }, body: Buffer.alloc(64) }));
+  const [deck] = await Promise.all([web.page.waitForEvent('download'), web.page.getByRole('link', { name: '下載完整 PowerPoint' }).click()]);
   assert.equal(web.hub.cmds('fileFetch')[0].cmd.path, pptx);
   assert.equal(web.hub.cmds('fileFetch')[0].cmd.conversationId, id);
-  await web.page.screenshot({ path: new URL('web-powerpoint.png', out).pathname.replace(/^\/(\w:)/, '$1'), animations: 'disabled' });
-  checks.push('網頁 PowerPoint 連結要求對話所在電腦的檔案，取得短效下載連結');
-  assert.match(await web.page.locator('[data-field="fileRefInfo"]').textContent(), /43(\.0)? MB/);
-  assert.equal(new URL(await web.page.locator('[data-field="fileRefOpen"]').getAttribute('href'), HP.ORIGIN).pathname, '/f/artifact-1');
-  checks.push('網頁 43 MB 的簡報照實顯示大小，「開啟」指向短效下載網址');
-  await web.page.keyboard.press('Escape');
+  assert.equal(new URL(deck.url()).pathname, '/f/artifact-1');
+  assert.equal(deck.suggestedFilename(), '繽紛水彩書法版.pptx');
+  checks.push('網頁 PowerPoint 連結要求對話所在電腦的檔案，拿到短效網址就直接下載');
   await web.page.locator('.dlg-file-ref').waitFor({ state: 'detached' });
   await web.page.getByRole('link', { name: '查看整體視覺預覽' }).click();
   await web.page.waitForFunction(() => document.querySelector('.lb-img')?.naturalWidth > 0);
   assert.equal(web.hub.cmds('fileFetch')[1].cmd.path, jpg);
-  assert.equal(new URL(await web.page.locator('.lb-img').getAttribute('src'), HP.ORIGIN).pathname, '/f/artifact-jpg');
+  // 燈箱自己抓下來、邊收邊顯示進度（imageload.js，2027-01-02）：圖片用的是 blob: 網址，抓的是短效網址
+  assert.match(await web.page.locator('.lb-img').getAttribute('src'), /^blob:/);
+  assert.ok(fetched.length === 1, '只抓一次');
   await web.page.locator('.dlg-file-ref').waitFor({ state: 'detached', timeout: 3000 }); // 拿到網址就關掉讀取中的框（淡出後移除）
   const save = web.page.locator('.lb [data-field="mediaSave"]');
   assert.ok(await save.isVisible(), '網頁燈箱顯示「下載」');

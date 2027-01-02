@@ -1775,6 +1775,180 @@ async function runMobileLightboxLight() {
   await HP.closePage(app);
 }
 
+/** 頁面裡的假下載：/m/ 的 fetch 由測試一步一步回應（標頭、推位元組、斷線）；內容是真的 PNG 後面補零到 total 個位元組 */
+const DOWNLOAD_STUB = () => {
+  if (window !== top) return;
+  const calls = [];
+  window.__dl = {
+    calls, body: null,
+    list: () => calls.map((c) => ({ path: c.path, range: c.range, aborted: c.signal.aborted })),
+    fill: (b64, total) => { const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); const b = new Uint8Array(total); b.set(raw); window.__dl.body = b; },
+    /** 第 i 個請求回標頭（帶 Range 的回 206） */
+    head: (i, end) => {
+      const c = calls[i], n = window.__dl.body.length;
+      const m = /^bytes=(\d+)-(\d*)$/.exec(c.range || '');
+      c.at = m ? Number(m[1]) : 0;
+      c.end = m ? Math.min(end ?? n - 1, m[2] ? Number(m[2]) : n - 1, n - 1) : n - 1;
+      const headers = { 'Content-Type': 'image/png', 'Content-Length': String(c.end - c.at + 1) };
+      if (m) headers['Content-Range'] = 'bytes ' + c.at + '-' + c.end + '/' + n;
+      c.resolve(new Response(new ReadableStream({ start(x) { c.ctl = x; } }), { status: m ? 206 : 200, headers }));
+    },
+    /** 推到第 to 個位元組（不含）；推到底就收尾 */
+    push: (i, to) => { const c = calls[i]; c.ctl.enqueue(window.__dl.body.slice(c.at, to)); c.at = to; if (to > c.end) c.ctl.close(); },
+    fail: (i) => calls[i].ctl.error(new TypeError('network')),
+  };
+  const real = window.fetch;
+  window.fetch = (url, opt = {}) => {
+    const u = new URL(url, location.href);
+    if (!u.pathname.startsWith('/m/')) return real.call(window, url, opt);
+    return new Promise((resolve, reject) => {
+      const c = { path: u.pathname, range: (opt.headers && opt.headers.Range) || null, signal: opt.signal, resolve, ctl: null };
+      opt.signal.addEventListener('abort', () => { const e = new DOMException('aborted', 'AbortError'); reject(e); try { if (c.ctl) c.ctl.error(e); } catch { /* 已經收完 */ } });
+      calls.push(c);
+    });
+  };
+};
+
+/** 燈箱載入中的樣子（收起來時 open 是 false 或 loading 是 null） */
+const lbLoading = (page) => page.evaluate(() => {
+  const lb = document.querySelector('.lb:not(.leaving)');
+  if (!lb) return { open: false };
+  const box = lb.querySelector('.lb-loading');
+  const shown = (q) => { const n = lb.querySelector(q); return !!n && n.getClientRects().length > 0 && getComputedStyle(n).visibility === 'visible'; };
+  const img = lb.querySelector('.lb-img');
+  return {
+    open: true, count: lb.querySelector('.lb-count').textContent, zoom: shown('.lb-zoom') ? lb.querySelector('.lb-zoom').textContent : null, info: lb.querySelector('.lb-res').textContent,
+    error: shown('.lb-error'), img: img.style.visibility === 'hidden' || !img.naturalWidth ? null : { w: img.naturalWidth, src: (img.getAttribute('src') || '').slice(0, 5) },
+    loading: box.hidden ? null : { spin: shown('.spin'), pct: shown('.lb-pct') ? lb.querySelector('.lb-pct').textContent : null, size: lb.querySelector('.lb-size').textContent,
+      bar: shown('.lb-prog') ? Math.round(lb.querySelector('.lb-prog > i').getBoundingClientRect().width / lb.querySelector('.lb-prog').getBoundingClientRect().width * 100) : null,
+      now: lb.querySelector('.lb-prog').getAttribute('aria-valuenow') },
+  };
+});
+
+/**
+ * 圖片載入時顯示下載進度與檔案大小（imageload.js）。手機：還沒收到時轉圈、收到之後百分比＋進度條＋
+ * 「已收到 / 檔案大小」、上一張的縮放倍率不留在畫面上（看起來像進度）；斷線從斷掉的位置接著要；看著的好了才預先載下一張、一次一張；
+ * 換到正在預先載的那張接著它的進度、不重新要；開著時對話欄的原圖先停下、關掉再接著載，在途的下載停下
+ */
+async function runLightboxProgress() {
+  const id = LF.CONV.idle;
+  const MB = 1024 * 1024, TOTAL = 6 * MB;
+  const image = png(1600, 1200).toString('base64');
+  const body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"><rect width="1600" height="1200" fill="#3a6"/></svg>');
+  const shots = [0, 1, 2, 3].map((k) => ({ url: '/m/d_A-shot' + k, kind: 'image', name: '示範圖片_' + (k + 1) + '.jpg' }));
+  let release = null;
+  const hang = new Promise((r) => { release = r; }); // 對話欄的原圖一直載不完
+  let asked = 0, cancelled = 0;
+  const app = await openWithLayout('lightbox-progress', layoutOf([[[id], id]]), {
+    open: {
+      vp: { w: 390, h: 844 }, hasTouch: true, userAgent: IPHONE_UA, initScript: DOWNLOAD_STUB,
+      hub: (hub) => hub.onCmd('open', (cmd) => ({ push: [LF.conversationMessage(NOW, cmd.conversationId, TITLE_OF[cmd.conversationId] || '對話',
+        { items: [{ id: 'g1', kind: 'Assistant', status: 'Done', time: NOW - 1000, seq: 1, html: '<p>四張示範圖片：</p>', media: shots }] })] })),
+      media: async (p) => {
+        if (/^\/t\/d_A-shot/.test(p)) return { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=300' }, body };
+        if (!/^\/m\/d_A-shot/.test(p)) return null;
+        asked++;
+        await hang;
+        return { status: 200, headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' }, body };
+      },
+    },
+  });
+  const { page } = app;
+  page.on('requestfailed', (q) => { if (/\/m\/d_A-shot/.test(q.url())) cancelled++; });
+  await waitLoaded(app, [id]);
+  if (await page.evaluate(() => { const b = document.querySelector('#btnSidebar'); return b && b.getAttribute('aria-expanded') !== 'false' && !!document.querySelector('.sidebar')?.getClientRects().length; })) await page.click('#btnSidebar');
+  await page.evaluate(({ b, n }) => window.__dl.fill(b, n), { b: image, n: TOTAL });
+  await until(async () => (asked >= 4 ? true : null), 4000);
+  const dl = (fn, ...a) => page.evaluate(({ fn: f, a: x }) => window.__dl[f](...x), { fn, a });
+  const st = async (ok, ms = 3000) => (await until(async () => { const v = await lbLoading(page); return ok(v) ? v : null; }, ms)) || lbLoading(page);
+  const r = { askedBehind: asked };
+  await page.locator(itemSel(id, 'g1') + ' .media .mimg').nth(1).tap();
+  // 1. 還沒收到：轉圈與說明
+  r.wait = await st((v) => v.open && v.loading && v.loading.size);
+  r.calls1 = await dl('list');
+  r.cancelledBehind = (await until(async () => (cancelled >= 4 ? cancelled : null), 2000)) || cancelled;
+  // 2. 收到四分之一
+  await dl('head', 0);
+  await dl('push', 0, 1.5 * MB);
+  r.quarter = await st((v) => v.loading && v.loading.pct === '25%');
+  await sleep(250); // 淡入
+  await shot(app, 'hub-mobile-lightbox-progress');
+  // 3. 斷線：說一聲，從斷掉的位置接著要
+  await dl('fail', 0);
+  r.broken = await st((v) => v.loading && /連線中斷/.test(v.loading.size));
+  await shot(app, 'hub-mobile-lightbox-progress-retry');
+  await until(async () => ((await dl('list')).length > 1 ? true : null), 3000);
+  await dl('head', 1);
+  await dl('push', 1, 4.5 * MB);
+  r.later = await st((v) => v.loading && v.loading.pct === '75%');
+  const before = await dl('list');
+  await dl('push', 1, TOTAL);
+  r.done = await st((v) => v.img);
+  // 4. 好了才預先載下一張，一次一張
+  await until(async () => ((await dl('list')).length > 2 ? true : null), 3000);
+  await sleep(200);
+  r.calls2 = await dl('list');
+  await dl('head', 2);
+  await dl('push', 2, 3 * MB);
+  // 5. 換到它：接著它的進度
+  await page.tap('.lb .lb-nav.next');
+  r.next = await st((v) => v.loading && v.loading.pct === '50%');
+  await sleep(150);
+  r.calls3 = await dl('list');
+  // 6. 關掉：在途的停下，對話欄的原圖接著載
+  const askedBefore = asked;
+  await page.tap('.lb .lb-close');
+  await until(async () => ((await lbLoading(page)).open ? null : true), 2000);
+  r.calls4 = await dl('list');
+  r.resumedBehind = ((await until(async () => (asked > askedBefore ? asked - askedBefore : null), 3000)) || 0);
+  release();
+  const path = (k) => '/m/d_A-shot' + k;
+  check('hubMobileLightboxProgress', r.askedBehind === 4 && r.cancelledBehind >= 4
+    && r.wait.loading.spin && r.wait.loading.pct === null && r.wait.loading.size === '正在取得圖片…' && r.wait.zoom === null
+    && r.calls1.length === 1 && r.calls1[0].path === path(1) && r.calls1[0].range === null
+    && !r.quarter.loading.spin && r.quarter.loading.size === '1.5 / 6.0 MB' && r.quarter.loading.bar === 25 && r.quarter.loading.now === '25' && r.quarter.zoom === null
+    && r.broken.loading.size === '1.5 / 6.0 MB・連線中斷，接著下載…' && r.broken.loading.pct === '25%'
+    && before.length === 2 && before[1].range === 'bytes=' + 1.5 * MB + '-' && r.later.loading.size === '4.5 / 6.0 MB'
+    && !!r.done.img && r.done.img.w === 1600 && r.done.img.src === 'blob:' && r.done.loading === null && /^\d+%$/.test(r.done.zoom || '') && !r.done.error
+    && r.calls2.length === 3 && r.calls2[2].path === path(2)
+    && !!r.next.loading && r.next.loading.size === '3.0 / 6.0 MB' && r.next.zoom === null && r.calls3.length === 3
+    && r.calls4[2].aborted && r.calls4.length === 3 && r.resumedBehind > 0, r);
+  await HP.closePage(app);
+}
+
+/** 桌面看其他電腦的圖片：宿主一次最多給 8 MB，一段一段要、每段更新進度；好了之後左上寫解析度與檔案大小 */
+async function runDesktopLightboxProgress() {
+  const MB = 1024 * 1024, TOTAL = 12 * MB;
+  const app = await openDesktopLive('desktop-lightbox-progress', { init: { layout: desktopLayout(['c1']) }, vp: { w: 1440, h: 900 } });
+  const { page } = app;
+  await page.evaluate(DOWNLOAD_STUB);
+  await page.evaluate(({ b, n }) => window.__dl.fill(b, n), { b: png(1600, 1200).toString('base64'), n: TOTAL });
+  const dl = (fn, ...a) => page.evaluate(({ fn: f, a: x }) => window.__dl[f](...x), { fn, a });
+  await page.evaluate(async () => { const v = await import(new URL('viewer.js', document.querySelector('script[type=module]').src).href); v.openLightbox([{ url: location.origin + '/m/d_A-shot1', name: '別台的圖.png' }], 0); });
+  const seen = [];
+  for (let i = 0, at = 0; at < TOTAL && i < 12; i++) {
+    await until(async () => ((await dl('list')).length > i ? true : null), 3000);
+    const c = (await dl('list'))[i];
+    const [, a, b] = /^bytes=(\d+)-(\d+)$/.exec(c.range || '') || [];
+    if (Number(a) !== at) break;
+    await dl('head', i, at + 8 * MB - 1);
+    at = Math.min(Number(b), at + 8 * MB - 1, TOTAL - 1) + 1;
+    await dl('push', i, at);
+    if (i === 0) {
+      await until(async () => { const v = await lbLoading(page); return v.loading && v.loading.pct ? true : null; }, 2000);
+      await sleep(250);
+      await shot(app, 'desktop-lightbox-progress');
+    }
+    const v = await lbLoading(page);
+    seen.push({ range: c.range, size: v.loading && v.loading.size });
+  }
+  const done = await until(async () => { const v = await lbLoading(page); return v.img ? v : null; }, 4000);
+  await shot(app, 'desktop-lightbox-progress-done');
+  check('desktopLightboxProgress', seen.length >= 3 && seen[0].range === 'bytes=0-' + (MB - 1) && seen[0].size === '1.0 / 12.0 MB' && !!done && done.img.src === 'blob:' && done.info === '1600 × 1200・PNG・12.0 MB' && !!done.zoom,
+    { seen, done });
+  await HP.closePage(app);
+}
+
 async function runTabletLightbox() {
   // 平板（1024×768、觸控，側欄照常顯示）：不是手機寬度也一樣能捏合
   const id = LF.CONV.idle;
@@ -7617,6 +7791,8 @@ const SCENARIOS = [
   { checks: ['hubMobileComposer', 'hubMobileDeviceName', 'hubMobileEnterNewline', 'hubMobileSendApart', 'hubMobileMenuNoKeyboard', 'hubMobileEnterOwnSetting'], run: runMobileComposer },
   { checks: ['hubMobileLightboxTouch'], run: runMobileLightbox },
   { checks: ['hubMobileLightboxLight', 'hubLightboxCrashCrumb'], run: runMobileLightboxLight },
+  { checks: ['hubMobileLightboxProgress'], run: runLightboxProgress },
+  { checks: ['desktopLightboxProgress'], run: runDesktopLightboxProgress },
   { checks: ['hubTabletLightboxTouch'], run: runTabletLightbox },
   { checks: ['hubTabletAcctsFolded', 'hubTabletSwipePanels'], run: runTabletPanels },
   { checks: ['desktopTabletAcctsFolded', 'desktopTouchSwipePanels'], run: runDesktopTouchPanels },

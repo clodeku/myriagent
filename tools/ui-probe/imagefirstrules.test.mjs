@@ -44,6 +44,21 @@ test('正在載而捲走的：沒有人等就讓它載完，有人等就取消�
   assert.deepEqual(q.step(), { start: ['a'], cancel: [] }, '取消過的之後看得到可以再排');
 });
 
+test('燈箱開著：正在載的全部取消、不開始新的；關掉之後看得到的接著載', () => {
+  const q = new OriginalQueue(2);
+  q.enter('a'); q.enter('b'); q.enter('c');
+  q.step(); // c、b 在載，a 在等
+  q.leave('c'); // 正在載而捲走的
+  assert.deepEqual(q.hold().sort(), ['b', 'c']);
+  q.enter('d');
+  assert.deepEqual(q.step(), { start: [], cancel: [] });
+  assert.equal(q.has('c'), false, '捲走的不排回去');
+  q.release();
+  assert.deepEqual(q.step(), { start: ['d', 'b'], cancel: [] });
+  q.finish('d');
+  assert.deepEqual(q.step(), { start: ['a'], cancel: [] });
+});
+
 test('剛載過的原圖在快取的期限內直接用，過了照樣先放縮圖', () => {
   const r = new RecentOriginals();
   r.add('/m/a', 1000);

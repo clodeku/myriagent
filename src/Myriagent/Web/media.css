@@ -130,6 +130,15 @@
 .lb-nav .ic { width: 20px; height: 20px; }
 .lb-loading, .lb-error { position: absolute; inset: 48px 0 0; display: flex; align-items: center; justify-content: center; gap: 8px; color: #b5b5b5; pointer-events: none; }
 .lb-loading .spin { width: 20px; height: 20px; color: #d0d0d0; }
+/* 圖片下載的進度（viewer.js 的 paint）：百分比、進度條、「已收到 / 檔案大小」。晚一點點才淡入：快取裡的圖馬上就好，不閃一下 */
+.lb-loading { flex-direction: column; gap: 12px; transition: opacity 120ms ease 120ms; }
+@starting-style { .lb-loading { opacity: 0; } }
+.lb-pct { font-size: 30px; line-height: 1; font-weight: 600; color: #f2f2f2; font-variant-numeric: tabular-nums; }
+.lb-prog { width: min(220px, 56vw); height: 4px; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, .16); }
+.lb-prog > i { display: block; height: 100%; border-radius: 2px; background: #f2f2f2; transform: scaleX(0); transform-origin: 0 50%; }
+.lb-size { min-height: 18px; font-size: 13px; line-height: 18px; color: #c9c9c9; font-variant-numeric: tabular-nums; }
+/* 還沒載好時工具列的縮放倍率是上一張的（看起來像下載的百分比），先藏起來、位置留著 */
+.lb.loading :is(.lb-zoom, .lb-zbtn, .lb-div) { visibility: hidden; }
 .vp-stage { touch-action: none; position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px 32px 32px; }
 .vp-video { width: min(1280px, 100%); max-height: 100%; border-radius: 8px; background: #000; box-shadow: 0 18px 52px rgba(0, 0, 0, .6); outline: none; }
 .vp-ic { width: 16px; height: 16px; color: #9a9a9a; align-self: center; }

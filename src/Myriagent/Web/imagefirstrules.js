@@ -41,7 +41,24 @@ export class OriginalQueue {
     this.max = max;
     this.waiting = [];
     this.active = new Map(); // 正在載的 → 還看不看得到
+    this.held = false;
   }
+
+  /**
+   * 先停著（燈箱開著：對話欄被整個蓋住，網路要讓給正在看的那張）：回傳正在載的，呼叫端取消它們；看得到的排回去，release 之後 step() 再開始
+   */
+  hold() {
+    this.held = true;
+    const cancel = [];
+    for (const [key, near] of this.active) {
+      cancel.push(key);
+      if (near) this.waiting.push(key);
+    }
+    this.active.clear();
+    return cancel;
+  }
+
+  release() { this.held = false; }
 
   has(key) { return this.active.has(key) || this.waiting.includes(key); }
 
@@ -66,7 +83,7 @@ export class OriginalQueue {
   step() {
     const start = [];
     const cancel = [];
-    while (this.waiting.length) {
+    while (!this.held && this.waiting.length) {
       if (this.active.size >= this.max) {
         const gone = Array.from(this.active).find(([, near]) => !near);
         if (!gone) break;

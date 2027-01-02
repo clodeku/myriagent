@@ -78,6 +78,43 @@ test('雙點：300 毫秒、30px 以內才算；第一下（沒有上一下）�
   assert.equal(V.isDoubleTap(t0, { t: 900, x: 100, y: 100 }), false);
 });
 
+test('影像資訊：解析度、格式與檔案大小（不知道的不寫）', () => {
+  assert.equal(V.imageInfoLabel(1920, 1080, 'a.png'), '1920 × 1080・PNG');
+  assert.equal(V.imageInfoLabel(4000, 6000, 'a.jpg', 8.6 * 1048576), '4000 × 6000・JPG・8.6 MB');
+  assert.equal(V.imageInfoLabel(10, 10, 'x', 2048), '10 × 10・2 KB');
+  assert.equal(V.imageInfoLabel(0, 10, 'a.png', 2048), '');
+});
+
+test('下載進度：百分比與「已收到 / 檔案大小」同一個單位；收完之前最多 99%', () => {
+  const MB = 1048576;
+  const at = (loaded, total, phase = 'down') => V.loadView({ state: 'loading', phase, loaded, total });
+  assert.deepEqual(V.loadView(null), { pct: null, text: '' }, '這台電腦的檔案只有轉圈');
+  assert.deepEqual(at(0, 0, 'wait'), { pct: null, text: '正在取得圖片…' });
+  assert.deepEqual(at(0, 8.6 * MB), { pct: 0, text: '0.0 / 8.6 MB' });
+  assert.deepEqual(at(3.2 * MB, 8.6 * MB), { pct: 37, text: '3.2 / 8.6 MB' });
+  assert.deepEqual(at(200 * 1024, 512 * 1024), { pct: 39, text: '200 / 512 KB' });
+  assert.deepEqual(at(8.6 * MB - 1, 8.6 * MB).pct, 99);
+  assert.deepEqual(at(8.6 * MB, 8.6 * MB).pct, 99);
+  assert.deepEqual(at(3 * MB, 0), { pct: null, text: '已下載 3.0 MB' }, '不知道總長：沒有百分比');
+  assert.deepEqual(at(3.2 * MB, 8.6 * MB, 'retry'), { pct: 37, text: '3.2 / 8.6 MB・連線中斷，接著下載…' });
+  assert.deepEqual(at(0, 0, 'retry'), { pct: null, text: '還沒收到圖片，再試一次…' });
+  assert.deepEqual(V.loadView({ state: 'done', phase: 'down', loaded: 8.6 * MB, total: 8.6 * MB }), { pct: 100, text: '8.6 MB・正在顯示…' });
+});
+
+test('桌面分段：第一段 1 MB，之後照速度，1～8 MB，不超過檔尾', () => {
+  const MB = 1048576;
+  assert.equal(V.segmentEnd(0, 0, null), MB - 1);
+  assert.equal(V.segmentEnd(MB, 1.5 * MB, { bytes: MB, ms: 100 }), 1.5 * MB - 1);
+  assert.equal(V.segmentEnd(MB, 100 * MB, { bytes: MB, ms: 350 }), MB + 2 * MB - 1);
+  assert.equal(V.segmentEnd(MB, 100 * MB, { bytes: MB, ms: 1 }), MB + 8 * MB - 1);
+  assert.equal(V.segmentEnd(MB, 100 * MB, { bytes: MB, ms: 60000 }), 2 * MB - 1);
+});
+
+test('Content-Range：看不懂、總長不明的不收', () => {
+  assert.deepEqual(V.parseContentRange('bytes 0-99/100'), { start: 0, end: 99, total: 100 });
+  for (const t of [null, '', 'bytes */100', 'bytes 0-99/*', 'bytes 5-4/100', 'bytes 0-100/100', 'bytes=0-9']) assert.equal(V.parseContentRange(t), null, String(t));
+});
+
 test('拖曳關閉：只在沒有放大時', () => {
   assert.equal(V.canSwipeDismiss(0.25, 0.25), true);
   assert.equal(V.canSwipeDismiss(0.2, 0.25), true);

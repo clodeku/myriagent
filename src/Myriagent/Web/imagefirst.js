@@ -21,6 +21,21 @@ const absolute = (url) => {
   try { return new URL(url, location.href).href; } catch { return ''; }
 };
 
+/** 燈箱開著時對話欄的原圖先停著（蓋住了看不到，網路讓給正在看的那張），關掉再接著載 */
+export function holdOriginals(on) {
+  if (on) {
+    for (const rec of queue.hold()) stopProbe(rec);
+  } else {
+    queue.release();
+    pump();
+  }
+}
+
+/** 這張的原圖剛在頁面上載過（在瀏覽器的快取裡，直接用就有） */
+export function isRecentOriginal(url) {
+  return recent.has(absolute(url), Date.now());
+}
+
 /** 這個網址先載哪一個：經伺服器轉送、最近沒載過原圖的是縮圖，其他的照原本的（預先載入較早的圖用，conversation.js） */
 export function firstUrl(url) {
   const abs = absolute(url);

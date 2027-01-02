@@ -15,7 +15,9 @@ import { reportIssue } from './errorreport.js';
 import { pushLayer, removeLayer } from './ui.js';
 import { calmMotion } from './theme.js';
 import { zoomRange, tapSlop, pinchStart, pinchMove, snapBackAfterPinch, isDoubleTap, imageInfoLabel,
-  canSwipeDismiss, dismissProgress, shouldDismiss, releaseVelocity, flingOffset, viewTransform, viewCrumb, crumbReport } from './viewerrules.js';
+  canSwipeDismiss, dismissProgress, shouldDismiss, releaseVelocity, flingOffset, viewTransform, viewCrumb, crumbReport, loadView } from './viewerrules.js';
+import { ImageLoads, showsProgress } from './imageload.js';
+import { holdOriginals, isRecentOriginal } from './imagefirst.js';
 import { framedVideo } from './framedvideo.js';
 import { mediaPathCmd as pathCmd, openMediaMenu, canSaveMedia, saveMedia, canShareMedia, shareMediaItem } from './mediamenu.js';
 import { saveViaShare } from './share.js';
@@ -111,7 +113,13 @@ function createLightbox() {
   const zoomLabel = h('button', { type: 'button', class: 'lb-zoom', title: '在符合視窗與 100% 之間切換' });
   const img = h('img', { class: 'lb-img', alt: '', draggable: 'false' });
   const stage = h('div', { class: 'lb-stage' }, img);
-  const loadingEl = h('div', { class: 'lb-loading', hidden: true }, h('span', { class: 'spin' }));
+  // 載入中：還沒收到東西時轉圈，收到之後是百分比、進度條與「已收到 / 檔案大小」（imageload.js；這台電腦的檔案馬上就有，只有轉圈）
+  const pctEl = h('div', { class: 'lb-pct', hidden: true });
+  const fillEl = h('i');
+  const barEl = h('div', { class: 'lb-prog', role: 'progressbar', 'aria-label': '圖片下載進度', 'aria-valuemin': '0', 'aria-valuemax': '100', hidden: true }, fillEl);
+  const sizeEl = h('div', { class: 'lb-size' });
+  const spinEl = h('span', { class: 'spin' });
+  const loadingEl = h('div', { class: 'lb-loading', hidden: true }, spinEl, pctEl, barEl, sizeEl);
   const errEl = h('div', { class: 'lb-error', hidden: true }, icon('warning'), h('span', { text: '圖片無法載入' }));
   const prev = h('button', { type: 'button', class: 'lb-nav prev', title: '上一張（←）', 'aria-label': '上一張' }, icon('chevLeft'));
   const next = h('button', { type: 'button', class: 'lb-nav next', title: '下一張（→）', 'aria-label': '下一張' }, icon('chevRight'));
@@ -134,6 +142,9 @@ function createLightbox() {
   // 上一下點擊（觸控雙點用）、最後按下的指標種類
   const pts = new Map();
   let drag = null, pinch = null, multi = false, lastTap = null, lastType = 'mouse';
+  // 經伺服器轉送的圖片的下載（看著的那張與預先載入的前後張）；cur 是看著的那張正在用的，paintTimer 讓畫面最多每 80 毫秒更新一次
+  const loads = new ImageLoads((l) => S.onLoad(l));
+  let cur = null, paintTimer = 0, slowTimer = 0;
 
   const S = {
     el, list: [], index: 0, scale: 1, fitScale: 1, base: 1, tx: 0, ty: 0, nw: 0, nh: 0, prevFocus: null, open: false, closeTimer: 0,
@@ -151,6 +162,7 @@ function createLightbox() {
       for (const a of img.getAnimations()) a.cancel();
       pushLayer(S.layer);
       setBackdropInert(true);
+      holdOriginals(true);
       guard.reset();
       pts.clear(); drag = pinch = lastTap = null; multi = false;
       stage.classList.remove('dragging');
@@ -167,12 +179,21 @@ function createLightbox() {
       errEl.hidden = true;
       S.maxScale = 0;
       resEl.textContent = '';
+      cur = null;
+      clearTimeout(slowTimer);
+      loads.focus(it.url, S.near().map((n) => n.url));
       loadingEl.hidden = false;
+      el.classList.add('loading');
+      S.paint();
       img.style.visibility = 'hidden';
       img.onload = () => {
+        clearTimeout(slowTimer);
+        // 快取裡的先好了：旁邊開始的下載不要了
+        if (cur && cur.state !== 'done') { loads.drop(it.url); cur = null; }
         loadingEl.hidden = true;
+        el.classList.remove('loading');
         S.nw = img.naturalWidth; S.nh = img.naturalHeight;
-        resEl.textContent = imageInfoLabel(S.nw, S.nh, it.name || it.url);
+        resEl.textContent = imageInfoLabel(S.nw, S.nh, it.name || it.url, cur ? cur.total : 0);
         replayClass(stage, 'fx-lb-lock', 640); // 舞台的角框從外面收進來鎖定一次（fx.css）
         S.fit();
         img.style.visibility = '';
@@ -181,15 +202,82 @@ function createLightbox() {
         const r = S.zoomIn ? S.originRect() : null;
         S.zoomIn = false;
         if (r) img.animate([{ transform: S.originTransform(r), opacity: 0.4 }, { transform: img.style.transform, opacity: 1 }], { duration: 240, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+        S.preload();
       };
-      img.onerror = () => { loadingEl.hidden = true; errEl.hidden = false; };
-      img.src = it.url;
+      img.onerror = () => {
+        // 抓下來的內容顯示不了：改回直接載；快取裡的載不到而旁邊的還在下載：等它
+        if (cur && cur.state === 'done') S.direct(it.url);
+        else if (!cur) { clearTimeout(slowTimer); loadingEl.hidden = true; errEl.hidden = false; }
+      };
       img.alt = it.name || '';
-      // 預先載入前後張
-      for (const d of [1, -1]) {
-        const n = S.list[(S.index + d + S.list.length) % S.list.length];
-        if (n && n !== it) { const p = new Image(); p.src = n.url; }
+      if (!showsProgress(it.url)) {
+        img.src = it.url;
+        // 預先載入前後張（這台電腦的檔案）
+        for (const n of S.near()) if (!showsProgress(n.url)) { const p = new Image(); p.src = n.url; }
+      } else if (!loads.get(it.url) && isRecentOriginal(it.url)) {
+        // 對話欄剛載過原圖：多半在快取裡、馬上就有；過一會兒還沒好（快取被清掉了）才自己下載，看得到進度
+        img.src = it.url;
+        slowTimer = setTimeout(() => S.track(it.url), 400);
+      } else {
+        img.removeAttribute('src');
+        S.track(it.url);
       }
+    },
+    /** 前後張（下一張在前） */
+    near() {
+      const n = S.list.length, seen = new Set([S.index]);
+      return [1, -1].map((d) => (S.index + d + n) % n).filter((i) => !seen.has(i) && seen.add(i)).map((i) => S.list[i]);
+    },
+    /** 看著的這張自己下載、顯示進度 */
+    track(url) {
+      cur = loads.start(url);
+      S.onLoad(cur);
+    },
+    /** 網址直接交給圖片載（下載失敗時：伺服器對它另有退路，縮圖或「圖片已不存在」的佔位圖；沒有進度，只轉圈） */
+    direct(url) {
+      loads.drop(url);
+      cur = null;
+      S.paint();
+      img.src = url;
+    },
+    /** 下載有進展（imageload.js）：看著的那張更新畫面、收完放上去；預先載入的好了就接著載另一張 */
+    onLoad(l) {
+      if (!S.open) return;
+      if (l !== cur) {
+        if (l.state !== 'loading' && !el.classList.contains('loading')) S.preload();
+        return;
+      }
+      if (l.state === 'failed') { S.direct(l.url); return; }
+      if (l.state === 'done') {
+        S.paint();
+        img.src = l.src;
+      } else if (!paintTimer) {
+        paintTimer = setTimeout(() => { paintTimer = 0; if (S.open && cur && cur.state === 'loading') S.paint(); }, 80);
+      }
+    },
+    /** 預先載入前後張：看著的這張好了才開始、一次一張，不和它搶網路 */
+    preload() {
+      if (!S.open) return;
+      for (const n of S.near()) {
+        if (!showsProgress(n.url)) continue;
+        const l = loads.get(n.url);
+        if (l ? l.state !== 'loading' : isRecentOriginal(n.url)) continue;
+        if (!l) loads.start(n.url);
+        return;
+      }
+    },
+    /** 載入中的百分比、進度條與大小 */
+    paint() {
+      const v = loadView(cur);
+      const known = v.pct != null;
+      spinEl.hidden = known;
+      pctEl.hidden = barEl.hidden = !known;
+      if (known) {
+        pctEl.textContent = v.pct + '%';
+        fillEl.style.transform = 'scaleX(' + (v.pct / 100).toFixed(3) + ')';
+        barEl.setAttribute('aria-valuenow', String(v.pct));
+      }
+      sizeEl.textContent = v.text;
     },
     go(d) {
       if (S.list.length < 2) return;
@@ -284,6 +372,9 @@ function createLightbox() {
       if (!S.open) return;
       S.open = false;
       S.crumb(true);
+      clearTimeout(slowTimer);
+      loads.stop();
+      holdOriginals(false);
       removeLayer(S.layer);
       setBackdropInert(false); // 先解除 inert，焦點才放得回縮圖
       const fling = opts.flingTo && !calmMotion() ? opts.flingTo : null;
@@ -304,6 +395,8 @@ function createLightbox() {
         swipeFade(el, fading, null);
         for (const a of img.getAnimations()) a.cancel();
         img.removeAttribute('src');
+        cur = null;
+        loads.clear();
       }, r || fling ? 210 : 140);
       if (S.prevFocus && S.prevFocus.isConnected) { try { S.prevFocus.focus({ preventScroll: true }); } catch { /* 忽略 */ } }
     },

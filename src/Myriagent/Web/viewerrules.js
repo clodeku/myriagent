@@ -58,11 +58,60 @@ export function isDoubleTap(prev, tap) {
   return dt >= 0 && dt <= DOUBLE_TAP_MS && Math.hypot(tap.x - prev.x, tap.y - prev.y) <= DOUBLE_TAP_PX;
 }
 
-/** 燈箱左上的影像資訊：「1920 × 1080・PNG」（實際解析度與副檔名；沒有尺寸回空字串，認不出格式只寫解析度） */
-export function imageInfoLabel(nw, nh, nameOrUrl) {
+/** 燈箱左上的影像資訊：「1920 × 1080・PNG・8.6 MB」（實際解析度、副檔名與檔案大小；沒有尺寸回空字串，認不出格式、不知道大小的不寫） */
+export function imageInfoLabel(nw, nh, nameOrUrl, bytes = 0) {
   if (!(nw > 0) || !(nh > 0)) return '';
   const m = /\.([a-z0-9]{2,5})(?:$|[?#])/i.exec(typeof nameOrUrl === 'string' ? nameOrUrl : '');
-  return nw + ' × ' + nh + (m ? '・' + m[1].toUpperCase() : '');
+  return nw + ' × ' + nh + (m ? '・' + m[1].toUpperCase() : '') + (bytes > 0 ? '・' + sizeText(bytes, bytes) : '');
+}
+
+// ───── 下載進度（imageload.js）─────
+
+const KB = 1024, MB = 1024 * 1024;
+
+/** 大小的文字：單位看 of（已收到的和總長用同一個單位，數字才好比），MB 固定一位小數、跳動時寬度不變 */
+function sizeText(n, of, unit = true) {
+  if (of >= MB) return (n / MB).toFixed(1) + (unit ? ' MB' : '');
+  return (n > 0 ? Math.max(1, Math.round(n / KB)) : 0) + (unit ? ' KB' : '');
+}
+
+/**
+ * 燈箱中央的下載進度：{ pct, text }。pct 是 0～100 的整數（還沒收到、不知道總長是 null，畫面轉圈）；收完之前最多 99。
+ * load 是 { state, phase, loaded, total }（imageload.js 的 ImageLoad）；null＝不經它的（這台電腦的檔案、退回直接載的），沒有文字
+ */
+export function loadView(load) {
+  if (!load) return { pct: null, text: '' };
+  const { state, phase, loaded, total } = load;
+  if (state === 'done') return { pct: 100, text: sizeText(loaded, loaded) + '・正在顯示…' };
+  const got = total > 0 ? sizeText(loaded, total, false) + ' / ' + sizeText(total, total) : loaded > 0 ? '已下載 ' + sizeText(loaded, loaded) : '';
+  const pct = total > 0 ? Math.min(99, Math.floor(loaded / total * 100)) : null;
+  if (phase === 'retry') return { pct, text: got ? got + '・連線中斷，接著下載…' : '還沒收到圖片，再試一次…' };
+  return { pct, text: got || '正在取得圖片…' };
+}
+
+/** 下載中斷之後等多久接著要（毫秒）；有收到東西就重新算，連續都不行才放棄 */
+export const LOAD_RETRY_MS = [500, 1500, 4000];
+
+/** 多久沒收到東西就當成斷線（毫秒）：已經在收時 15 秒；還沒開始時 45 秒（來源電腦忙的時候伺服器會讓它排隊，本來就要等） */
+export const stallMs = (receiving) => (receiving ? 15000 : 45000);
+
+/** 桌面一段一段要：第一段 1 MB（多半的圖一段就完），之後照上一段的速度估約 0.7 秒的量，不超過宿主一次給的 8 MB */
+const SEG_MIN = MB, SEG_MAX = 8 * MB, SEG_TARGET_MS = 700;
+
+/** 從 from 起這一段的最後一個位元組（含）；total 是總長（0＝還不知道），prev 是上一段 { bytes, ms } */
+export function segmentEnd(from, total, prev) {
+  let size = SEG_MIN;
+  if (prev && prev.bytes > 0) size = Math.min(SEG_MAX, Math.max(SEG_MIN, Math.round(prev.bytes / Math.max(1, prev.ms) * SEG_TARGET_MS)));
+  const end = from + size - 1;
+  return total > 0 ? Math.min(end, total - 1) : end;
+}
+
+/** Content-Range「bytes 0-99/1234」→ { start, end, total }；看不懂、總長不明回 null */
+export function parseContentRange(text) {
+  const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(typeof text === 'string' ? text.trim() : '');
+  if (!m) return null;
+  const r = { start: Number(m[1]), end: Number(m[2]), total: Number(m[3]) };
+  return r.end >= r.start && r.total > r.end ? r : null;
 }
 
 // ───── 拖曳關閉（觸控：沒有放大時單指把圖片或影片拖到旁邊放開就關閉）─────

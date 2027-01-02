@@ -1,4 +1,4 @@
-// 瀏覽器版的擁有者 HTTP 操作（WP3.5 步驟 10；web-protocol 第六節第 12 點）：撤銷電腦、移除已撤銷的電腦（設計 14.22）、從目錄刪除帳戶、上傳附件（E4，WP4.6 步 11）。只在 isHub 時呼叫（桌面不會走到這裡；例外是 askMediaStatus：桌面看其他電腦的圖片也問得到）。
+// 瀏覽器版的擁有者 HTTP 操作（WP3.5 步驟 10；web-protocol 第六節第 12 點）：撤銷電腦、移除已撤銷的電腦（設計 14.22）、從目錄刪除帳戶、上傳附件（E4，WP4.6 步 11）。只在 isHub 時呼叫（桌面不會走到這裡；例外是 askMediaStatus、fetchMediaPart：桌面看其他電腦的圖片也用）。
 // - 一律同源 POST、帶 X-Myriagent-Csrf: 1 與 Content-Type: application/json（伺服器的 OriginGuard；撤銷的原因不是 JSON 會被當成沒有原因）。
 // - 要近期驗證：403 step_up_required → 密碼對話框 → POST /api/v1/auth/stepup → 原請求重送一次；重送後還是 step_up_required 就回錯誤，不迴圈。
 // - 任何一個請求 401（登入失效）→ location.replace('/')。
@@ -174,6 +174,16 @@ export async function fetchMediaBlob(url, { signal, onProgress, maxBytes } = {})
     if (onProgress) onProgress(loaded, total);
   }
   return { blob: new Blob(chunks, type ? { type } : undefined), type };
+}
+
+/**
+ * 燈箱的圖片下載（imageload.js，桌面看其他電腦的圖片也用它）：GET 本站的 /m/、/f/，回 Response（呼叫端邊收邊算進度）。
+ * range：「bytes=0-1048575」「bytes=1048576-」（接著要、分段要）；401（登入失效）→ location.replace('/')
+ */
+export async function fetchMediaPart(url, signal, range) {
+  const res = await fetch(url, { credentials: 'same-origin', signal, headers: range ? { Range: range } : {} });
+  if (res.status === 401) location.replace('/');
+  return res;
 }
 
 /**
